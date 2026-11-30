@@ -234,6 +234,8 @@ def _run_and_report_review(
     except (ReviewSelectionConflict, LoopProtocolError, WorkspaceStoreError) as exc:
         typer.echo(f"Workspace: {root}")
         typer.echo(f"Review stopped: {exc}", err=True)
+        for note in getattr(exc, "__notes__", ()):
+            typer.echo(note, err=True)
         raise typer.Exit(code=1) from exc
     typer.echo(f"Workspace: {root}")
     decision = protocol_state.decision

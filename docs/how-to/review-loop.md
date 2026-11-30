@@ -52,6 +52,9 @@ Notes:
   Other assets can run in parallel. The lock releases when the process exits.
   Leave the workspace's `.review-locks/` directories in place when archiving checkpoints.
   They must be real directories; review refuses a symlinked lock path.
+  If closing the lock also fails, the review error stays primary and includes the lock path.
+  A close failure after a completed review names the saved checkpoint. Check that file and
+  rerun to resume once the lock is released.
 - `--workspace` can name an existing initialized workspace. Repeating the command resumes
   `copy/protocol/<asset_id>/state.json` with the same `--max-iterations`; completed rounds
   are not sent to the agents again. Locked terminal runs make no agent calls or selection changes;

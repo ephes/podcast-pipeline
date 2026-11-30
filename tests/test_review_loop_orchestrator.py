@@ -11,6 +11,7 @@ from typing import Any
 
 import pytest
 
+from podcast_pipeline import review_loop_orchestrator as orchestrator
 from podcast_pipeline.agent_runners import FakeCreatorRunner, FakeReviewerRunner
 from podcast_pipeline.domain.models import (
     Candidate,
@@ -438,6 +439,66 @@ def test_review_lock_refuses_symlinked_lock_directories(tmp_path: Path, link: st
             workspace=tmp_path, asset_id="description", max_iterations=2, creator=creator, reviewer=reviewer
         )
     assert not creator.calls and not reviewer.calls
+
+
+@pytest.mark.parametrize("review_fails", [True, False])
+def test_review_lock_close_preserves_review_evidence(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, review_fails: bool
+) -> None:
+    store = _init_workspace(tmp_path)
+    asset_id = "description"
+    lock_path = tmp_path / ".review-locks" / asset_id
+    checkpoint = store.layout.protocol_state_json_path(asset_id)
+    lock_fd = None
+    real_open = orchestrator._open_lock_child
+    real_close = os.close
+    review_error = LoopProtocolError("synthetic reviewer failure")
+    close_error = OSError("synthetic lock close failure")
+
+    def open_lock_child(parent_fd: int, name: str) -> int:
+        nonlocal lock_fd
+        fd = real_open(parent_fd, name)
+        if name == asset_id:
+            lock_fd = fd
+        return fd
+
+    def close(fd: int) -> None:
+        real_close(fd)
+        if fd == lock_fd:
+            raise close_error
+
+    creator = FakeCreatorRunner(layout=store.layout, replies=[{"done": True, "candidate": {"content": "final"}}])
+    reviewer = FakeReviewerRunner(layout=store.layout, reviewer="synthetic", replies=[{"verdict": "ok"}])
+
+    def review(inp: ReviewerInput) -> ReviewIteration:
+        if review_fails:
+            raise review_error
+        return reviewer(inp)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(orchestrator, "_open_lock_child", open_lock_child)
+        patch.setattr(orchestrator.os, "close", close)
+        with pytest.raises(LoopProtocolError) as stopped:
+            run_review_loop_orchestrator(
+                workspace=tmp_path, asset_id=asset_id, max_iterations=3, creator=creator, reviewer=review
+            )
+
+    if review_fails:
+        assert stopped.value is review_error
+        assert any(str(lock_path) in note and "close" in note for note in review_error.__notes__)
+        assert not checkpoint.exists()
+    else:
+        assert stopped.value.__cause__ is close_error
+        assert str(lock_path) in str(stopped.value)
+        assert str(checkpoint) in str(stopped.value)
+        assert "resume" in str(stopped.value)
+        assert checkpoint.exists()
+        state, previous = run_review_loop_orchestrator_with_previous(
+            workspace=tmp_path, asset_id=asset_id, max_iterations=3, creator=creator, reviewer=reviewer
+        )
+        assert previous == state
+        assert state.decision is not None and state.decision.outcome == LoopOutcome.converged
+        assert len(creator.calls) == len(reviewer.calls) == 1
 
 
 def test_with_previous_returns_checkpoint_read_under_the_lock(tmp_path: Path) -> None:

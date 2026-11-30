@@ -186,8 +186,8 @@ def run_review_loop_orchestrator_with_previous(
 ) -> tuple[LoopProtocolState, LoopProtocolState | None]:
     """Run the loop and also return the checkpoint it resumed, read under the review lock."""
     store = EpisodeWorkspaceStore(workspace)
-    lock_name = store.layout.protocol_state_json_path(asset_id).parent.name
-    with _review_lock(workspace, lock_name, asset_id):
+    protocol_path = store.layout.protocol_state_json_path(asset_id)
+    with _review_lock(workspace, protocol_path, asset_id):
         return _run_review_loop(
             store=store,
             asset_id=asset_id,
@@ -211,7 +211,8 @@ def _open_lock_child(parent_fd: int, name: str) -> int:
 
 
 @contextmanager
-def _review_lock(workspace: Path, lock_name: str, asset_id: str) -> Iterator[None]:
+def _review_lock(workspace: Path, protocol_path: Path, asset_id: str) -> Iterator[None]:
+    lock_name = protocol_path.parent.name
     lock_dir = workspace / _LOCKS_DIR_NAME / lock_name
     try:
         workspace.mkdir(parents=True, exist_ok=True)
@@ -227,6 +228,7 @@ def _review_lock(workspace: Path, lock_name: str, asset_id: str) -> Iterator[Non
             os.close(locks_fd)
     except OSError as exc:
         raise LoopProtocolError(f"Cannot open review lock at {lock_dir}; check the workspace and retry.") from exc
+    primary: BaseException | None = None
     try:
         try:
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -235,8 +237,21 @@ def _review_lock(workspace: Path, lock_name: str, asset_id: str) -> Iterator[Non
                 f"Review for {asset_id} is already running; wait for it to finish and retry."
             ) from exc
         yield
+    except BaseException as exc:
+        primary = exc
+        raise
     finally:
-        os.close(fd)
+        try:
+            os.close(fd)
+        except OSError as exc:
+            message = f"Could not close review lock at {lock_dir}."
+            if primary is not None:
+                primary.add_note(message)
+            else:
+                raise LoopProtocolError(
+                    f"{message} Review completed. Check the saved checkpoint at {protocol_path} "
+                    "and rerun to resume from it once the lock is released."
+                ) from exc
 
 
 def _run_review_loop(

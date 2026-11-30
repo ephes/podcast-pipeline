@@ -1087,7 +1087,7 @@ def _run_review_job(
     except Exception as exc:
         with ctx.lock:
             ctx.finish_job(job, "failed")
-            job.error = str(exc)
+            job.error = "\n".join((str(exc), *getattr(exc, "__notes__", ())))
 
 
 def _run_produce_job(
