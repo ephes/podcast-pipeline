@@ -54,6 +54,33 @@ def test_refusal_preserves_published_set_and_discovery_is_bounded(tmp_path: Path
     assert chunker.discover_complete_chunk_ids(layout) == [1, 2]
 
 
+def test_manifest_limit_preserves_published_set(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    layout = EpisodeWorkspaceLayout(root=tmp_path)
+    source = layout.transcript_dir / "transcript.txt"
+    source.parent.mkdir()
+    source.write_text("a b c d", encoding="utf-8")
+    previous_config = chunker.ChunkerConfig(max_tokens=4, overlap_tokens=0)
+    chunker.write_transcript_chunks(layout=layout, transcript_path=source, config=previous_config)
+    destination = layout.transcript_chunks_dir
+    before = {p.name: p.read_bytes() for p in destination.iterdir()}
+    monkeypatch.setattr(chunker, "CHUNK_MANIFEST_MAX_BYTES", len(before["complete.json"]))
+    limits = chunker.ChunkerLimits(chunks=8)
+
+    # The existing generation also fits when written against the exact byte ceiling.
+    chunker.write_transcript_chunks(layout=layout, transcript_path=source, config=previous_config, limits=limits)
+    with pytest.raises(chunker.ChunkerResourceError, match="manifest_bytes"):
+        chunker.write_transcript_chunks(
+            layout=layout,
+            transcript_path=source,
+            config=chunker.ChunkerConfig(max_tokens=1, overlap_tokens=0),
+            limits=limits,
+        )
+
+    assert chunker.discover_complete_chunk_ids(layout, config=previous_config, limits=limits) == [1]
+    assert {p.name: p.read_bytes() for p in destination.iterdir()} == before
+    assert not list(destination.parent.glob(".chunks-*"))
+
+
 def test_discovery_and_recovery_charge_tokens_without_indexing(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

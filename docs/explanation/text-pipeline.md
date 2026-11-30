@@ -210,9 +210,11 @@ inline code and punctuation. These rules are exercised from the generator throug
 
 `transcript/chunks/complete.json` version 1 records `source_sha256`, `config`, ordered `chunk_ids`
 and a `files` map of text/metadata basenames to SHA-256 digests. Chunks are written in a sibling staging
-directory. A short write of any chunk text, metadata or the completion manifest stops publication,
-leaving the previous generation in place. Once all writes complete, the previous directory is moved
-aside and the completed directory renamed into place.
+directory. The UTF-8 completion manifest must fit the same 2 MiB limit that discovery uses, including
+when callers supply custom chunk limits. An oversized manifest raises `ChunkerResourceError` before
+the swap. It leaves the previous generation in place, as does a short write of any staged file.
+Once all writes complete, the previous directory is moved aside and the completed directory renamed
+into place.
 A handled publication error triggers an attempt to restore the previous directory. Discovery rejects legacy prefixes,
 missing or changed members and sets whose source no longer matches `transcript/transcript.txt`.
 Discovery and backup recovery also validate each metadata file against the chunk schema. Its

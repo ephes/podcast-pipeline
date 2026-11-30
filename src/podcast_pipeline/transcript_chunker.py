@@ -287,7 +287,10 @@ def write_transcript_chunks(
             "chunk_ids": [meta.chunk_id for meta in metas],
             "files": files,
         }
-        _write_staged_text(staged / "complete.json", json.dumps(manifest, sort_keys=True) + "\n")
+        manifest_text = json.dumps(manifest, ensure_ascii=True, sort_keys=True) + "\n"
+        # ASCII JSON uses exactly one UTF-8 byte per character.
+        _admit(len(manifest_text), CHUNK_MANIFEST_MAX_BYTES, "manifest_bytes")
+        _write_staged_text(staged / "complete.json", manifest_text)
         with EpisodeWorkspaceStore(layout.root).publication_lock():
             _recover_chunks(layout, limits)
             try:
