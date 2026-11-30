@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Bound review candidate scans to 4,096 directory entries per asset, including unrelated entries. Above the limit, review names the directory to clean up and stops before calling either agent.
+
 - Preserve the original review failure when closing the asset lock also fails. A close failure after completion points to the saved checkpoint for resume.
 
 - Allow one review loop per workspace and asset across CLI and dashboard processes. Concurrent attempts on the same asset stop before calling agents. Symlinked lock directories are refused, and the CLI and dashboard report a resumed finished review from the checkpoint read under the lock.

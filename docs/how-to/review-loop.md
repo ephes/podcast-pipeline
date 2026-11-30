@@ -73,8 +73,10 @@ Notes:
   bytes stops publication and the error names the file. Verify and archive that file before
   retrying to rebuild it from the saved candidate.
 - Review loads regular UTF-8 candidate JSON without symlinks, up to 8 MiB per file and
-  64 MiB total for the asset. If the evidence exceeds a limit, archive older candidates
-  outside the active directory and keep all candidates referenced by the current checkpoint.
+  64 MiB total for the asset. The asset's candidate directory may contain up to 4,096 entries,
+  including companion files, unrelated files and subdirectories. If a limit is exceeded,
+  move unrelated entries or archive older candidates outside that directory. Keep all
+  candidates referenced by the current checkpoint.
   Review stops before calling either agent or changing the checkpoint or selection.
 - Each completed candidate/review is checkpointed before the next agent call. After an agent
   failure, fix the cause and repeat the command. Invalid protocol state stops before agent calls.

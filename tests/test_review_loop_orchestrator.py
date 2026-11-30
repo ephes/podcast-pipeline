@@ -913,6 +913,41 @@ def test_review_bounds_saved_candidate_evidence(tmp_path: Path, monkeypatch: pyt
     assert paths[0].is_symlink() == (defect == "symlink")
 
 
+def test_review_bounds_all_candidate_directory_entries(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    store = _init_workspace(tmp_path)
+    asset_id = "description"
+    candidates_dir = store.layout.copy_candidates_dir / asset_id
+    candidates_dir.mkdir(parents=True)
+    (candidates_dir / "notes.txt").touch()
+    (candidates_dir / ".keep").touch()
+    media_dir = candidates_dir / "media"
+    media_dir.mkdir()
+    monkeypatch.setattr(orchestrator, "MAX_CANDIDATE_EVIDENCE_ENTRIES", 2, raising=False)
+
+    creator = FakeCreatorRunner(layout=store.layout, replies=[{"done": True, "candidate": {"content": "final"}}])
+    reviewer = FakeReviewerRunner(layout=store.layout, reviewer="synthetic", replies=[{"verdict": "ok"}])
+
+    def run() -> tuple[LoopProtocolState, LoopProtocolState | None]:
+        return run_review_loop_orchestrator_with_previous(
+            workspace=tmp_path, asset_id=asset_id, max_iterations=3, creator=creator, reviewer=reviewer
+        )
+
+    with pytest.raises(LoopProtocolError, match=r"exceeds 2 directory entries") as stopped:
+        run()
+    assert str(candidates_dir) in str(stopped.value)
+    assert not creator.calls and not reviewer.calls
+    assert not store.layout.protocol_state_json_path(asset_id).exists()
+
+    media_dir.rmdir()
+    first, previous = run()
+    assert previous is None
+    # The successful round published candidate files alongside the two unrelated files.
+    monkeypatch.setattr(orchestrator, "MAX_CANDIDATE_EVIDENCE_ENTRIES", len(list(candidates_dir.iterdir())))
+    resumed, previous = run()
+    assert resumed == first == previous
+    assert len(creator.calls) == len(reviewer.calls) == 1
+
+
 @pytest.mark.parametrize("seconds", [-30, 30])
 @pytest.mark.parametrize("written_before_utc_fix", [False, True])
 def test_sub_minute_offset_review_survives_continuation_and_second_resume(

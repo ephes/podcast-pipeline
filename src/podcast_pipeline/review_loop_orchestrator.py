@@ -48,6 +48,7 @@ from podcast_pipeline.workspace_store import (
 
 MAX_CANDIDATE_EVIDENCE_FILE_BYTES = MAX_JSON_BYTES
 MAX_CANDIDATE_EVIDENCE_TOTAL_BYTES = 64 * 1024 * 1024
+MAX_CANDIDATE_EVIDENCE_ENTRIES = 4096
 
 
 class ReviewSelectionConflict(ValueError):
@@ -271,13 +272,7 @@ def _run_review_loop(
     selection_generation = _selection_generation(selected_workspace, asset_id, selected_texts)
     reviewer_runner = _wrap_reviewer_with_locked_decisions(store=store, reviewer=reviewer)
 
-    try:
-        saved_candidates = _load_seed_candidates(layout, asset_id)
-    except (OSError, ValueError) as exc:
-        # Content-free diagnostic; the cause stays chained for debugging.
-        raise LoopProtocolError(
-            f"Invalid saved review candidate evidence; repair or archive copy/candidates/{asset_id}/."
-        ) from exc
+    saved_candidates = _load_seed_candidates(layout, asset_id)
     saved_by_id = {candidate.candidate_id: candidate for candidate in saved_candidates}
     if existing is not None:
         if any(saved_by_id.get(it.candidate.candidate_id) != it.candidate for it in existing.iterations):
@@ -441,28 +436,43 @@ def _legacy_utc_spelling(stated: str, saved: str) -> bool:
 
 def _load_seed_candidates(layout: EpisodeWorkspaceLayout, asset_id: str) -> list[Candidate]:
     candidates_dir = layout.copy_candidates_dir / asset_id
-    try:
-        entries = os.scandir(candidates_dir)
-    except FileNotFoundError:
-        return []
-
     remaining = MAX_CANDIDATE_EVIDENCE_TOTAL_BYTES
     candidates: list[Candidate] = []
-    with entries:
-        for entry in entries:
-            if not (entry.name.startswith("candidate_") and entry.name.endswith(".json")):
-                continue
-            path = candidates_dir / entry.name
-            raw = read_workspace_utf8(
-                layout.root, path.relative_to(layout.root), max_bytes=min(MAX_CANDIDATE_EVIDENCE_FILE_BYTES, remaining)
-            )
-            remaining -= len(raw.encode("utf-8"))
-            candidate = parse_candidate_json(raw)
-            if candidate.asset_id != asset_id:
-                raise ValueError(f"candidate asset_id mismatch: {path}")
-            if path != layout.candidate_json_path(asset_id, candidate.candidate_id):
-                raise ValueError(f"candidate filename does not match its UUID: {path}")
-            candidates.append(candidate)
+    try:
+        try:
+            entries = os.scandir(candidates_dir)
+        except FileNotFoundError:
+            return []
+        with entries:
+            for index, entry in enumerate(entries, start=1):
+                if index > MAX_CANDIDATE_EVIDENCE_ENTRIES:
+                    raise LoopProtocolError(
+                        f"Review candidate directory {candidates_dir} exceeds "
+                        f"{MAX_CANDIDATE_EVIDENCE_ENTRIES} directory entries. Move unrelated entries or archive old "
+                        "candidates outside it. Keep candidates referenced by the current checkpoint."
+                    )
+                if not (entry.name.startswith("candidate_") and entry.name.endswith(".json")):
+                    continue
+                path = candidates_dir / entry.name
+                raw = read_workspace_utf8(
+                    layout.root,
+                    path.relative_to(layout.root),
+                    max_bytes=min(MAX_CANDIDATE_EVIDENCE_FILE_BYTES, remaining),
+                )
+                remaining -= len(raw.encode("utf-8"))
+                candidate = parse_candidate_json(raw)
+                if candidate.asset_id != asset_id:
+                    raise ValueError(f"candidate asset_id mismatch: {path}")
+                if path != layout.candidate_json_path(asset_id, candidate.candidate_id):
+                    raise ValueError(f"candidate filename does not match its UUID: {path}")
+                candidates.append(candidate)
+    except LoopProtocolError:
+        raise
+    except (OSError, ValueError) as exc:
+        # Content-free diagnostic; the cause stays chained for debugging.
+        raise LoopProtocolError(
+            f"Invalid saved review candidate evidence; repair or archive copy/candidates/{asset_id}/."
+        ) from exc
     return candidates
 
 
