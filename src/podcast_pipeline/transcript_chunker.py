@@ -262,8 +262,10 @@ def write_transcript_chunks(
     destination = layout.transcript_chunks_dir
     destination.parent.mkdir(parents=True, exist_ok=True)
     metas: list[TranscriptChunkMeta] = []
-    with tempfile.TemporaryDirectory(dir=destination.parent, prefix=".chunks-") as temp:
-        staged = Path(temp) / "new"
+    stage_dir = Path(tempfile.mkdtemp(dir=destination.parent, prefix=".chunks-"))
+    primary: BaseException | None = None
+    try:
+        staged = stage_dir / "new"
         staged.mkdir()
         files: dict[str, str] = {}
         for chunk in chunks:
@@ -287,7 +289,10 @@ def write_transcript_chunks(
             "chunk_ids": [meta.chunk_id for meta in metas],
             "files": files,
         }
-        _write_staged_text(staged / "complete.json", json.dumps(manifest, sort_keys=True) + "\n")
+        manifest_text = json.dumps(manifest, ensure_ascii=True, sort_keys=True) + "\n"
+        # ASCII JSON uses exactly one UTF-8 byte per character.
+        _admit(len(manifest_text), CHUNK_MANIFEST_MAX_BYTES, "manifest_bytes")
+        _write_staged_text(staged / "complete.json", manifest_text)
         with EpisodeWorkspaceStore(layout.root).publication_lock():
             _recover_chunks(layout, limits)
             try:
@@ -297,6 +302,20 @@ def write_transcript_chunks(
             if current_digest != source_digest:
                 raise ChunkSourceChangedError("Transcript changed while staging chunks; retry with the current source")
             _publish_chunks(staged, destination)
+    except BaseException as exc:
+        primary = exc
+        raise
+    finally:
+        try:
+            shutil.rmtree(stage_dir)
+        except OSError:
+            if primary is not None:
+                primary.add_note(f"Could not remove chunk staging directory at {stage_dir}")
+            else:
+                with suppress(Exception):
+                    logging.getLogger(__name__).warning(
+                        "Chunk generation committed; could not remove staging directory at %s", stage_dir
+                    )
     return metas
 
 

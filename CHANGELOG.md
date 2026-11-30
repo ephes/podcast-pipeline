@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Preserve the published chunk metadata or original publication error when staging directory cleanup fails, and report the staging path.
+
+- Keep the previous transcript chunk generation when the new completion manifest exceeds the 2 MiB discovery limit.
+
 - Enforce the 8 MiB checkpoint limit before publishing a review round's numbered evidence, candidate or selection. Report the proposed size and keep the previous checkpoint resumable.
 
 - Validate new creator and reviewer evidence against the resume protocol before publishing a checkpoint or selecting a candidate. An invalid round leaves the previous checkpoint available for resume.

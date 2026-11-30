@@ -210,9 +210,11 @@ inline code and punctuation. These rules are exercised from the generator throug
 
 `transcript/chunks/complete.json` version 1 records `source_sha256`, `config`, ordered `chunk_ids`
 and a `files` map of text/metadata basenames to SHA-256 digests. Chunks are written in a sibling staging
-directory. A short write of any chunk text, metadata or the completion manifest stops publication,
-leaving the previous generation in place. Once all writes complete, the previous directory is moved
-aside and the completed directory renamed into place.
+directory. The UTF-8 completion manifest must fit the same 2 MiB limit that discovery uses, including
+when callers supply custom chunk limits. An oversized manifest raises `ChunkerResourceError` before
+the swap. It leaves the previous generation in place, as does a short write of any staged file.
+Once all writes complete, the previous directory is moved aside and the completed directory renamed
+into place.
 A handled publication error triggers an attempt to restore the previous directory. Discovery rejects legacy prefixes,
 missing or changed members and sets whose source no longer matches `transcript/transcript.txt`.
 Discovery and backup recovery also validate each metadata file against the chunk schema. Its
@@ -281,6 +283,13 @@ published generation before retrying work after a cleanup warning. Later publish
 their own backups. To clean retained evidence, stop draft/transcription writers, verify the canonical set with
 `discover_complete_chunk_ids(layout, config=requested_config)`, and inspect/move or remove only
 the named old backup under `publication_lock()` (discovery must run outside that lock).
+
+The publisher removes its staging directory after leaving the workspace lock. If this cleanup
+fails after a successful swap, it attempts a warning naming the staging path and still returns the
+published metadata. If publication already raised an error, the original exception carries a note
+with the staging path. After checking the canonical set and stopping active writers, remove the
+named staging directory if it remains.
+
 Ingesting a new transcript (`podcast draft --transcript`) retires every `.chunks-previous-*`
 backup under the same lock, before it removes the canonical set and summaries: those backups were
 built from the replaced source and could otherwise be mistaken for an interrupted swap. If that
