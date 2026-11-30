@@ -113,6 +113,47 @@ def test_postcommit_retirement_failure_returns_new_generation_and_warns(
     assert backups[0].exists()
 
 
+@pytest.mark.parametrize("source_changed", [False, True], ids=["committed", "source-changed"])
+def test_stage_cleanup_failure_preserves_publication_outcome(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, source_changed: bool
+) -> None:
+    layout = _initial(tmp_path)
+    previous_config = chunker.ChunkerConfig(max_tokens=2, overlap_tokens=0)
+    new_config = chunker.ChunkerConfig(max_tokens=4, overlap_tokens=0)
+    source = layout.transcript_dir / "transcript.txt"
+    rmtree = chunker.shutil.rmtree
+    retained: list[Path] = []
+
+    def fail_stage(path: Path, *args: Any, **kwargs: Any) -> None:
+        stage = Path(path)
+        if (
+            stage.parent == layout.transcript_dir
+            and stage.name.startswith(".chunks-")
+            and not stage.name.startswith(".chunks-previous-")
+        ):
+            retained.append(stage)
+            raise OSError("stage cleanup refused")
+        rmtree(path, *args, **kwargs)
+
+    monkeypatch.setattr(chunker.shutil, "rmtree", fail_stage)
+    if source_changed:
+        monkeypatch.setattr(chunker, "sha256_regular_utf8", lambda *args, **kwargs: "changed source digest")
+        with pytest.raises(chunker.ChunkSourceChangedError, match="Transcript changed") as failure:
+            chunker.write_transcript_chunks(layout=layout, transcript_path=source, config=new_config)
+        (stage,) = retained
+        assert any(str(stage) in note and "staging directory" in note for note in failure.value.__notes__)
+        assert (stage / "new" / "complete.json").is_file()
+        assert chunker.discover_complete_chunk_ids(layout, config=previous_config) == [1, 2, 3]
+    else:
+        metas = chunker.write_transcript_chunks(layout=layout, transcript_path=source, config=new_config)
+        (stage,) = retained
+        (warning,) = caplog.records
+        assert "committed" in warning.getMessage() and str(stage) in warning.getMessage()
+        assert stage.is_dir()
+        assert [meta.chunk_id for meta in metas] == [1, 2]
+        assert chunker.discover_complete_chunk_ids(layout, config=new_config) == [1, 2]
+
+
 def test_transcript_ingest_retires_retained_backup_so_new_source_chunks(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

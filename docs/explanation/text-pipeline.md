@@ -283,6 +283,13 @@ published generation before retrying work after a cleanup warning. Later publish
 their own backups. To clean retained evidence, stop draft/transcription writers, verify the canonical set with
 `discover_complete_chunk_ids(layout, config=requested_config)`, and inspect/move or remove only
 the named old backup under `publication_lock()` (discovery must run outside that lock).
+
+The publisher removes its staging directory after leaving the workspace lock. If this cleanup
+fails after a successful swap, it attempts a warning naming the staging path and still returns the
+published metadata. If publication already raised an error, the original exception carries a note
+with the staging path. After checking the canonical set and stopping active writers, remove the
+named staging directory if it remains.
+
 Ingesting a new transcript (`podcast draft --transcript`) retires every `.chunks-previous-*`
 backup under the same lock, before it removes the canonical set and summaries: those backups were
 built from the replaced source and could otherwise be mistaken for an interrupted swap. If that
