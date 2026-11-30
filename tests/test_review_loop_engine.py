@@ -18,8 +18,10 @@ from podcast_pipeline.review_loop_engine import (
     CreatorOutput,
     LoopDecision,
     LoopOutcome,
+    LoopProtocolError,
     LoopProtocolIteration,
     LoopProtocolState,
+    ProtocolWrite,
     ReviewerInput,
     load_loop_protocol_state,
     run_review_loop_engine,
@@ -323,3 +325,41 @@ def test_direct_existing_state_is_preflighted_before_callbacks(tmp_path: Path) -
             reviewer=reviewer,
             existing=existing,
         )
+
+
+@pytest.mark.parametrize("defect", ["review_verdict", "creator_done"])
+def test_engine_rejects_invalid_new_evidence_before_checkpoint(tmp_path: Path, defect: str) -> None:
+    layout = EpisodeWorkspaceLayout(tmp_path)
+    persisted: list[LoopProtocolState] = []
+
+    def checkpoint(state: LoopProtocolState, writes: tuple[ProtocolWrite, ...]) -> None:
+        marker = writes[-1]
+        marker.path.parent.mkdir(parents=True, exist_ok=True)
+        marker.path.write_text(marker.dumps(), encoding="utf-8")
+        persisted.append(state)
+
+    def creator(inp: CreatorInput) -> CreatorOutput:
+        done = "yes" if inp.iteration == 2 and defect == "creator_done" else False
+        return CreatorOutput(candidate=_candidate(inp.asset_id, inp.iteration), done=done)  # type: ignore[arg-type]
+
+    def reviewer(inp: ReviewerInput) -> ReviewIteration:
+        if inp.iteration == 2 and defect == "review_verdict":
+            return ReviewIteration.model_construct(iteration=2, verdict="synthetic invalid verdict")
+        return ReviewIteration(iteration=inp.iteration, verdict=ReviewVerdict.changes_requested)
+
+    with pytest.raises(LoopProtocolError, match="round 2") as stopped:
+        run_review_loop_engine(
+            layout=layout,
+            asset_id="description",
+            max_iterations=2,
+            creator=creator,
+            reviewer=reviewer,
+            checkpoint=checkpoint,
+        )
+
+    assert "synthetic invalid verdict" not in str(stopped.value)
+    assert len(persisted) == 1
+    saved = load_loop_protocol_state(layout.protocol_state_json_path("description"))
+    assert saved == persisted[0]
+    assert [iteration.iteration for iteration in saved.iterations] == [1]
+    assert saved.decision is None

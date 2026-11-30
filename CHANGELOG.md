@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Validate new creator and reviewer evidence against the resume protocol before publishing a checkpoint or selecting a candidate. An invalid round leaves the previous checkpoint available for resume.
+
 - Bound review candidate scans to 4,096 directory entries per asset, including unrelated entries. Above the limit, review names the directory to clean up and stops before calling either agent.
 
 - Preserve the original review failure when closing the asset lock also fails. A close failure after completion points to the saved checkpoint for resume.

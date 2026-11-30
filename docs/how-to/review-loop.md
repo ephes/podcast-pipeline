@@ -90,7 +90,8 @@ Notes:
   only when the rest of the timestamp is identical.
   Restore the matching file from backup or archive the run before starting fresh.
   Protocol JSON accepts only finite numbers, including in candidate and review provenance metadata.
-  Nonfinite numbers in a new candidate or review stop publication of that round's checkpoint.
+  Each new round must satisfy the same protocol validation as a saved round. Invalid creator or
+  reviewer output, including nonfinite numbers, stops before the checkpoint or selection is updated.
 - For an intentional fresh run, archive `copy/protocol/<asset_id>/` and
   `copy/reviews/<asset_id>/` outside their active paths (for example, under
   `review-archive/<timestamp>/<asset_id>/`) before repeating the command. Keep the candidate
