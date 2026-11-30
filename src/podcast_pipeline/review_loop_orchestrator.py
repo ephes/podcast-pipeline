@@ -289,22 +289,29 @@ def _run_review_loop(
 
     seeded_creator = creator_runner
     known = {candidate.candidate_id: candidate for candidate in saved_candidates}
+    creator_applied: bool | None = None
 
     def immutable_creator(inp: CreatorInput) -> CreatorOutput:
+        nonlocal creator_applied
         output = seeded_creator(inp)
         previous = known.get(output.candidate.candidate_id)
         if previous is not None and previous != output.candidate:
             raise ValueError("Review candidate identity cannot change; use a fresh candidate UUID.")
+        creator_applied = output.applied
         return output
 
     def checkpoint(state: LoopProtocolState, writes: tuple[ProtocolWrite, ...]) -> None:
         marker = writes[-1]
-        marker_text = marker.dumps()
+        marker_text = marker.dumps_checkpoint()
         # Publish dependencies first. The protocol state is the durable resume marker.
         _write_protocol_files(writes[:-1])
         try:
             _write_loop_artifacts(
-                store=store, asset_id=asset_id, protocol_state=state, selection_generation=selection_generation
+                store=store,
+                asset_id=asset_id,
+                protocol_state=state,
+                selection_generation=selection_generation,
+                creator_applied=creator_applied,
             )
         except ReviewSelectionConflict:
             conflicted = replace(
@@ -316,7 +323,9 @@ def _run_review_loop(
                     locked_fields=frozenset({"outcome", "final_iteration", "reason"}),
                 ),
             )
-            _write_protocol_files((ProtocolWrite(protocol_path, conflicted.to_json_dict()),))
+            # The conflict replaces the convergence decision with a shorter one.
+            conflict_marker = ProtocolWrite(protocol_path, conflicted.to_json_dict())
+            atomic_write_text(conflict_marker.path, conflict_marker.dumps_checkpoint())
             raise
         atomic_write_text(marker.path, marker_text)
 
@@ -494,9 +503,17 @@ def _write_loop_artifacts(
     asset_id: str,
     protocol_state: LoopProtocolState,
     selection_generation: dict[str, Any],
+    creator_applied: bool | None,
 ) -> None:
     for iteration in protocol_state.iterations[-1:]:
         store.write_candidate(iteration.candidate, immutable=True)
+        if creator_applied is not None:
+            store.write_creator_iteration(
+                iteration=iteration.iteration,
+                applied=creator_applied,
+                done=iteration.creator_done,
+                candidate=iteration.candidate,
+            )
         store.write_review(asset_id, iteration.review)
 
     selected_candidate_id = None

@@ -259,6 +259,16 @@ class ProtocolWrite:
                 "Cannot checkpoint review protocol state; check for nonfinite numbers or invalid JSON values."
             ) from None
 
+    def dumps_checkpoint(self) -> str:
+        text = self.dumps()
+        size = len(text.encode("utf-8"))
+        if size > MAX_PROTOCOL_STATE_BYTES:
+            raise LoopProtocolError(
+                f"Review checkpoint would be {size} bytes; the resume limit is {MAX_PROTOCOL_STATE_BYTES} bytes. "
+                "Retry with shorter creator or reviewer output."
+            )
+        return text
+
 
 @dataclass(frozen=True)
 class CreatorInput:
@@ -272,6 +282,7 @@ class CreatorInput:
 class CreatorOutput:
     candidate: Candidate
     done: bool
+    applied: bool | None = None
 
 
 @dataclass(frozen=True)
@@ -326,10 +337,16 @@ def run_review_loop_engine(
                 previous_review=None if prev_review is None else prev_review.model_copy(deep=True),
             ),
         )
-        if creator_out.candidate.asset_id != asset_id:
+        try:
+            creator_document = _CreatorDocument.model_validate(
+                {"done": creator_out.done, "candidate": creator_out.candidate.model_dump(warnings=False)}
+            )
+        except (ValueError, TypeError, RecursionError):
+            raise LoopProtocolError(f"Invalid creator evidence for review round {iteration}.") from None
+        candidate = creator_document.candidate
+        if candidate.asset_id != asset_id:
             raise ValueError("creator output candidate.asset_id must match asset_id")
 
-        candidate = Candidate.model_validate(creator_out.candidate.model_dump()).model_copy(deep=True)
         _check_candidate_identity(candidate, known)
         known[candidate.candidate_id] = candidate
         review_out = reviewer(
@@ -339,28 +356,17 @@ def run_review_loop_engine(
                 candidate=candidate.model_copy(deep=True),
             ),
         )
-        review_out = _normalize_review_iteration(review_out, iteration).model_copy(deep=True)
-
-        protocol_iteration = LoopProtocolIteration(
-            iteration=iteration,
-            creator_done=creator_out.done,
-            candidate=candidate,
-            review=review_out,
-        )
+        protocol_iteration, iteration_data = _validate_new_iteration(iteration, creator_document, review_out)
+        iteration_write = ProtocolWrite(layout.protocol_iteration_json_path(asset_id, iteration), iteration_data)
+        iteration_write.dumps()  # Check strict JSON for this round without revalidating history.
         iterations.append(protocol_iteration)
-        writes.append(
-            ProtocolWrite(
-                path=layout.protocol_iteration_json_path(asset_id, iteration),
-                json_data=protocol_iteration.to_json_dict(),
-            ),
-        )
-
+        writes.append(iteration_write)
         prev_candidate = candidate
-        prev_review = review_out
+        prev_review = protocol_iteration.review
 
         decision = _decide_outcome(
-            review=review_out,
-            creator_done=creator_out.done,
+            review=prev_review,
+            creator_done=creator_document.done,
             iteration=iteration,
             max_iterations=max_iterations,
         )
@@ -388,10 +394,31 @@ def run_review_loop_engine(
     return state2, tuple(writes)
 
 
-def _normalize_review_iteration(review: ReviewIteration, iteration: int) -> ReviewIteration:
+def _validate_new_iteration(
+    iteration: int, creator_document: _CreatorDocument, review_out: ReviewIteration
+) -> tuple[LoopProtocolIteration, dict[str, Any]]:
+    try:
+        review_data = review_out.model_dump(warnings=False)
+        if "iteration" in review_data and review_data["iteration"] != iteration:
+            review_data["iteration"] = iteration
+        round_document = _IterationDocument.model_validate(
+            {"version": 1, "iteration": iteration, "creator": creator_document, "reviewer": review_data}
+        )
+        review = _normalize_review_timestamps(round_document.reviewer)
+        protocol_iteration = LoopProtocolIteration(
+            iteration, creator_document.done, creator_document.candidate, review
+        )
+        iteration_data = protocol_iteration.to_json_dict()
+    except LoopProtocolError:
+        raise
+    except (ValueError, TypeError, RecursionError):
+        raise LoopProtocolError(f"Invalid review protocol evidence for round {iteration}.") from None
+
+    return protocol_iteration, iteration_data
+
+
+def _normalize_review_timestamps(review: ReviewIteration) -> ReviewIteration:
     update: dict[str, Any] = {}
-    if review.iteration != iteration:
-        update["iteration"] = iteration
     created_at = _whole_minute_offset(review.created_at)
     if created_at is not review.created_at:
         update["created_at"] = created_at

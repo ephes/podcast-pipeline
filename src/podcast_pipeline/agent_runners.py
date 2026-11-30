@@ -34,7 +34,7 @@ from podcast_pipeline.prompting import (
 )
 from podcast_pipeline.review_loop_engine import CreatorInput, CreatorOutput, ReviewerInput
 from podcast_pipeline.summary_inputs import EpisodeSummaryInputError, load_workspace_episode_summary
-from podcast_pipeline.workspace_store import EpisodeWorkspaceLayout, EpisodeWorkspaceStore, atomic_write_text
+from podcast_pipeline.workspace_store import EpisodeWorkspaceLayout, EpisodeWorkspaceStore
 
 _FAKE_UUID_NAMESPACE = UUID("00000000-0000-0000-0000-000000000000")
 _DEFAULT_CREATED_AT = "2000-01-01T00:00:00+00:00"
@@ -483,28 +483,6 @@ def _parse_creator_candidate(payload: Mapping[str, Any], *, asset_id: str) -> Ca
     return Candidate.model_validate(candidate_data)
 
 
-def _write_creator_iteration(
-    *,
-    layout: EpisodeWorkspaceLayout,
-    asset_id: str,
-    iteration: int,
-    applied: bool,
-    done: bool,
-    candidate: Candidate,
-) -> Path:
-    path = layout.creator_iteration_json_path(asset_id, iteration)
-    payload = {
-        "version": 1,
-        "iteration": iteration,
-        "asset_id": asset_id,
-        "applied": applied,
-        "done": done,
-        "candidate_id": str(candidate.candidate_id),
-    }
-    atomic_write_text(path, json.dumps(payload, indent=2, sort_keys=True) + "\n")
-    return path
-
-
 class FakeCreatorRunner:
     def __init__(
         self,
@@ -683,8 +661,10 @@ class CodexCliCreatorRunner:
         layout: EpisodeWorkspaceLayout,
         config: AgentCliConfig,
         timeout_seconds: float | None = None,
+        persist_evidence: bool = True,
     ) -> None:
         self._layout = layout
+        self._persist_evidence = persist_evidence
         self._config = config
         self._timeout_seconds = resolve_agent_timeout(timeout_seconds, config)
 
@@ -708,17 +688,12 @@ class CodexCliCreatorRunner:
             candidate = candidate.model_copy(
                 update={"provenance": _append_provenance(candidate.provenance, prompt_provenance)},
             )
-        store = EpisodeWorkspaceStore(self._layout.root)
-        store.write_candidate(candidate)
-        _write_creator_iteration(
-            layout=self._layout,
-            asset_id=asset_id,
-            iteration=iteration,
-            applied=applied,
-            done=done,
-            candidate=candidate,
-        )
-        return CreatorOutput(candidate=candidate, done=done)
+        if self._persist_evidence:
+            store = EpisodeWorkspaceStore(self._layout.root)
+            store.write_candidate(candidate)
+            store.write_creator_iteration(iteration=iteration, applied=applied, done=done, candidate=candidate)
+            return CreatorOutput(candidate=candidate, done=done)
+        return CreatorOutput(candidate=candidate, done=done, applied=applied)
 
     def run_with_prompt(
         self,
@@ -754,8 +729,10 @@ class ClaudeCodeReviewerRunner:
         config: AgentCliConfig,
         reviewer: str | None = None,
         timeout_seconds: float | None = None,
+        persist_evidence: bool = True,
     ) -> None:
         self._layout = layout
+        self._persist_evidence = persist_evidence
         self._config = config
         self._reviewer = reviewer or config.role
         self._timeout_seconds = resolve_agent_timeout(timeout_seconds, config)
@@ -784,8 +761,8 @@ class ClaudeCodeReviewerRunner:
             review = review.model_copy(
                 update={"provenance": _append_provenance(review.provenance, prompt_provenance)},
             )
-        store = EpisodeWorkspaceStore(self._layout.root)
-        store.write_review(asset_id, review)
+        if self._persist_evidence:
+            EpisodeWorkspaceStore(self._layout.root).write_review(asset_id, review)
         return review
 
     def run_with_prompt(
@@ -905,6 +882,7 @@ def build_local_cli_runners(
     episode_context: str | None = None,
     timeout_seconds: float | None = None,
 ) -> tuple[Callable[[CreatorInput], CreatorOutput], Callable[[ReviewerInput], ReviewIteration]]:
+    """Build review callbacks whose round evidence is published by the orchestrator."""
     if renderer is None:
         renderer = PromptRenderer(default_prompt_registry())
 
@@ -912,12 +890,14 @@ def build_local_cli_runners(
         layout=layout,
         config=bundle.creator,
         timeout_seconds=timeout_seconds,
+        persist_evidence=False,
     )
     reviewer_runner = ClaudeCodeReviewerRunner(
         layout=layout,
         config=bundle.reviewer,
         reviewer=bundle.reviewer.role,
         timeout_seconds=timeout_seconds,
+        persist_evidence=False,
     )
 
     def creator(inp: CreatorInput) -> CreatorOutput:

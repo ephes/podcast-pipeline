@@ -47,7 +47,9 @@ Two sticky behaviors prevent regressions once a decision is made:
 
 ## Protocol artifacts
 
-The MVP-1 loop produces protocol artifacts that can be inspected or surfaced by status tooling:
+The MVP-1 loop produces protocol artifacts that can be inspected or surfaced by status tooling.
+It checks the serialized checkpoint against the 8 MiB resume limit before publishing the round's
+numbered files, candidate or selection. Prompt receipts are saved when the agents are called.
 
 - `copy/protocol/<asset_id>/iteration_XX.creator.json`: creator CLI result marker, published by atomic
   replacement after the candidate. If replacement fails, the previous marker stays readable.
