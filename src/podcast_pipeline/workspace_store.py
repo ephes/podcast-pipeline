@@ -735,6 +735,19 @@ class EpisodeWorkspaceStore:
             raise WorkspaceStoreError(f"Candidate identity does not match requested path at {path}")
         return candidate
 
+    def write_creator_iteration(self, *, iteration: int, applied: bool, done: bool, candidate: Candidate) -> Path:
+        path = self.layout.creator_iteration_json_path(candidate.asset_id, iteration)
+        payload = {
+            "version": 1,
+            "iteration": iteration,
+            "asset_id": candidate.asset_id,
+            "applied": applied,
+            "done": done,
+            "candidate_id": str(candidate.candidate_id),
+        }
+        _atomic_write_text(path, json.dumps(payload, indent=2, sort_keys=True) + "\n")
+        return path
+
     def write_review(self, asset_id: str, review: ReviewIteration) -> Path:
         path = self.layout.review_iteration_json_path(
             asset_id,

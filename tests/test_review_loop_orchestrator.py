@@ -8,11 +8,20 @@ import sys
 from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
+from uuid import UUID
 
 import pytest
 
+from podcast_pipeline import review_loop_engine
 from podcast_pipeline import review_loop_orchestrator as orchestrator
-from podcast_pipeline.agent_runners import FakeCreatorRunner, FakeReviewerRunner
+from podcast_pipeline.agent_cli_config import AgentCliBundle, AgentCliConfig
+from podcast_pipeline.agent_runners import (
+    ClaudeCodeReviewerRunner,
+    CodexCliCreatorRunner,
+    FakeCreatorRunner,
+    FakeReviewerRunner,
+    build_local_cli_runners,
+)
 from podcast_pipeline.domain.models import (
     Candidate,
     EpisodeWorkspace,
@@ -27,6 +36,7 @@ from podcast_pipeline.review_loop_engine import (
     LoopProtocolError,
     LoopProtocolState,
     ReviewerInput,
+    load_loop_protocol_state,
 )
 from podcast_pipeline.review_loop_orchestrator import (
     run_review_loop_orchestrator,
@@ -187,6 +197,82 @@ def test_completed_iteration_survives_later_creator_failure_and_resumes(tmp_path
     assert [call.iteration for call in continuation.calls] == [2]
     assert continuation.calls[0].previous_candidate == first
     assert len(result.iterations) == 2
+
+
+def test_oversized_checkpoint_keeps_last_round_and_leaves_no_numbered_evidence(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = _init_workspace(tmp_path)
+    layout = store.layout
+    asset_id = "description"
+    marker = layout.protocol_state_json_path(asset_id)
+    limit = 4_096
+    monkeypatch.setattr(review_loop_engine, "MAX_PROTOCOL_STATE_BYTES", limit)
+    creator_calls: list[UUID] = []
+    before: dict[Path, bytes] = {}
+    candidate_ids = iter(UUID(int=number) for number in (1, 2, 3))
+    oversized_summary = "ü" * 900
+    replies = iter(
+        [
+            {"verdict": "changes_requested"},
+            {"verdict": "ok", "summary": oversized_summary},
+            {"verdict": "ok"},
+        ]
+    )
+
+    def creator_cli(_runner: CodexCliCreatorRunner, _prompt: str) -> str:
+        candidate_id = next(candidate_ids)
+        creator_calls.append(candidate_id)
+        if len(creator_calls) == 2:
+            for path in (
+                marker,
+                layout.protocol_iteration_json_path(asset_id, 1),
+                layout.creator_iteration_json_path(asset_id, 1),
+                layout.review_iteration_json_path(asset_id, 1, reviewer="reviewer"),
+                layout.state_json,
+            ):
+                before[path] = path.read_bytes()
+        return json.dumps(
+            {
+                "applied": True,
+                "done": len(creator_calls) > 1,
+                "candidate": {"candidate_id": str(candidate_id), "content": "synthetic candidate"},
+            }
+        )
+
+    monkeypatch.setattr(CodexCliCreatorRunner, "_run_cli", creator_cli)
+    monkeypatch.setattr(ClaudeCodeReviewerRunner, "_run_cli", lambda _runner, _prompt: json.dumps(next(replies)))
+    config = AgentCliBundle(
+        creator=AgentCliConfig(role="creator", command="synthetic"),
+        reviewer=AgentCliConfig(role="reviewer", command="synthetic"),
+        drafter=AgentCliConfig(role="drafter", command="synthetic"),
+    )
+    creator, reviewer = build_local_cli_runners(layout=layout, bundle=config)
+
+    def run() -> LoopProtocolState:
+        return run_review_loop_orchestrator(
+            workspace=tmp_path, asset_id=asset_id, max_iterations=2, creator=creator, reviewer=reviewer
+        )
+
+    with pytest.raises(LoopProtocolError, match=rf"\d+ bytes.*{limit} bytes") as stopped:
+        run()
+
+    assert oversized_summary not in str(stopped.value)
+    assert {path: path.read_bytes() for path in before} == before
+    saved = load_loop_protocol_state(marker)
+    assert [iteration.iteration for iteration in saved.iterations] == [1]
+    assert not layout.protocol_iteration_json_path(asset_id, 2).exists()
+    assert not layout.creator_iteration_json_path(asset_id, 2).exists()
+    assert not layout.review_iteration_json_path(asset_id, 2, reviewer="reviewer").exists()
+    assert not layout.candidate_json_path(asset_id, UUID(int=2)).exists()
+    assert not layout.candidate_text_path(asset_id, UUID(int=2), TextFormat.markdown).exists()
+    assert not layout.selected_text_path(asset_id, TextFormat.markdown).exists()
+
+    resumed = run()
+    assert resumed.decision is not None and resumed.decision.outcome == LoopOutcome.converged
+    assert [iteration.candidate.candidate_id for iteration in resumed.iterations] == [UUID(int=1), UUID(int=3)]
+    assert load_loop_protocol_state(marker) == resumed
+    assert json.loads(layout.creator_iteration_json_path(asset_id, 2).read_bytes())["applied"] is True
 
 
 def test_terminal_resume_makes_no_calls_or_selection_changes(tmp_path: Path) -> None:

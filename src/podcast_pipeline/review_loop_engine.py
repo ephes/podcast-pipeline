@@ -259,6 +259,16 @@ class ProtocolWrite:
                 "Cannot checkpoint review protocol state; check for nonfinite numbers or invalid JSON values."
             ) from None
 
+    def dumps_checkpoint(self) -> str:
+        text = self.dumps()
+        size = len(text.encode("utf-8"))
+        if size > MAX_PROTOCOL_STATE_BYTES:
+            raise LoopProtocolError(
+                f"Review checkpoint would be {size} bytes; the resume limit is {MAX_PROTOCOL_STATE_BYTES} bytes. "
+                "Retry with shorter creator or reviewer output."
+            )
+        return text
+
 
 @dataclass(frozen=True)
 class CreatorInput:
@@ -272,6 +282,7 @@ class CreatorInput:
 class CreatorOutput:
     candidate: Candidate
     done: bool
+    applied: bool | None = None
 
 
 @dataclass(frozen=True)
