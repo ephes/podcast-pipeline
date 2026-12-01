@@ -314,6 +314,36 @@ def test_selection_syncs_removed_formats_before_state_commit(
     )
 
 
+def test_clear_selected_text_retries_directory_sync_with_names_already_absent(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = EpisodeWorkspaceStore(tmp_path)
+    directory = store.layout.copy_selected_dir
+    store.write_selected_text("description", TextFormat.markdown, "Synthetic selection")
+    paths = [store.layout.selected_text_path("description", fmt) for fmt in TextFormat]
+    fsync_dir = workspace_store._fsync_dir
+    syncs: list[Path] = []
+
+    def fail_first_sync(path: Path, *, required: bool = False) -> None:
+        assert path == directory and required
+        assert not any(selected.exists() for selected in paths)
+        syncs.append(path)
+        if len(syncs) == 1:
+            raise OSError("synthetic selection deletion sync failure")
+        fsync_dir(path, required=required)
+
+    monkeypatch.setattr(workspace_store, "_fsync_dir", fail_first_sync)
+    with pytest.raises(WorkspaceStoreError, match="Selection deletion durability unconfirmed"):
+        store.clear_selected_text("description")
+
+    EpisodeWorkspaceStore(tmp_path).clear_selected_text("description")
+    assert syncs == [directory, directory]
+
+    new_store = EpisodeWorkspaceStore(tmp_path / "new")
+    new_store.clear_selected_text("description")
+    assert not new_store.layout.copy_selected_dir.exists()
+
+
 @pytest.mark.parametrize("interrupt_after", ["json", "unpublish-sync", "markdown", "plain", "html", "retirement-sync"])
 def test_candidate_retirement_orders_durable_unpublication_before_companion_removal(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, interrupt_after: str

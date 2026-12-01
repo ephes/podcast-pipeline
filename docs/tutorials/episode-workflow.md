@@ -760,6 +760,9 @@ Dashboard deletion removes the candidate JSON discovery marker and syncs its dir
 removing the rendered files. An interruption can leave orphaned renderings. Handled errors
 trigger rollback of the candidate, selection files and state, with a separate recovery error
 if rollback cannot be confirmed.
+Clearing selected text syncs an existing `copy/selected/` directory even when all formats are
+already absent, so a retry can confirm deletion after a sync error. A workspace without that
+directory needs no cleanup.
 RSS example imports stream at most 8 MiB of uncompressed input and share one whole-transfer deadline
 across connection, headers, redirects and body reads (`--timeout-seconds`, default 20 seconds).
 At most five redirects are followed without consuming intermediate bodies. Compressed feeds are refused;

@@ -847,12 +847,19 @@ class EpisodeWorkspaceStore:
             except OSError as exc:
                 raise WorkspaceStoreError(f"Failed to remove selected text at {path}: {exc}") from exc
             removed = True
-        if removed:
-            directory = self.layout.copy_selected_dir
-            try:
-                _fsync_dir(directory, required=True)
-            except OSError as exc:
-                raise WorkspaceStoreError(f"Selection deletion durability unconfirmed at {directory}: {exc}") from exc
+        if not removed and keep:
+            return
+        # A retry of a clear must sync even if the previous attempt removed every name.
+        directory = self.layout.copy_selected_dir
+        try:
+            if not removed:
+                try:
+                    directory.stat()
+                except FileNotFoundError:
+                    return
+            _fsync_dir(directory, required=True)
+        except OSError as exc:
+            raise WorkspaceStoreError(f"Selection deletion durability unconfirmed at {directory}: {exc}") from exc
 
     def delete_candidate_files(self, asset_id: str, candidate_id: UUID) -> None:
         """Retire the discovery marker before its companions; callers own serialization."""
