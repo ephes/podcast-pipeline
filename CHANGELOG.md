@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Write chunk text, metadata and the completion manifest as UTF-8 bytes so newline translation cannot invalidate recorded digests.
+
 - Preserve the published chunk metadata or original publication error when staging directory cleanup fails, and report the staging path.
 
 - Keep the previous transcript chunk generation when the new completion manifest exceeds the 2 MiB discovery limit.

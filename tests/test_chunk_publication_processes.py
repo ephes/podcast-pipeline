@@ -18,10 +18,10 @@ from podcast_pipeline.workspace_store import EpisodeWorkspaceLayout
 def _publish(root: str, connection: Connection, max_tokens: int, pause_gap: bool, fail: bool) -> None:
     layout = EpisodeWorkspaceLayout(root=Path(root))
     replace = chunker.os.replace
-    write = Path.write_text
+    write = Path.write_bytes
 
-    def barrier_write(path: Path, text: str, *args: Any, **kwargs: Any) -> int:
-        result = write(path, text, *args, **kwargs)
+    def barrier_write(path: Path, data: bytes) -> int:
+        result = write(path, data)
         if path.name == "complete.json":
             connection.send("staged")
             connection.recv()
@@ -39,7 +39,7 @@ def _publish(root: str, connection: Connection, max_tokens: int, pause_gap: bool
             replace(source, destination)
 
     patch = pytest.MonkeyPatch()
-    patch.setattr(Path, "write_text", barrier_write)
+    patch.setattr(Path, "write_bytes", barrier_write)
     patch.setattr(chunker.os, "replace", barrier_replace)
     try:
         chunker.write_transcript_chunks(
@@ -92,16 +92,16 @@ def test_source_changed_during_staging_cannot_replace_current(
 ) -> None:
     layout = _initial(tmp_path, b"one two three four five six\r\n")
     before = {p.name: p.read_bytes() for p in layout.transcript_chunks_dir.iterdir()}
-    write = Path.write_text
+    write = Path.write_bytes
     source = layout.transcript_dir / "transcript.txt"
 
-    def change(path: Path, text: str, *args: Any, **kwargs: Any) -> int:
-        result = write(path, text, *args, **kwargs)
+    def change(path: Path, data: bytes) -> int:
+        result = write(path, data)
         if path.name == "complete.json":
             source.write_bytes(replacement)
         return result
 
-    monkeypatch.setattr(Path, "write_text", change)
+    monkeypatch.setattr(Path, "write_bytes", change)
     with pytest.raises(error, match=message):
         chunker.write_transcript_chunks(layout=layout, transcript_path=source, config=chunker.ChunkerConfig())
     assert {p.name: p.read_bytes() for p in layout.transcript_chunks_dir.iterdir()} == before
@@ -113,16 +113,16 @@ def test_source_recheck_streams_large_utf8_transcript(tmp_path: Path, monkeypatc
     # Split a UTF-8 character across read blocks and include a literal CRLF in the digest.
     data = b"x" * (64 * 1024 - 1) + "ä".encode() + b"x" * (1024 * 1024) + b"\r\n"
     source.write_bytes(data)
-    write = Path.write_text
+    write = Path.write_bytes
 
-    def measure_recheck(path: Path, text: str, *args: Any, **kwargs: Any) -> int:
-        result = write(path, text, *args, **kwargs)
+    def measure_recheck(path: Path, data: bytes) -> int:
+        result = write(path, data)
         if path.name == "complete.json":
             tracemalloc.start()
             tracemalloc.reset_peak()
         return result
 
-    monkeypatch.setattr(Path, "write_text", measure_recheck)
+    monkeypatch.setattr(Path, "write_bytes", measure_recheck)
     try:
         chunker.write_transcript_chunks(layout=layout, transcript_path=source, config=chunker.ChunkerConfig())
         _, peak = tracemalloc.get_traced_memory()
@@ -223,15 +223,15 @@ def test_killed_publisher_recovers_previous_before_failing_new_stage(
         assert not publisher.is_alive()
         assert not layout.transcript_chunks_dir.exists()
         assert len(list(layout.transcript_dir.glob(".chunks-previous-*"))) == 1
-        write = Path.write_text
+        write = Path.write_bytes
 
-        def fail_stage(path: Path, text: str, *args: Any, **kwargs: Any) -> int:
+        def fail_stage(path: Path, data: bytes) -> int:
             if path.name == "complete.json":
                 raise OSError("new staging intentionally fails")
-            return write(path, text, *args, **kwargs)
+            return write(path, data)
 
         with monkeypatch.context() as patch:
-            patch.setattr(Path, "write_text", fail_stage)
+            patch.setattr(Path, "write_bytes", fail_stage)
             with pytest.raises(OSError, match="intentionally fails"):
                 chunker.write_transcript_chunks(
                     layout=layout,

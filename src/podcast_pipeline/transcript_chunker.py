@@ -240,10 +240,10 @@ def chunk_transcript_text(
     return chunks
 
 
-def _write_staged_text(path: Path, text: str) -> None:
-    written = path.write_text(text, encoding="utf-8")
-    if written != len(text):
-        raise OSError(f"Short write staging {path}: accepted {written} of {len(text)} characters")
+def _write_staged_bytes(path: Path, data: bytes) -> None:
+    written = path.write_bytes(data)
+    if written != len(data):
+        raise OSError(f"Short write staging {path}: accepted {written} of {len(data)} bytes")
 
 
 def write_transcript_chunks(
@@ -279,8 +279,9 @@ def write_transcript_chunks(
                 (text_path, chunk.text),
                 (meta_path, json.dumps(meta.model_dump(mode="json"), indent=2, sort_keys=True) + "\n"),
             ):
-                _write_staged_text(staged / path.name, text)
-                files[path.name] = hashlib.sha256(text.encode("utf-8")).hexdigest()
+                data = text.encode("utf-8")
+                _write_staged_bytes(staged / path.name, data)
+                files[path.name] = hashlib.sha256(data).hexdigest()
             metas.append(meta)
         manifest = {
             "version": 1,
@@ -289,10 +290,9 @@ def write_transcript_chunks(
             "chunk_ids": [meta.chunk_id for meta in metas],
             "files": files,
         }
-        manifest_text = json.dumps(manifest, ensure_ascii=True, sort_keys=True) + "\n"
-        # ASCII JSON uses exactly one UTF-8 byte per character.
-        _admit(len(manifest_text), CHUNK_MANIFEST_MAX_BYTES, "manifest_bytes")
-        _write_staged_text(staged / "complete.json", manifest_text)
+        manifest_bytes = (json.dumps(manifest, ensure_ascii=True, sort_keys=True) + "\n").encode("utf-8")
+        _admit(len(manifest_bytes), CHUNK_MANIFEST_MAX_BYTES, "manifest_bytes")
+        _write_staged_bytes(staged / "complete.json", manifest_bytes)
         with EpisodeWorkspaceStore(layout.root).publication_lock():
             _recover_chunks(layout, limits)
             try:
