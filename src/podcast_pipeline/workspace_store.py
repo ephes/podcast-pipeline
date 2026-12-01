@@ -81,6 +81,7 @@ def _atomic_write_bytes(path: Path, data: bytes) -> None:
     except FileNotFoundError:
         output_mode = None
     tmp_path: Path | None = None
+    owned: os.stat_result | None = None
     try:
         with tempfile.NamedTemporaryFile(
             mode="wb",
@@ -90,22 +91,35 @@ def _atomic_write_bytes(path: Path, data: bytes) -> None:
             suffix=".tmp",
         ) as tmp:
             tmp_path = Path(tmp.name)
+            owned = os.fstat(tmp.fileno())
             if output_mode is not None:
                 os.fchmod(tmp.fileno(), output_mode)
             written = tmp.write(data)
             if written != len(data):
                 raise OSError(f"Short write staging {path}: accepted {written} of {len(data)} bytes")
             tmp.flush()
+            staged = os.fstat(tmp.fileno())
             os.fsync(tmp.fileno())
 
+        try:
+            current = tmp_path.lstat()
+        except FileNotFoundError as exc:
+            raise OSError(f"Staged file changed before replacing {path}") from exc
+        if (
+            not os.path.samestat(staged, current)
+            or current.st_size != staged.st_size
+            or current.st_mtime_ns != staged.st_mtime_ns
+            or current.st_ctime_ns != staged.st_ctime_ns
+        ):
+            raise OSError(f"Staged file changed before replacing {path}")
         os.replace(tmp_path, path)
+        tmp_path = None
         _fsync_dir(path.parent)
     finally:
-        if tmp_path is not None:
-            try:
-                tmp_path.unlink(missing_ok=True)
-            except OSError:
-                pass
+        if tmp_path is not None and owned is not None:
+            with contextlib.suppress(OSError):
+                if os.path.samestat(owned, tmp_path.lstat()):
+                    tmp_path.unlink()
 
 
 def _atomic_write_text(path: Path, text: str) -> None:

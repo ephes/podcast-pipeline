@@ -257,7 +257,8 @@ metadata is validated before publication under the state lock. Handled text, pro
 failures restore the previous selection files and state. If HTML publication fails before replacement
 and a prior HTML selection is still in place, the writer removes the new Markdown and syncs its
 directory. An unlink or sync failure adds a rollback durability note to the original error.
-Atomic artifact writes reject a short stage write before replacing the last canonical file.
+Atomic artifact writes reject short writes and verify the synced stage's identity and generation before
+replacement. Cleanup only removes a stage name that still points to the writer's file.
 Atomic writes and rollback use short temporary names in the destination directory, so filenames at the filesystem limit are supported. Recovery errors
 report the original paths and their retained sibling backups.
 This covers handled errors, not process death between file replacements.

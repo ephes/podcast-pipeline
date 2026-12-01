@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+import os
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -110,6 +113,46 @@ def test_short_episode_yaml_stage_preserves_canonical_document(
     assert canonical.read_bytes() == before
     assert store.read_episode_yaml() == original
     assert not list(tmp_path.glob(".write-*.tmp"))
+
+
+@pytest.mark.parametrize("replace_stage", [True, False], ids=["swapped-name", "edited-in-place"])
+def test_changed_state_stage_preserves_committed_state(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, replace_stage: bool
+) -> None:
+    store = EpisodeWorkspaceStore(tmp_path)
+    original = EpisodeWorkspace(episode_id="original", root_dir=".", created_at=datetime.now(UTC))
+    store.write_state(original)
+    canonical = store.layout.state_json
+    before = canonical.read_bytes()
+    named_tempfile = workspace_store.tempfile.NamedTemporaryFile
+    changed = b"foreign contents"
+    foreign = tmp_path / "foreign"
+    foreign.write_bytes(changed)
+
+    @contextmanager
+    def change_after_close(**kwargs: Any) -> Iterator[Any]:
+        with named_tempfile(**kwargs) as stage:
+            path = Path(stage.name)
+            yield stage
+        if replace_stage:
+            foreign.replace(path)
+        else:
+            info = path.stat()
+            path.write_bytes(b"x" * info.st_size)
+            os.utime(path, ns=(info.st_atime_ns, info.st_mtime_ns - 1_000_000_000))
+
+    monkeypatch.setattr(workspace_store.tempfile, "NamedTemporaryFile", change_after_close)
+    with pytest.raises(OSError, match="Staged file changed before replacing"):
+        store.update_state(lambda state: state.model_copy(update={"episode_id": "updated"}), default=original)
+
+    assert canonical.read_bytes() == before
+    assert store.read_state().episode_id == "original"
+    stages = list(tmp_path.glob(".write-*.tmp"))
+    if replace_stage:
+        (stage_path,) = stages
+        assert stage_path.read_bytes() == changed
+    else:
+        assert not stages
 
 
 def test_episode_yaml_duplicate_track_setting_refuses_update(tmp_path: Path) -> None:
