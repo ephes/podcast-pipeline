@@ -314,6 +314,56 @@ def test_selection_syncs_removed_formats_before_state_commit(
     )
 
 
+@pytest.mark.parametrize("interrupt_after", ["json", "unpublish-sync", "markdown", "plain", "html", "retirement-sync"])
+def test_candidate_retirement_orders_durable_unpublication_before_companion_removal(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, interrupt_after: str
+) -> None:
+    store = EpisodeWorkspaceStore(tmp_path)
+    candidate = Candidate(asset_id="description", content="Synthetic copy")
+    marker = store.write_candidate(candidate)
+    companions = {
+        store.layout.candidate_text_path(candidate.asset_id, candidate.candidate_id, fmt): fmt.value
+        for fmt in TextFormat
+    }
+    store.layout.candidate_text_path(candidate.asset_id, candidate.candidate_id, TextFormat.plain).write_text(
+        "Legacy rendering", encoding="utf-8"
+    )
+    expected_order = ["json", "unpublish-sync", "markdown", "plain", "html", "retirement-sync"]
+    steps: list[str] = []
+    unlink, fsync_dir = Path.unlink, workspace_store._fsync_dir
+
+    def record(step: str) -> None:
+        steps.append(step)
+        if step == interrupt_after:
+            raise KeyboardInterrupt
+
+    def interrupt_unlink(path: Path, missing_ok: bool = False) -> None:
+        unlink(path, missing_ok=missing_ok)
+        if path == marker:
+            record("json")
+        elif path in companions:
+            record(companions[path])
+
+    def interrupt_sync(path: Path, *, required: bool = False) -> None:
+        fsync_dir(path, required=required)
+        if path == marker.parent and required:
+            record("retirement-sync" if "unpublish-sync" in steps else "unpublish-sync")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "unlink", interrupt_unlink)
+        patch.setattr(workspace_store, "_fsync_dir", interrupt_sync)
+        with pytest.raises(KeyboardInterrupt):
+            store.delete_candidate_files(candidate.asset_id, candidate.candidate_id)
+
+    assert steps == expected_order[: expected_order.index(interrupt_after) + 1]
+    reopened = EpisodeWorkspaceStore(tmp_path)
+    with pytest.raises(FileNotFoundError):
+        reopened.read_candidate(candidate.asset_id, candidate.candidate_id)
+    assert all(path.exists() == (fmt not in steps) for path, fmt in companions.items())
+    reopened.delete_candidate_files(candidate.asset_id, candidate.candidate_id)
+    assert not any(path.exists() for path in companions)
+
+
 def test_store_rejects_invalid_review_json(tmp_path: Path) -> None:
     store = EpisodeWorkspaceStore(tmp_path)
     path = store.layout.review_iteration_json_path("description", 1)

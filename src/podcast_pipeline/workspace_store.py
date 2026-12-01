@@ -855,14 +855,30 @@ class EpisodeWorkspaceStore:
                 raise WorkspaceStoreError(f"Selection deletion durability unconfirmed at {directory}: {exc}") from exc
 
     def delete_candidate_files(self, asset_id: str, candidate_id: UUID) -> None:
-        paths = {self.layout.candidate_json_path(asset_id, candidate_id)}
+        """Retire the discovery marker before its companions; callers own serialization."""
+        marker = self.layout.candidate_json_path(asset_id, candidate_id)
+        directory = marker.parent
+        try:
+            marker.unlink(missing_ok=True)
+        except OSError as exc:
+            raise WorkspaceStoreError(f"Failed to remove candidate discovery marker at {marker}: {exc}") from exc
+        # A previous attempt may have unlinked the marker without syncing it.
+        try:
+            _fsync_dir(directory, required=True)
+        except FileNotFoundError:
+            return  # The entire candidate directory is absent.
+        except OSError as exc:
+            raise WorkspaceStoreError(f"Candidate unpublication durability unconfirmed at {marker}: {exc}") from exc
         for fmt in TextFormat:
-            paths.add(self.layout.candidate_text_path(asset_id, candidate_id, fmt))
-        for path in paths:
+            path = self.layout.candidate_text_path(asset_id, candidate_id, fmt)
             try:
                 path.unlink(missing_ok=True)
             except OSError as exc:
-                raise WorkspaceStoreError(f"Failed to remove candidate artifact at {path}: {exc}") from exc
+                raise WorkspaceStoreError(f"Candidate retirement incomplete at {path}: {exc}") from exc
+        try:
+            _fsync_dir(directory, required=True)
+        except OSError as exc:
+            raise WorkspaceStoreError(f"Candidate retirement durability unconfirmed at {marker}: {exc}") from exc
 
     def read_selected_text(self, asset_id: str, fmt: TextFormat) -> str:
         return _read_text(self.layout.selected_text_path(asset_id, fmt))

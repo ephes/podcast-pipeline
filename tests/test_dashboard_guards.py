@@ -21,7 +21,7 @@ from starlette.testclient import TestClient
 
 from podcast_pipeline.auphonic_api import AuphonicApiError
 from podcast_pipeline.dashboard_context import DashboardContext
-from podcast_pipeline.domain.models import Asset, AssetKind, Candidate, EpisodeWorkspace
+from podcast_pipeline.domain.models import Asset, AssetKind, Candidate, EpisodeWorkspace, TextFormat
 from podcast_pipeline.entrypoints import dashboard_web, produce
 from podcast_pipeline.entrypoints.pick_web import _PickWebHandler, _ServerContext
 from podcast_pipeline.local_web_guard import check_request
@@ -59,6 +59,27 @@ def no_job_threads(monkeypatch: pytest.MonkeyPatch) -> list[tuple[Any, ...]]:
     started: list[tuple[Any, ...]] = []
     monkeypatch.setattr(dashboard_web, "_start_daemon_thread", lambda target, *args: started.append((target, *args)))
     return started
+
+
+def test_candidate_delete_reports_incomplete_retirement(
+    client: TestClient, ctx: DashboardContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    candidate = Candidate(asset_id="description", content="Synthetic copy")
+    ctx.store.write_candidate(candidate)
+    companion = ctx.store.layout.candidate_text_path(candidate.asset_id, candidate.candidate_id, TextFormat.markdown)
+    unlink = Path.unlink
+
+    def fail_companion_unlink(path: Path, missing_ok: bool = False) -> None:
+        if path == companion:
+            raise OSError("synthetic unlink failure")
+        unlink(path, missing_ok=missing_ok)
+
+    monkeypatch.setattr(Path, "unlink", fail_companion_unlink)
+    response = client.delete(f"/api/assets/description/candidates/{candidate.candidate_id}", headers=_JSON)
+
+    assert response.status_code == 500
+    assert response.json() == {"error": f"Candidate retirement incomplete at {companion}: synthetic unlink failure"}
+    assert ctx.store.read_candidate(candidate.asset_id, candidate.candidate_id) == candidate
 
 
 # --- check_request -----------------------------------------------------------

@@ -316,8 +316,11 @@ class _DashboardApi:
         asset_id = request.path_params["asset_id"]
         candidate_id = request.path_params["candidate_id"]
 
-        with self.ctx.lock:
-            error = self.ctx.delete_candidate(asset_id, candidate_id)
+        try:
+            with self.ctx.lock:
+                error = self.ctx.delete_candidate(asset_id, candidate_id)
+        except WorkspaceStoreError as exc:
+            return JSONResponse({"error": str(exc)}, status_code=500)
         if error:
             return JSONResponse({"error": error}, status_code=400)
         return JSONResponse({"ok": True})
