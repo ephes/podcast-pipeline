@@ -1,3 +1,5 @@
+import hashlib
+import json
 import logging
 from pathlib import Path
 from typing import Any
@@ -10,6 +12,31 @@ from podcast_pipeline.workspace_store import EpisodeWorkspaceStore
 from tests.test_chunk_publication_processes import _initial
 
 
+def test_chunk_artifacts_keep_exact_utf8_bytes_with_newline_translation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    layout = _initial(tmp_path, "fünf eins\nzwei drei vier sechs".encode())
+    source = layout.transcript_dir / "transcript.txt"
+
+    def translated_write(path: Path, content: str, *args: Any, **kwargs: Any) -> int:
+        path.write_bytes(content.replace("\n", "\r\n").encode("utf-8"))
+        return len(content)
+
+    monkeypatch.setattr(Path, "write_text", translated_write)
+    config = chunker.ChunkerConfig(max_tokens=4, overlap_tokens=0)
+    chunker.write_transcript_chunks(layout=layout, transcript_path=source, config=config)
+
+    directory = layout.transcript_chunks_dir
+    manifest_bytes = (directory / "complete.json").read_bytes()
+    manifest = json.loads(manifest_bytes)
+    for name, digest in manifest["files"].items():
+        data = (directory / name).read_bytes()
+        assert hashlib.sha256(data).hexdigest() == digest
+        assert data.endswith(b"\n") and b"\r" not in data
+    assert manifest_bytes.endswith(b"\n") and b"\r" not in manifest_bytes
+    assert chunker.discover_complete_chunk_ids(layout, config=config) == [1, 2]
+
+
 @pytest.mark.parametrize("member", ["chunk_0001.txt", "chunk_0001.json", "complete.json"])
 def test_short_stage_write_preserves_previous_generation(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, member: str
@@ -18,14 +45,14 @@ def test_short_stage_write_preserves_previous_generation(
     previous_config = chunker.ChunkerConfig(max_tokens=2, overlap_tokens=0)
     destination = layout.transcript_chunks_dir
     before = {path.name: path.read_bytes() for path in destination.iterdir()}
-    write_text = Path.write_text
+    write_bytes = Path.write_bytes
 
-    def short_write(path: Path, content: str, *args: Any, **kwargs: Any) -> int:
+    def short_write(path: Path, data: bytes) -> int:
         if path.parent.name == "new" and path.name == member:
-            content = content[:-2]
-        return write_text(path, content, *args, **kwargs)
+            data = data[:-2]
+        return write_bytes(path, data)
 
-    monkeypatch.setattr(Path, "write_text", short_write)
+    monkeypatch.setattr(Path, "write_bytes", short_write)
     with pytest.raises(OSError, match=rf"Short write staging .*{member}"):
         chunker.write_transcript_chunks(
             layout=layout,
@@ -36,6 +63,26 @@ def test_short_stage_write_preserves_previous_generation(
     assert chunker.discover_complete_chunk_ids(layout, config=previous_config) == [1, 2, 3]
     assert {path.name: path.read_bytes() for path in destination.iterdir()} == before
     assert not list(destination.parent.glob(".chunks-*"))
+
+
+def test_alternate_transcript_requires_exact_canonical_bytes(tmp_path: Path) -> None:
+    layout = _initial(tmp_path, b"one two three four five six\r\n")
+    alternate = tmp_path / "alternate.txt"
+    alternate.write_bytes(b"one two three four five six\n")
+    previous_config = chunker.ChunkerConfig(max_tokens=2, overlap_tokens=0)
+    config = chunker.ChunkerConfig(max_tokens=4, overlap_tokens=0)
+    directory = layout.transcript_chunks_dir
+    before = {path.name: path.read_bytes() for path in directory.iterdir()}
+
+    with pytest.raises(chunker.ChunkSourceChangedError, match="canonical transcript"):
+        chunker.write_transcript_chunks(layout=layout, transcript_path=alternate, config=config)
+
+    assert {path.name: path.read_bytes() for path in directory.iterdir()} == before
+    assert chunker.discover_complete_chunk_ids(layout, config=previous_config) == [1, 2, 3]
+
+    alternate.write_bytes((layout.transcript_dir / "transcript.txt").read_bytes())
+    chunker.write_transcript_chunks(layout=layout, transcript_path=alternate, config=config)
+    assert chunker.discover_complete_chunk_ids(layout, config=config) == [1, 2]
 
 
 def test_failed_restore_preserves_publication_error(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

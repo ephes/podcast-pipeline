@@ -210,7 +210,9 @@ inline code and punctuation. These rules are exercised from the generator throug
 
 `transcript/chunks/complete.json` version 1 records `source_sha256`, `config`, ordered `chunk_ids`
 and a `files` map of text/metadata basenames to SHA-256 digests. Chunks are written in a sibling staging
-directory. The UTF-8 completion manifest must fit the same 2 MiB limit that discovery uses, including
+directory. Chunk text and metadata are written as the exact UTF-8 bytes hashed in the manifest.
+All staged writes, including the manifest, check the byte count without translating line endings.
+The UTF-8 completion manifest must fit the same 2 MiB limit that discovery uses, including
 when callers supply custom chunk limits. An oversized manifest raises `ChunkerResourceError` before
 the swap. It leaves the previous generation in place, as does a short write of any staged file.
 Once all writes complete, the previous directory is moved aside and the completed directory renamed
@@ -223,9 +225,11 @@ even when the file matches the recorded digest.
 Publication and discovery share the existing stable workspace-directory lock with state/YAML writers.
 Staging happens outside the lock. Before swapping, the publisher streams the source under the
 lock, validates a bounded regular UTF-8 file generation and compares its SHA-256 digest with the
-staged source digest. The digest covers the original bytes, including line endings. A different digest
-raises `ChunkSourceChangedError` (a `ValueError`) and preserves the current set. A source that fails
-admission raises `ChunkerResourceError`. Swap, rollback and old-set retirement stay under the
+staged source digest. Direct callers of `write_transcript_chunks` may supply another path
+only when the canonical `transcript/transcript.txt` passes the same admission check and its digest
+also matches under the publication lock. The digest covers the original bytes, including line endings.
+A different digest raises `ChunkSourceChangedError` (a `ValueError`) and preserves the current set.
+A source that fails admission raises `ChunkerResourceError`. Swap, rollback and old-set retirement stay under the
 lock, so one writer cannot restore over another writer's committed generation and discovery
 cannot inspect the inter-rename gap. The dashboard takes the lock for both its manifest count and
 bounded legacy directory scan, so status reports the count from one published generation. Transcript

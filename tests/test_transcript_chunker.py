@@ -120,7 +120,7 @@ def test_chunker_boundary_precedence(transcript: str, expected_end: int) -> None
 
 def test_write_transcript_chunks_creates_deterministic_chunk_files(tmp_path: Path) -> None:
     layout = EpisodeWorkspaceLayout(root=tmp_path)
-    transcript_path = tmp_path / "inputs" / "transcript.txt"
+    transcript_path = layout.transcript_path
     transcript_path.parent.mkdir(parents=True, exist_ok=True)
     transcript_path.write_text(
         "a b c d e f g h i j\n\nk l m n o p q r s t\n",
@@ -158,7 +158,7 @@ def test_write_transcript_chunks_creates_deterministic_chunk_files(tmp_path: Pat
 
 def test_write_transcript_chunks_preserves_overlap_in_written_files(tmp_path: Path) -> None:
     layout = EpisodeWorkspaceLayout(root=tmp_path)
-    transcript_path = tmp_path / "inputs" / "transcript.txt"
+    transcript_path = layout.transcript_path
     transcript_path.parent.mkdir(parents=True, exist_ok=True)
     transcript_path.write_text(
         " ".join(f"w{i:02d}" for i in range(1, 31)),

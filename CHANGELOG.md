@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Refuse changed workspace stages before replacing saved files, and leave temporary names taken over by another file intact.
+
+- Sync the selected-copy directory after rolling back new Markdown on HTML publication failure. Keep the original error and report an unconfirmed rollback.
+
+- Require alternate chunking inputs to match the canonical workspace transcript byte for byte before replacing cached chunks.
+
+- Write chunk text, metadata and the completion manifest as UTF-8 bytes so newline translation cannot invalidate recorded digests.
+
 - Preserve the published chunk metadata or original publication error when staging directory cleanup fails, and report the staging path.
 
 - Keep the previous transcript chunk generation when the new completion manifest exceeds the 2 MiB discovery limit.

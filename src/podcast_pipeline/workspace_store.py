@@ -81,6 +81,7 @@ def _atomic_write_bytes(path: Path, data: bytes) -> None:
     except FileNotFoundError:
         output_mode = None
     tmp_path: Path | None = None
+    owned: os.stat_result | None = None
     try:
         with tempfile.NamedTemporaryFile(
             mode="wb",
@@ -90,22 +91,35 @@ def _atomic_write_bytes(path: Path, data: bytes) -> None:
             suffix=".tmp",
         ) as tmp:
             tmp_path = Path(tmp.name)
+            owned = os.fstat(tmp.fileno())
             if output_mode is not None:
                 os.fchmod(tmp.fileno(), output_mode)
             written = tmp.write(data)
             if written != len(data):
                 raise OSError(f"Short write staging {path}: accepted {written} of {len(data)} bytes")
             tmp.flush()
+            staged = os.fstat(tmp.fileno())
             os.fsync(tmp.fileno())
 
+        try:
+            current = tmp_path.lstat()
+        except FileNotFoundError as exc:
+            raise OSError(f"Staged file changed before replacing {path}") from exc
+        if (
+            not os.path.samestat(staged, current)
+            or current.st_size != staged.st_size
+            or current.st_mtime_ns != staged.st_mtime_ns
+            or current.st_ctime_ns != staged.st_ctime_ns
+        ):
+            raise OSError(f"Staged file changed before replacing {path}")
         os.replace(tmp_path, path)
+        tmp_path = None
         _fsync_dir(path.parent)
     finally:
-        if tmp_path is not None:
-            try:
-                tmp_path.unlink(missing_ok=True)
-            except OSError:
-                pass
+        if tmp_path is not None and owned is not None:
+            with contextlib.suppress(OSError):
+                if os.path.samestat(owned, tmp_path.lstat()):
+                    tmp_path.unlink()
 
 
 def _atomic_write_text(path: Path, text: str) -> None:
@@ -214,7 +228,7 @@ def _publish_markdown_selection(markdown_path: Path, html_path: Path, content: s
     _atomic_write_text(markdown_path, content)
     try:
         _atomic_write_text(html_path, html)
-    except BaseException:
+    except BaseException as original:
         try:
             html_replaced = html_path.read_bytes() == html.encode()
         except FileNotFoundError:
@@ -222,8 +236,11 @@ def _publish_markdown_selection(markdown_path: Path, html_path: Path, content: s
         except OSError:
             html_replaced = True  # unknown: keep the Markdown rather than delete
         if not html_replaced:
-            with contextlib.suppress(OSError):
+            try:
                 markdown_path.unlink(missing_ok=True)
+                _fsync_dir(markdown_path.parent, required=True)
+            except OSError as rollback_error:
+                original.add_note(f"Selection rollback durability unconfirmed at {markdown_path}: {rollback_error}")
         raise
 
 
@@ -336,6 +353,10 @@ class EpisodeWorkspaceLayout:
     @property
     def transcript_dir(self) -> Path:
         return self.root / "transcript"
+
+    @property
+    def transcript_path(self) -> Path:
+        return self.transcript_dir / "transcript.txt"
 
     @property
     def transcript_chunks_dir(self) -> Path:

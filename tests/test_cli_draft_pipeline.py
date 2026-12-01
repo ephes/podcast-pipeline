@@ -165,15 +165,15 @@ def test_cli_draft_reports_transcript_change_during_staging_without_traceback(
     source = store.layout.transcript_dir / "transcript.txt"
     source.parent.mkdir(parents=True)
     source.write_text("one two three\n", encoding="utf-8")
-    write = Path.write_text
+    write = Path.write_bytes
 
-    def change(path: Path, text: str, *args: object, **kwargs: object) -> int:
-        result = write(path, text, *args, **kwargs)  # type: ignore[arg-type]
+    def change(path: Path, data: bytes) -> int:
+        result = write(path, data)
         if path.name == "complete.json":
-            write(source, "changed after staging\n", encoding="utf-8")
+            write(source, b"changed after staging\n")
         return result
 
-    monkeypatch.setattr(Path, "write_text", change)
+    monkeypatch.setattr(Path, "write_bytes", change)
     result = CliRunner().invoke(app, ["draft", "--workspace", str(workspace)])
 
     assert result.exit_code == 1

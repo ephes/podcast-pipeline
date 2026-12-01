@@ -80,17 +80,17 @@ def test_chunk_publication_failure_and_retry(
     if previous:
         _chunk(store)
     before = _snapshot(store.layout.transcript_chunks_dir) if previous else {}
-    original = Path.write_text
+    original = Path.write_bytes
     injected: list[object] = []
 
-    def fail(path: Path, text: str, *args: Any, **kwargs: Any) -> int:
+    def fail(path: Path, data: bytes) -> int:
         if path.name == failure:
             injected.append(path)
             raise OSError("synthetic disk failure")
-        return original(path, text, *args, **kwargs)
+        return original(path, data)
 
     with monkeypatch.context() as patch:
-        patch.setattr(Path, "write_text", fail)
+        patch.setattr(Path, "write_bytes", fail)
         with pytest.raises(OSError):
             _chunk(store)
     assert injected

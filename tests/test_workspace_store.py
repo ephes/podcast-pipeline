@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+import os
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -110,6 +113,46 @@ def test_short_episode_yaml_stage_preserves_canonical_document(
     assert canonical.read_bytes() == before
     assert store.read_episode_yaml() == original
     assert not list(tmp_path.glob(".write-*.tmp"))
+
+
+@pytest.mark.parametrize("replace_stage", [True, False], ids=["swapped-name", "edited-in-place"])
+def test_changed_state_stage_preserves_committed_state(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, replace_stage: bool
+) -> None:
+    store = EpisodeWorkspaceStore(tmp_path)
+    original = EpisodeWorkspace(episode_id="original", root_dir=".", created_at=datetime.now(UTC))
+    store.write_state(original)
+    canonical = store.layout.state_json
+    before = canonical.read_bytes()
+    named_tempfile = workspace_store.tempfile.NamedTemporaryFile
+    changed = b"foreign contents"
+    foreign = tmp_path / "foreign"
+    foreign.write_bytes(changed)
+
+    @contextmanager
+    def change_after_close(**kwargs: Any) -> Iterator[Any]:
+        with named_tempfile(**kwargs) as stage:
+            path = Path(stage.name)
+            yield stage
+        if replace_stage:
+            foreign.replace(path)
+        else:
+            info = path.stat()
+            path.write_bytes(b"x" * info.st_size)
+            os.utime(path, ns=(info.st_atime_ns, info.st_mtime_ns - 1_000_000_000))
+
+    monkeypatch.setattr(workspace_store.tempfile, "NamedTemporaryFile", change_after_close)
+    with pytest.raises(OSError, match="Staged file changed before replacing"):
+        store.update_state(lambda state: state.model_copy(update={"episode_id": "updated"}), default=original)
+
+    assert canonical.read_bytes() == before
+    assert store.read_state().episode_id == "original"
+    stages = list(tmp_path.glob(".write-*.tmp"))
+    if replace_stage:
+        (stage_path,) = stages
+        assert stage_path.read_bytes() == changed
+    else:
+        assert not stages
 
 
 def test_episode_yaml_duplicate_track_setting_refuses_update(tmp_path: Path) -> None:
@@ -325,6 +368,56 @@ def test_candidate_failure_restores_complete_set(
         store.write_candidate(candidate.model_copy(update={"content": "# After"}))
     assert {path: path.read_bytes() if path.exists() else None for path in paths} == before
     assert not list(tmp_path.rglob(".backup-*"))
+
+
+@pytest.mark.parametrize("rollback_failure", [None, "unlink", "sync"])
+def test_failed_html_selection_syncs_markdown_rollback(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, rollback_failure: str | None
+) -> None:
+    store = EpisodeWorkspaceStore(tmp_path)
+    html = store.write_selected_text("description", TextFormat.html, "<p>Original</p>")
+    markdown = store.layout.selected_text_path("description", TextFormat.markdown)
+    write = workspace_store._atomic_write_text
+    fsync_dir = workspace_store._fsync_dir
+    unlink = Path.unlink
+    original = OSError("HTML publication refused")
+    events: list[str] = []
+
+    def fail_html(path: Path, text: str) -> None:
+        if path == html:
+            raise original
+        write(path, text)
+
+    def rollback_unlink(path: Path, missing_ok: bool = False) -> None:
+        if path == markdown:
+            events.append("unlink")
+            if rollback_failure == "unlink":
+                raise OSError("unlink refused")
+        unlink(path, missing_ok=missing_ok)
+
+    def rollback_sync(path: Path, *, required: bool = False) -> None:
+        if path == markdown.parent and events:
+            assert required
+            assert not markdown.exists()
+            events.append("sync")
+            if rollback_failure == "sync":
+                raise OSError("sync refused")
+        fsync_dir(path, required=required)
+
+    monkeypatch.setattr(workspace_store, "_atomic_write_text", fail_html)
+    monkeypatch.setattr(Path, "unlink", rollback_unlink)
+    monkeypatch.setattr(workspace_store, "_fsync_dir", rollback_sync)
+    with pytest.raises(OSError) as exc_info:
+        store.write_selected_text("description", TextFormat.markdown, "# Replacement")
+
+    assert exc_info.value is original
+    assert html.read_bytes() == b"<p>Original</p>\n"
+    assert markdown.exists() == (rollback_failure == "unlink")
+    assert events == (["unlink"] if rollback_failure == "unlink" else ["unlink", "sync"])
+    if rollback_failure is not None:
+        (note,) = original.__notes__
+        assert "rollback durability unconfirmed" in note
+        assert str(markdown) in note and f"{rollback_failure} refused" in note
 
 
 def test_candidate_json_is_published_last(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
