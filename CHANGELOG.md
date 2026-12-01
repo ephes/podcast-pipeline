@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Make candidate deletion durable before removing its rendered files. Report incomplete retirement and preserve dashboard rollback on handled failures.
+
+- Retry the selected-copy directory sync when clearing a selection whose files are already absent.
+
 - Refuse changed workspace stages before replacing saved files, and leave temporary names taken over by another file intact.
 
 - Sync the selected-copy directory after rolling back new Markdown on HTML publication failure. Keep the original error and report an unconfirmed rollback.

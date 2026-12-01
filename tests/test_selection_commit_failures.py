@@ -103,7 +103,16 @@ def test_selection_failure_restores_text_provenance_and_state(
     ("failure", "selected"),
     [
         (failure, selected)
-        for failure in ("json", "md", "html", "txt", "state-before", "state-after")
+        for failure in (
+            "json",
+            "unpublish-sync",
+            "md",
+            "html",
+            "txt",
+            "retirement-sync",
+            "state-before",
+            "state-after",
+        )
         for selected in (False, True)
     ]
     + [("selected-md", True), ("selected-html", True)],
@@ -133,7 +142,7 @@ def test_candidate_delete_failure_restores_entire_disk_generation(
         "selected-md": store.layout.selected_text_path("description", TextFormat.markdown),
         "selected-html": store.layout.selected_text_path("description", TextFormat.html),
     }
-    unlink, replace = Path.unlink, module.os.replace
+    unlink, replace, fsync_dir = Path.unlink, module.os.replace, module._fsync_dir
     injected = False
 
     def fail_unlink(path: Path, *args: Any, **kwargs: Any) -> None:
@@ -153,11 +162,30 @@ def test_candidate_delete_failure_restores_entire_disk_generation(
             raise OSError("synthetic state failure")
         replace(source, target)
 
+    def fail_sync(path: Path, *, required: bool = False) -> None:
+        nonlocal injected
+        expected_markdown = {"unpublish-sync": True, "retirement-sync": False}.get(failure)
+        if (
+            not injected
+            and required
+            and path == paths["json"].parent
+            and not paths["json"].exists()
+            and paths["md"].exists() == expected_markdown
+        ):
+            injected = True
+            raise OSError("synthetic retirement sync failure")
+        fsync_dir(path, required=required)
+
+    sync_error = {
+        "unpublish-sync": "Candidate unpublication durability unconfirmed",
+        "retirement-sync": "Candidate retirement durability unconfirmed",
+    }.get(failure)
     with monkeypatch.context() as patch:
         patch.setattr(Path, "unlink", fail_unlink)
+        patch.setattr(module, "_fsync_dir", fail_sync)
         if failure.startswith("state-"):
             patch.setattr(module.os, "replace", fail_state)
-        with pytest.raises((OSError, WorkspaceStoreError)):
+        with pytest.raises((OSError, WorkspaceStoreError), match=sync_error):
             ctx.delete_candidate("description", str(removed.candidate_id))
     assert injected
     assert {p: p.read_bytes() for p in tmp_path.rglob("*") if p.is_file()} == before
