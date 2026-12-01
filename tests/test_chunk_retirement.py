@@ -65,6 +65,26 @@ def test_short_stage_write_preserves_previous_generation(
     assert not list(destination.parent.glob(".chunks-*"))
 
 
+def test_alternate_transcript_requires_exact_canonical_bytes(tmp_path: Path) -> None:
+    layout = _initial(tmp_path, b"one two three four five six\r\n")
+    alternate = tmp_path / "alternate.txt"
+    alternate.write_bytes(b"one two three four five six\n")
+    previous_config = chunker.ChunkerConfig(max_tokens=2, overlap_tokens=0)
+    config = chunker.ChunkerConfig(max_tokens=4, overlap_tokens=0)
+    directory = layout.transcript_chunks_dir
+    before = {path.name: path.read_bytes() for path in directory.iterdir()}
+
+    with pytest.raises(chunker.ChunkSourceChangedError, match="canonical transcript"):
+        chunker.write_transcript_chunks(layout=layout, transcript_path=alternate, config=config)
+
+    assert {path.name: path.read_bytes() for path in directory.iterdir()} == before
+    assert chunker.discover_complete_chunk_ids(layout, config=previous_config) == [1, 2, 3]
+
+    alternate.write_bytes((layout.transcript_dir / "transcript.txt").read_bytes())
+    chunker.write_transcript_chunks(layout=layout, transcript_path=alternate, config=config)
+    assert chunker.discover_complete_chunk_ids(layout, config=config) == [1, 2]
+
+
 def test_failed_restore_preserves_publication_error(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     layout = _initial(tmp_path)
     destination = layout.transcript_chunks_dir

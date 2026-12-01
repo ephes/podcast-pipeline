@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Require alternate chunking inputs to match the canonical workspace transcript byte for byte before replacing cached chunks.
+
 - Write chunk text, metadata and the completion manifest as UTF-8 bytes so newline translation cannot invalidate recorded digests.
 
 - Preserve the published chunk metadata or original publication error when staging directory cleanup fails, and report the staging path.

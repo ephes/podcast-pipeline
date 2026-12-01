@@ -338,6 +338,10 @@ class EpisodeWorkspaceLayout:
         return self.root / "transcript"
 
     @property
+    def transcript_path(self) -> Path:
+        return self.transcript_dir / "transcript.txt"
+
+    @property
     def transcript_chunks_dir(self) -> Path:
         return self.transcript_dir / "chunks"
 

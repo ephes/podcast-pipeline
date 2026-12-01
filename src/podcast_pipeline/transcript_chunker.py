@@ -71,7 +71,7 @@ class ChunkRecoveryError(RuntimeError):
 
 
 class ChunkSourceChangedError(ValueError):
-    """The transcript changed while chunks were staged; the current set was kept."""
+    """The staged transcript differs from its current source or the canonical source."""
 
 
 @dataclass(frozen=True)
@@ -253,6 +253,11 @@ def write_transcript_chunks(
     config: ChunkerConfig,
     limits: ChunkerLimits = DEFAULT_LIMITS,
 ) -> list[TranscriptChunkMeta]:
+    """Publish chunks for the canonical workspace transcript.
+
+    An alternate input is accepted only if its admitted bytes still match both
+    the input and the canonical workspace transcript under the publication lock.
+    """
     with EpisodeWorkspaceStore(layout.root).publication_lock():
         _recover_chunks(layout, limits)
     transcript_text = _read_source(transcript_path, limits)
@@ -295,12 +300,7 @@ def write_transcript_chunks(
         _write_staged_bytes(staged / "complete.json", manifest_bytes)
         with EpisodeWorkspaceStore(layout.root).publication_lock():
             _recover_chunks(layout, limits)
-            try:
-                current_digest = sha256_regular_utf8(transcript_path, max_bytes=limits.source_bytes)
-            except (OSError, ValueError) as exc:
-                raise ChunkerResourceError(_SOURCE_ADMISSION_ERROR) from exc
-            if current_digest != source_digest:
-                raise ChunkSourceChangedError("Transcript changed while staging chunks; retry with the current source")
+            _verify_publication_source(transcript_path, layout.transcript_path, source_digest, limits)
             _publish_chunks(staged, destination)
     except BaseException as exc:
         primary = exc
@@ -317,6 +317,27 @@ def write_transcript_chunks(
                         "Chunk generation committed; could not remove staging directory at %s", stage_dir
                     )
     return metas
+
+
+def _verify_publication_source(
+    transcript_path: Path, canonical_path: Path, source_digest: str, limits: ChunkerLimits
+) -> None:
+    """Check that the staged input still matches the source used by discovery."""
+    try:
+        current_digest = sha256_regular_utf8(transcript_path, max_bytes=limits.source_bytes)
+    except (OSError, ValueError) as exc:
+        raise ChunkerResourceError(_SOURCE_ADMISSION_ERROR) from exc
+    if current_digest != source_digest:
+        raise ChunkSourceChangedError("Transcript changed while staging chunks; retry with the current source")
+    if transcript_path != canonical_path:
+        try:
+            canonical_digest = sha256_regular_utf8(canonical_path, max_bytes=limits.source_bytes)
+        except (OSError, ValueError) as exc:
+            raise ChunkerResourceError(
+                f"Cannot admit canonical transcript at {canonical_path}: {_SOURCE_ADMISSION_ERROR}"
+            ) from exc
+        if canonical_digest != source_digest:
+            raise ChunkSourceChangedError(f"Alternate input differs from canonical transcript at {canonical_path}")
 
 
 def _publish_chunks(staged: Path, destination: Path) -> None:
@@ -416,7 +437,7 @@ def _validated_chunk_ids(
 ) -> list[int] | None:
     try:
         ids, files, source_digest = _read_chunk_manifest(directory, config=config, limits=limits)
-        source = _read_source(layout.transcript_dir / "transcript.txt", limits)
+        source = _read_source(layout.transcript_path, limits)
         if source_digest != hashlib.sha256(source.encode("utf-8")).hexdigest():
             return None
         for count, _ in enumerate(_TOKEN_RE.finditer(source), start=1):
