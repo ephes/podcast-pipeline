@@ -327,6 +327,56 @@ def test_candidate_failure_restores_complete_set(
     assert not list(tmp_path.rglob(".backup-*"))
 
 
+@pytest.mark.parametrize("rollback_failure", [None, "unlink", "sync"])
+def test_failed_html_selection_syncs_markdown_rollback(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, rollback_failure: str | None
+) -> None:
+    store = EpisodeWorkspaceStore(tmp_path)
+    html = store.write_selected_text("description", TextFormat.html, "<p>Original</p>")
+    markdown = store.layout.selected_text_path("description", TextFormat.markdown)
+    write = workspace_store._atomic_write_text
+    fsync_dir = workspace_store._fsync_dir
+    unlink = Path.unlink
+    original = OSError("HTML publication refused")
+    events: list[str] = []
+
+    def fail_html(path: Path, text: str) -> None:
+        if path == html:
+            raise original
+        write(path, text)
+
+    def rollback_unlink(path: Path, missing_ok: bool = False) -> None:
+        if path == markdown:
+            events.append("unlink")
+            if rollback_failure == "unlink":
+                raise OSError("unlink refused")
+        unlink(path, missing_ok=missing_ok)
+
+    def rollback_sync(path: Path, *, required: bool = False) -> None:
+        if path == markdown.parent and events:
+            assert required
+            assert not markdown.exists()
+            events.append("sync")
+            if rollback_failure == "sync":
+                raise OSError("sync refused")
+        fsync_dir(path, required=required)
+
+    monkeypatch.setattr(workspace_store, "_atomic_write_text", fail_html)
+    monkeypatch.setattr(Path, "unlink", rollback_unlink)
+    monkeypatch.setattr(workspace_store, "_fsync_dir", rollback_sync)
+    with pytest.raises(OSError) as exc_info:
+        store.write_selected_text("description", TextFormat.markdown, "# Replacement")
+
+    assert exc_info.value is original
+    assert html.read_bytes() == b"<p>Original</p>\n"
+    assert markdown.exists() == (rollback_failure == "unlink")
+    assert events == (["unlink"] if rollback_failure == "unlink" else ["unlink", "sync"])
+    if rollback_failure is not None:
+        (note,) = original.__notes__
+        assert "rollback durability unconfirmed" in note
+        assert str(markdown) in note and f"{rollback_failure} refused" in note
+
+
 def test_candidate_json_is_published_last(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     store = EpisodeWorkspaceStore(tmp_path)
     candidate = Candidate(asset_id="description", format=TextFormat.markdown, content="# Hello")

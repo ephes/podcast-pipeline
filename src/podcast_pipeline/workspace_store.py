@@ -214,7 +214,7 @@ def _publish_markdown_selection(markdown_path: Path, html_path: Path, content: s
     _atomic_write_text(markdown_path, content)
     try:
         _atomic_write_text(html_path, html)
-    except BaseException:
+    except BaseException as original:
         try:
             html_replaced = html_path.read_bytes() == html.encode()
         except FileNotFoundError:
@@ -222,8 +222,11 @@ def _publish_markdown_selection(markdown_path: Path, html_path: Path, content: s
         except OSError:
             html_replaced = True  # unknown: keep the Markdown rather than delete
         if not html_replaced:
-            with contextlib.suppress(OSError):
+            try:
                 markdown_path.unlink(missing_ok=True)
+                _fsync_dir(markdown_path.parent, required=True)
+            except OSError as rollback_error:
+                original.add_note(f"Selection rollback durability unconfirmed at {markdown_path}: {rollback_error}")
         raise
 
 

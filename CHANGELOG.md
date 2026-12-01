@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Sync the selected-copy directory after rolling back new Markdown on HTML publication failure. Keep the original error and report an unconfirmed rollback.
+
 - Require alternate chunking inputs to match the canonical workspace transcript byte for byte before replacing cached chunks.
 
 - Write chunk text, metadata and the completion manifest as UTF-8 bytes so newline translation cannot invalidate recorded digests.
