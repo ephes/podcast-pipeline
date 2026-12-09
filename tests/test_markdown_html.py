@@ -408,3 +408,37 @@ def test_markdown_triple_asterisks_follow_first_closer() -> None:
 def test_markdown_triple_asterisks_without_outer_closer_keep_literal_stars() -> None:
     assert _inline("***a** b") == "*<strong>a</strong> b"
     assert _inline("***a* b") == "**<em>a</em> b"
+
+
+def test_markdown_emphasized_autolink_in_link_label_does_not_nest_anchors() -> None:
+    assert _inline("[*<https://a.example>*](https://b.example)") == (
+        '<a href="https://b.example"><em>&lt;https://a.example&gt;</em></a>'
+    )
+
+
+def test_markdown_emphasis_closers_skip_links_autolinks_and_code() -> None:
+    assert _inline("***[x](https://example.org/a*b)***") == (
+        '<em><strong><a href="https://example.org/a*b">x</a></strong></em>'
+    )
+    assert _inline("***a** `b*c` d*") == "<em><strong>a</strong> <code>b*c</code> d</em>"
+    assert _inline("*a `*` b* **c `**` d** *x <https://a*b> y*") == (
+        "<em>a <code>*</code> b</em> <strong>c <code>**</code> d</strong> "
+        '<em>x <a href="https://a*b">https://a*b</a> y</em>'
+    )
+
+
+def test_markdown_unmatched_triple_asterisks_stay_literal() -> None:
+    assert _inline("***a") == "***a"
+
+
+def test_markdown_unclosed_title_does_not_swallow_following_link() -> None:
+    assert _inline('[x](./a "open) then [y](/b "title")') == (
+        '<a href="./a &quot;open">x</a> then <a href="/b" title="title">y</a>'
+    )
+
+
+def test_markdown_email_autolink_encodes_uri_delimiters() -> None:
+    assert _inline("<name#tag@example.org> <a/b?c%d@example.org>") == (
+        '<a href="mailto:name%23tag@example.org">name#tag@example.org</a> '
+        '<a href="mailto:a%2Fb%3Fc%25d@example.org">a/b?c%d@example.org</a>'
+    )

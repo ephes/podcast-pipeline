@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import html
 import re
+import urllib.parse
 from dataclasses import dataclass, field
 
 _HEADING_RE = re.compile(r"^(?P<level>#{1,6})\s+(?P<text>.+?)\s*$")
@@ -221,33 +222,45 @@ def _render_inline(text: str, *, allow_links: bool = True) -> str:
 
 
 def _try_render_inline_token(text: str, idx: int, *, allow_links: bool) -> tuple[str, int] | None:
-    parsers = (
-        (
-            _try_render_code,
-            _try_render_autolink,
-            _try_render_link,
-            _try_render_triple,
-            _try_render_strong,
-            _try_render_em,
-        )
-        if allow_links
-        else (_try_render_code, _try_render_triple, _try_render_strong, _try_render_em)
-    )
-    for parser in parsers:
-        rendered = parser(text, idx)
+    rendered = _try_render_code(text, idx)
+    if rendered is None and allow_links:
+        rendered = _try_render_autolink(text, idx)
+        if rendered is None:
+            rendered = _try_render_link(text, idx)
+    for parser in (_try_render_triple, _try_render_strong, _try_render_em):
         if rendered is not None:
-            return rendered
-    return None
+            break
+        rendered = parser(text, idx, allow_links=allow_links)
+    return rendered
 
 
-def _try_render_code(text: str, idx: int) -> tuple[str, int] | None:
+def _code_span_end(text: str, idx: int) -> int | None:
+    """Return the index after the code span that starts at `idx`, if one does."""
     if not text.startswith("`", idx):
         return None
     end = text.find("`", idx + 1)
-    if end == -1:
+    return None if end == -1 else end + 1
+
+
+def _try_render_code(text: str, idx: int) -> tuple[str, int] | None:
+    end = _code_span_end(text, idx)
+    if end is None:
         return None
-    code = text[idx + 1 : end]
-    return f"<code>{html.escape(code)}</code>", end + 1
+    return f"<code>{html.escape(text[idx + 1 : end - 1])}</code>", end
+
+
+def _inline_token_end(text: str, idx: int) -> int | None:
+    """Return the index after a code span, autolink or link starting at `idx`.
+
+    Emphasis scans jump over these tokens, so a `*` inside a URL or code span
+    never closes emphasis.
+    """
+    end = _code_span_end(text, idx)
+    if end is None and (target := _autolink_target(text, idx)) is not None:
+        end = idx + len(target) + 2
+    if end is None and (span := _link_span(text, idx)) is not None:
+        end = span[1] + 1
+    return end
 
 
 _ALLOWED_URL_SCHEMES = frozenset({"http", "https", "mailto", ""})
@@ -275,30 +288,44 @@ _EMAIL_AUTOLINK_RE = re.compile(
     r"[A-Za-z0-9.!#$%&'*+/=?^_`{|}~\-]+@[A-Za-z0-9](?:[A-Za-z0-9\-]{0,61}[A-Za-z0-9])?"
     r"(?:\.[A-Za-z0-9](?:[A-Za-z0-9\-]{0,61}[A-Za-z0-9])?)*"
 )
+# Characters an address may keep unencoded in a `mailto:` URI (RFC 6068).
+_MAILTO_SAFE = "@!$&'*+=.-_~"
 
 
-def _try_render_autolink(text: str, idx: int) -> tuple[str, int] | None:
-    """Render `<https://…>` or `<name@example.org>`; other schemes stay plain text."""
+def _autolink_target(text: str, idx: int) -> str | None:
+    """Return the target of a `<…>` autolink at `idx` (any scheme), if one starts there."""
     if not text.startswith("<", idx):
         return None
     close = text.find(">", idx + 1)
     if close == -1:
         return None
     target = text[idx + 1 : close]
+    if _EMAIL_AUTOLINK_RE.fullmatch(target) is None and _URI_AUTOLINK_RE.fullmatch(target) is None:
+        return None
+    return target
+
+
+def _try_render_autolink(text: str, idx: int) -> tuple[str, int] | None:
+    """Render `<https://…>` or `<name@example.org>`; other schemes stay plain text."""
+    target = _autolink_target(text, idx)
+    if target is None:
+        return None
     if _EMAIL_AUTOLINK_RE.fullmatch(target) is not None:
-        href = f"mailto:{target}"
-    elif _URI_AUTOLINK_RE.fullmatch(target) is not None and _is_safe_url(target):
+        # Encode `#`, `?`, `/`, `%` and the like so the whole address stays the recipient.
+        href = "mailto:" + urllib.parse.quote(target, safe=_MAILTO_SAFE)
+    elif _is_safe_url(target):
         href = target
     else:
         return None
-    return f'<a href="{html.escape(href, quote=True)}">{html.escape(target)}</a>', close + 1
+    return f'<a href="{html.escape(href, quote=True)}">{html.escape(target)}</a>', idx + len(target) + 2
 
 
 # A destination followed by whitespace and a title in "…", '…' or (…).
 _LINK_TITLE_RE = re.compile(r"(?P<url>\S+)\s+(?:\"(?P<dq>[^\"]*)\"|'(?P<sq>[^']*)'|\((?P<pt>[^()]*)\))")
 
 
-def _try_render_link(text: str, idx: int) -> tuple[str, int] | None:
+def _link_span(text: str, idx: int) -> tuple[int, int] | None:
+    """Return the indices of `]` and of the closing `)` of a link starting at `idx`."""
     if not text.startswith("[", idx):
         return None
     close = text.find("]", idx + 1)
@@ -307,10 +334,16 @@ def _try_render_link(text: str, idx: int) -> tuple[str, int] | None:
     end = _find_link_destination_end(text, close + 2)
     if end is None:
         return None
+    return close, end
 
-    label = text[idx + 1 : close]
+
+def _try_render_link(text: str, idx: int) -> tuple[str, int] | None:
+    span = _link_span(text, idx)
+    if span is None:
+        return None
+    close, end = span
     url, title = _split_link_title(text[close + 2 : end].strip())
-    label_html = _render_inline(label, allow_links=False)
+    label_html = _render_inline(text[idx + 1 : close], allow_links=False)
     if not _is_safe_url(url):
         # Render label text only, skip the dangerous link
         return label_html, end + 1
@@ -333,17 +366,18 @@ def _find_link_destination_end(text: str, start: int) -> int | None:
 
     Parentheses inside the destination must be balanced, as in CommonMark, so URLs
     such as `https://en.wikipedia.org/wiki/Python_(programming_language)` stay whole.
-    A quoted title after whitespace (`"…"` or `'…'`) is skipped whole, so a `)` in
-    it does not end the link. Returns None when the destination is never closed.
+    A quoted title after whitespace (`"…"` or `'…'`) whose closing quote is followed
+    only by optional whitespace and `)` is skipped whole, so a `)` in it does not
+    end the link. Returns None when the destination is never closed.
     """
     depth = 0
     pos = start
     while pos < len(text):
         char = text[pos]
         if char in "\"'" and pos > start and text[pos - 1].isspace():
-            quote_end = text.find(char, pos + 1)
-            if quote_end != -1:
-                pos = quote_end + 1
+            title_end = _quoted_title_end(text, pos)
+            if title_end is not None:
+                pos = title_end
                 continue
         if char == "(":
             depth += 1
@@ -355,6 +389,19 @@ def _find_link_destination_end(text: str, start: int) -> int | None:
     return None
 
 
+def _quoted_title_end(text: str, pos: int) -> int | None:
+    """Return the index after a quoted title at `pos` that is followed by the link's `)`."""
+    quote_end = text.find(text[pos], pos + 1)
+    if quote_end == -1:
+        return None
+    after = quote_end + 1
+    while after < len(text) and text[after].isspace():
+        after += 1
+    if after >= len(text) or text[after] != ")":
+        return None
+    return quote_end + 1
+
+
 def _can_open_emphasis(text: str, idx: int) -> bool:
     """A `*` opens emphasis only when followed by non-whitespace and not flanked by
     alphanumerics on both sides (simplified CommonMark flanking rule)."""
@@ -364,13 +411,13 @@ def _can_open_emphasis(text: str, idx: int) -> bool:
     return not (idx > 0 and text[idx - 1].isalnum() and text[after].isalnum())
 
 
-def _try_render_triple(text: str, idx: int) -> tuple[str, int] | None:
+def _try_render_triple(text: str, idx: int, *, allow_links: bool) -> tuple[str, int] | None:
     """Render a `***` opener as CommonMark does for the usual closers.
 
     The first closing `*` run after it decides the nesting: `***a***` is
     `<em><strong>a</strong></em>`, `***a** b*` is `<em><strong>a</strong> b</em>`
-    and `***a* b**` is `<strong><em>a</em> b</strong>`. When the outer closer is
-    missing, the unmatched `*` stay literal and the rest renders normally.
+    and `***a* b**` is `<strong><em>a</em> b</strong>`. Stars without a matching
+    closer stay literal and the rest renders normally.
     """
     if not text.startswith("***", idx) or text.startswith("****", idx):
         return None
@@ -378,32 +425,32 @@ def _try_render_triple(text: str, idx: int) -> tuple[str, int] | None:
         return None
     closer = _find_closing_run(text, idx + 3)
     if closer is None:
-        return None
+        return "***", idx + 3
     pos, run = closer
-    inner = _render_inline(text[idx + 3 : pos])
+    inner = _render_inline(text[idx + 3 : pos], allow_links=allow_links)
     if run >= 3:
         return f"<em><strong>{inner}</strong></em>", pos + 3
     if run == 2:
         em_end = _find_em_closer(text, pos + 2)
         if em_end is None:
             return "*", idx + 1
-        return f"<em><strong>{inner}</strong>{_render_inline(text[pos + 2 : em_end])}</em>", em_end + 1
-    strong_end = text.find("**", pos + 1)
-    if strong_end == -1:
+        rest = _render_inline(text[pos + 2 : em_end], allow_links=allow_links)
+        return f"<em><strong>{inner}</strong>{rest}</em>", em_end + 1
+    strong_end = _find_strong_closer(text, pos + 1)
+    if strong_end is None:
         return "**", idx + 2
-    return f"<strong><em>{inner}</em>{_render_inline(text[pos + 1 : strong_end])}</strong>", strong_end + 2
+    rest = _render_inline(text[pos + 1 : strong_end], allow_links=allow_links)
+    return f"<strong><em>{inner}</em>{rest}</strong>", strong_end + 2
 
 
 def _find_closing_run(text: str, start: int) -> tuple[int, int] | None:
     """Return position and length of the first `*` run after `start` that follows
-    non-whitespace, skipping inline code spans."""
+    non-whitespace, outside code spans, autolinks and links."""
     pos = start
     while pos < len(text):
-        if text[pos] == "`":
-            code_end = text.find("`", pos + 1)
-            if code_end != -1:
-                pos = code_end + 1
-                continue
+        if (token_end := _inline_token_end(text, pos)) is not None:
+            pos = token_end
+            continue
         if text[pos] == "*":
             run_end = pos
             while run_end < len(text) and text[run_end] == "*":
@@ -416,30 +463,47 @@ def _find_closing_run(text: str, start: int) -> tuple[int, int] | None:
     return None
 
 
-def _try_render_strong(text: str, idx: int) -> tuple[str, int] | None:
+def _try_render_strong(text: str, idx: int, *, allow_links: bool) -> tuple[str, int] | None:
     if not text.startswith("**", idx):
         return None
-    end = text.find("**", idx + 2)
-    if end == -1:
+    end = _find_strong_closer(text, idx + 2)
+    if end is None:
         return None
     inner = text[idx + 2 : end]
-    return f"<strong>{_render_inline(inner)}</strong>", end + 2
+    return f"<strong>{_render_inline(inner, allow_links=allow_links)}</strong>", end + 2
 
 
-def _try_render_em(text: str, idx: int) -> tuple[str, int] | None:
+def _find_strong_closer(text: str, start: int) -> int | None:
+    """Return the index of the next `**` outside code spans, autolinks and links."""
+    pos = start
+    while pos < len(text):
+        if (token_end := _inline_token_end(text, pos)) is not None:
+            pos = token_end
+            continue
+        if text.startswith("**", pos):
+            return pos
+        pos += 1
+    return None
+
+
+def _try_render_em(text: str, idx: int, *, allow_links: bool) -> tuple[str, int] | None:
     if not text.startswith("*", idx) or not _can_open_emphasis(text, idx):
         return None
     end = _find_em_closer(text, idx + 2)
     if end is None:
         return None
     inner = text[idx + 1 : end]
-    return f"<em>{_render_inline(inner)}</em>", end + 1
+    return f"<em>{_render_inline(inner, allow_links=allow_links)}</em>", end + 1
 
 
 def _find_em_closer(text: str, start: int) -> int | None:
-    """Return the index of the single `*` after non-whitespace that closes emphasis."""
+    """Return the index of the single `*` after non-whitespace that closes emphasis,
+    outside code spans, autolinks and links."""
     pos = start
     while pos < len(text):
+        if (token_end := _inline_token_end(text, pos)) is not None:
+            pos = token_end
+            continue
         if text.startswith("**", pos):
             # A `**` run belongs to nested strong emphasis, not to this `*`.
             pos += 2
