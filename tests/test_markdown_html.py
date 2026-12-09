@@ -239,3 +239,226 @@ def test_markdown_ordered_lists_get_their_own_start_after_each_block() -> None:
 def test_markdown_ordered_list_start_uses_ascii_digits() -> None:
     assert _blocks("٤. Arabisch-indisch\n")[0] == '<ol start="4">'
     assert _blocks("1" * 5000 + ". Lang\n")[0] == f'<ol start="{"1" * 5000}">'
+
+
+def test_markdown_indented_bullet_nests_inside_previous_item() -> None:
+    assert _blocks("- A\n  - B\n- C\n") == [
+        "<ul>",
+        "<li>A",
+        "<ul>",
+        "<li>B</li>",
+        "</ul>",
+        "</li>",
+        "<li>C</li>",
+        "</ul>",
+    ]
+
+
+def test_markdown_nested_lists_mix_kinds_and_levels() -> None:
+    markdown = "\n".join(
+        [
+            "1. Eins",
+            "   - Unterpunkt",
+            "     1. Tief",
+            "     2. Tiefer",
+            "   - Zweiter Unterpunkt",
+            "\t3. Tab-Ebene",
+            "2. Zwei",
+            "",
+        ],
+    )
+    assert _blocks(markdown) == [
+        "<ol>",
+        "<li>Eins",
+        "<ul>",
+        "<li>Unterpunkt",
+        "<ol>",
+        "<li>Tief</li>",
+        "<li>Tiefer</li>",
+        "</ol>",
+        "</li>",
+        "<li>Zweiter Unterpunkt</li>",
+        "</ul>",
+        '<ol start="3">',
+        "<li>Tab-Ebene</li>",
+        "</ol>",
+        "</li>",
+        "<li>Zwei</li>",
+        "</ol>",
+    ]
+
+
+def test_markdown_slightly_indented_item_stays_a_sibling() -> None:
+    assert _blocks("- A\n - B\n") == ["<ul>", "<li>A</li>", "<li>B</li>", "</ul>"]
+
+
+def test_markdown_indented_continuation_lines_join_their_item() -> None:
+    markdown = "\n".join(
+        [
+            "- Erster Punkt",
+            "  geht hier *weiter*",
+            "  - Unterpunkt",
+            "    mit Fortsetzung",
+            "- Zweiter",
+            "",
+        ],
+    )
+    assert _blocks(markdown) == [
+        "<ul>",
+        "<li>Erster Punkt geht hier <em>weiter</em>",
+        "<ul>",
+        "<li>Unterpunkt mit Fortsetzung</li>",
+        "</ul>",
+        "</li>",
+        "<li>Zweiter</li>",
+        "</ul>",
+    ]
+
+
+def test_markdown_indentation_outside_lists_keeps_paragraph_meaning() -> None:
+    assert _blocks("Absatz\n  - kein Punkt\n    eingerückt\n") == ["<p>Absatz - kein Punkt eingerückt</p>"]
+    assert _blocks("  - Eingerückt am Anfang\n") == ["<p>- Eingerückt am Anfang</p>"]
+
+
+def test_markdown_unindented_line_or_blank_line_ends_nested_lists() -> None:
+    assert _blocks("- A\n  - B\nDanach\n\n- C\n") == [
+        "<ul>",
+        "<li>A",
+        "<ul>",
+        "<li>B</li>",
+        "</ul>",
+        "</li>",
+        "</ul>",
+        "<p>Danach</p>",
+        "<ul>",
+        "<li>C</li>",
+        "</ul>",
+    ]
+
+
+def test_markdown_nested_list_kind_switch_stays_inside_parent_item() -> None:
+    assert _blocks("- A\n  - B\n  1. C\n") == [
+        "<ul>",
+        "<li>A",
+        "<ul>",
+        "<li>B</li>",
+        "</ul>",
+        "<ol>",
+        "<li>C</li>",
+        "</ol>",
+        "</li>",
+        "</ul>",
+    ]
+
+
+def test_markdown_link_title_becomes_attribute() -> None:
+    assert _inline('[Doku](https://x/doc "Titel")') == '<a href="https://x/doc" title="Titel">Doku</a>'
+    assert _inline("[a](./x 'Kapitel 1') [b](/y (Mehr & <so>))") == (
+        '<a href="./x" title="Kapitel 1">a</a> <a href="/y" title="Mehr &amp; &lt;so&gt;">b</a>'
+    )
+
+
+def test_markdown_link_title_may_contain_closing_paren() -> None:
+    assert _inline('[x](https://example.com "a) b") danach') == (
+        '<a href="https://example.com" title="a) b">x</a> danach'
+    )
+
+
+def test_markdown_link_title_does_not_bypass_scheme_check() -> None:
+    assert _inline('[klick](javascript:alert(1) "Titel") nach') == "klick nach"
+
+
+def test_markdown_autolinks_render_allowed_schemes() -> None:
+    assert _inline("<https://example.org/a> und <mailto:a@b.de> und <hallo@example.org>") == (
+        '<a href="https://example.org/a">https://example.org/a</a> und '
+        '<a href="mailto:a@b.de">mailto:a@b.de</a> und '
+        '<a href="mailto:hallo@example.org">hallo@example.org</a>'
+    )
+
+
+def test_markdown_autolinks_escape_url_characters() -> None:
+    assert _inline('<https://example.org/?a=1&b="2">') == (
+        '<a href="https://example.org/?a=1&amp;b=&quot;2&quot;">https://example.org/?a=1&amp;b=&quot;2&quot;</a>'
+    )
+
+
+def test_markdown_autolinks_reject_other_schemes_and_plain_tags() -> None:
+    assert _inline("<javascript:alert(1)> <data:text/html,x> <tags> <a b:c>") == (
+        "&lt;javascript:alert(1)&gt; &lt;data:text/html,x&gt; &lt;tags&gt; &lt;a b:c&gt;"
+    )
+
+
+def test_markdown_autolink_inside_link_label_does_not_nest_anchors() -> None:
+    assert _inline("[<https://a.example>](https://b.example)") == (
+        '<a href="https://b.example">&lt;https://a.example&gt;</a>'
+    )
+
+
+def test_markdown_triple_asterisks_render_em_around_strong() -> None:
+    assert _inline("***beides*** und x ***y*** z") == (
+        "<em><strong>beides</strong></em> und x <em><strong>y</strong></em> z"
+    )
+
+
+def test_markdown_triple_asterisks_follow_first_closer() -> None:
+    assert _inline("***a** b*") == "<em><strong>a</strong> b</em>"
+    assert _inline("***a* b**") == "<strong><em>a</em> b</strong>"
+
+
+def test_markdown_triple_asterisks_without_outer_closer_keep_literal_stars() -> None:
+    assert _inline("***a** b") == "*<strong>a</strong> b"
+    assert _inline("***a* b") == "**<em>a</em> b"
+
+
+def test_markdown_emphasized_autolink_in_link_label_does_not_nest_anchors() -> None:
+    assert _inline("[*<https://a.example>*](https://b.example)") == (
+        '<a href="https://b.example"><em>&lt;https://a.example&gt;</em></a>'
+    )
+
+
+def test_markdown_emphasis_closers_skip_links_autolinks_and_code() -> None:
+    assert _inline("***[x](https://example.org/a*b)***") == (
+        '<em><strong><a href="https://example.org/a*b">x</a></strong></em>'
+    )
+    assert _inline("***a** `b*c` d*") == "<em><strong>a</strong> <code>b*c</code> d</em>"
+    assert _inline("*a `*` b* **c `**` d** *x <https://a*b> y*") == (
+        "<em>a <code>*</code> b</em> <strong>c <code>**</code> d</strong> "
+        '<em>x <a href="https://a*b">https://a*b</a> y</em>'
+    )
+
+
+def test_markdown_unmatched_triple_asterisks_stay_literal() -> None:
+    assert _inline("***a") == "***a"
+
+
+def test_markdown_unclosed_title_does_not_swallow_following_link() -> None:
+    assert _inline('[x](./a "open) then [y](/b "title")') == (
+        '<a href="./a &quot;open">x</a> then <a href="/b" title="title">y</a>'
+    )
+
+
+def test_markdown_email_autolink_encodes_uri_delimiters() -> None:
+    assert _inline("<name#tag@example.org> <a/b?c%d@example.org>") == (
+        '<a href="mailto:name%23tag@example.org">name#tag@example.org</a> '
+        '<a href="mailto:a%2Fb%3Fc%25d@example.org">a/b?c%d@example.org</a>'
+    )
+
+
+def test_markdown_emphasis_keeps_tokens_right_after_the_opener() -> None:
+    assert _inline("*[doc](/a*b)* *`a*b`* *<https://a*b>*") == (
+        '<em><a href="/a*b">doc</a></em> <em><code>a*b</code></em> <em><a href="https://a*b">https://a*b</a></em>'
+    )
+
+
+def test_markdown_star_runs_without_closer_stay_literal() -> None:
+    assert _inline("***word ***") == "***word ***"
+    assert _inline("**a*") == "*<em>a</em>"
+
+
+def test_markdown_email_autolink_encodes_ampersand_and_equals() -> None:
+    assert _inline("<a&b=c@example.org>") == '<a href="mailto:a%26b%3Dc@example.org">a&amp;b=c@example.org</a>'
+
+
+def test_markdown_rejected_autolink_stays_escaped_text_whole() -> None:
+    assert _inline("<ftp://[x](https://example.org)> danach") == "&lt;ftp://[x](https://example.org)&gt; danach"
+    assert _inline("[<ftp://x*y*z>](https://u)") == '<a href="https://u">&lt;ftp://x*y*z&gt;</a>'
