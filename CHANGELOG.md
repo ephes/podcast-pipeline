@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Render more of the Markdown that LLM shownotes use. Items indented by at least two more spaces than their parent item now become nested lists, and other indented lines inside a list continue their item instead of breaking it into paragraphs; outside a list, indentation keeps its paragraph meaning. Link titles such as `[Doku](https://x/doc "Titel")` become a `title` attribute instead of ending up in the URL. Autolinks such as `<https://example.org/a>` and `<name@example.org>` become links, limited to the same `http`, `https` and `mailto` schemes. `***beides***` renders as `<em><strong>beides</strong></em>`.
+
 - Keep relative chapter and time links such as `[Kapitel](./folge?t=01:20)` in rendered HTML. A colon after the first `/`, `?` or `#` no longer counts as a URL scheme; the allowed schemes stay `http`, `https` and `mailto`.
 
 - Render ordered lists that start at another number, such as a continued `4. Viertens`, as `<ol start="4">`. Lists starting at `1.` keep their plain `<ol>`.

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import html
 import re
+from dataclasses import dataclass, field
 
 _HEADING_RE = re.compile(r"^(?P<level>#{1,6})\s+(?P<text>.+?)\s*$")
 _UL_ITEM_RE = re.compile(r"^(?P<bullet>[-*+])\s+(?P<text>.+?)\s*$")
@@ -16,13 +17,24 @@ def markdown_to_deterministic_html(markdown_text: str) -> str:
     - Unordered lists: `- `, `* `, `+ `
     - Ordered lists: `1. `; a list whose first item has another number keeps it as
       `<ol start="N">`
+    - Nested lists: inside an open list, an item indented by at least two more
+      spaces (a tab counts as four) than its parent item starts a nested list in
+      that item; less indentation keeps it a sibling. Other indented lines continue
+      the innermost open item. A blank line or an unindented line ends all lists.
+      Indented lines outside a list keep their paragraph meaning.
     - Paragraphs (consecutive non-empty lines are joined with spaces)
-    - Inline links: `[label](url)`; parentheses in the URL must be balanced
+    - Inline links: `[label](url)` and `[label](url "title")` (titles in `"…"`,
+      `'…'` or `(…)` become a `title` attribute); parentheses in the URL must be
+      balanced
+    - Autolinks: `<https://…>`, `<mailto:…>` and `<name@example.org>`
+    - Links and autolinks only accept `http`, `https`, `mailto` and relative
+      URLs; any other scheme renders as plain text
     - Inline code: `` `code` ``
-    - Inline emphasis: `*em*` and `**strong**` (best-effort); a single `*` opens
-      emphasis only before non-whitespace and not between two letters or digits,
-      and closes it only after non-whitespace, so `2*3*4` and `a * b * c` stay
-      literal (intraword `foo*bar*` emphasis is not supported)
+    - Inline emphasis: `*em*`, `**strong**` and `***both***` (best-effort,
+      including `***a** b*` and `***a* b**`); a single `*` opens emphasis only
+      before non-whitespace and not between two letters or digits, and closes it
+      only after non-whitespace, so `2*3*4` and `a * b * c` stay literal
+      (intraword `foo*bar*` emphasis is not supported)
     """
     renderer = _BlockRenderer()
     for raw in markdown_text.splitlines():
@@ -33,11 +45,25 @@ def markdown_to_deterministic_html(markdown_text: str) -> str:
     return "\n".join(renderer.out).rstrip() + "\n"
 
 
+@dataclass
+class _OpenList:
+    kind: str  # "ul" | "ol"
+    indent: int  # indentation of this list's item markers
+    item_open: bool = False
+    item_lines: list[str] = field(default_factory=list)
+    # True once "<li>text" was written because a nested list opened in the item.
+    item_head_written: bool = False
+
+
 class _BlockRenderer:
     def __init__(self) -> None:
         self.out: list[str] = []
         self.paragraph_lines: list[str] = []
-        self.list_kind: str | None = None  # "ul" | "ol"
+        self.lists: list[_OpenList] = []
+
+    @property
+    def in_list(self) -> bool:
+        return bool(self.lists)
 
     def flush_paragraph(self) -> None:
         if not self.paragraph_lines:
@@ -48,27 +74,84 @@ class _BlockRenderer:
         self.paragraph_lines = []
 
     def close_list(self) -> None:
-        if self.list_kind is None:
-            return
-        self.out.append(f"</{self.list_kind}>")
-        self.list_kind = None
+        """Close every open list, innermost first."""
+        while self.lists:
+            self._pop_list()
 
-    def ensure_list(self, kind: str, *, start: str = "1") -> None:
-        """Open a `kind` list unless one is open; `start` is the first item's number."""
-        if self.list_kind == kind:
-            return
-        self.close_list()
-        self.out.append(f"<{kind}>" if start == "1" else f'<{kind} start="{start}">')
-        self.list_kind = kind
+    def add_list_item(self, kind: str, indent: int, text: str, *, start: str = "1") -> None:
+        """Add an item whose marker sits at `indent`; `start` is its number for `ol`."""
+        if not self.lists:
+            self._open_list(kind, indent, start)
+        else:
+            while len(self.lists) > 1 and indent < self.lists[-1].indent:
+                self._pop_list()
+            top = self.lists[-1]
+            if top.item_open and indent >= top.indent + _NESTED_LIST_MIN_EXTRA_INDENT:
+                self._write_item_head(top)
+                self._open_list(kind, indent, start)
+            elif top.kind != kind:
+                self._pop_list()
+                self._open_list(kind, top.indent, start)
+            else:
+                self._close_item(top)
+        current = self.lists[-1]
+        current.item_open = True
+        current.item_lines = [text]
+
+    def add_item_continuation(self, text: str) -> None:
+        """Append a continuation line to the innermost open list item."""
+        self.lists[-1].item_lines.append(text)
 
     def add_heading(self, level: int, text: str) -> None:
         self.out.append(f"<h{level}>{_render_inline(text)}</h{level}>")
 
-    def add_list_item(self, text: str) -> None:
-        self.out.append(f"<li>{_render_inline(text)}</li>")
-
     def add_paragraph_line(self, line: str) -> None:
         self.paragraph_lines.append(line)
+
+    def _open_list(self, kind: str, indent: int, start: str) -> None:
+        self.out.append(f"<{kind}>" if start == "1" else f'<{kind} start="{start}">')
+        self.lists.append(_OpenList(kind=kind, indent=indent))
+
+    def _pop_list(self) -> None:
+        current = self.lists.pop()
+        self._close_item(current)
+        self.out.append(f"</{current.kind}>")
+
+    def _write_item_head(self, current: _OpenList) -> None:
+        if current.item_head_written:
+            return
+        self.out.append(f"<li>{_render_item_text(current.item_lines)}")
+        current.item_lines = []
+        current.item_head_written = True
+
+    def _close_item(self, current: _OpenList) -> None:
+        if not current.item_open:
+            return
+        text = _render_item_text(current.item_lines)
+        if current.item_head_written:
+            if text:
+                self.out.append(text)
+            self.out.append("</li>")
+        else:
+            self.out.append(f"<li>{text}</li>")
+        current.item_open = False
+        current.item_lines = []
+        current.item_head_written = False
+
+
+_NESTED_LIST_MIN_EXTRA_INDENT = 2
+_TAB_WIDTH = 4
+
+
+def _render_item_text(lines: list[str]) -> str:
+    return _render_inline(" ".join(line.strip() for line in lines if line.strip()))
+
+
+def _split_indent(line: str) -> tuple[int, str]:
+    """Return the width of the leading whitespace (tabs to the next multiple of
+    four columns) and the rest of the line."""
+    body = line.lstrip(" \t")
+    return len(line[: len(line) - len(body)].expandtabs(_TAB_WIDTH)), body
 
 
 def _consume_markdown_line(renderer: _BlockRenderer, raw: str) -> None:
@@ -78,26 +161,37 @@ def _consume_markdown_line(renderer: _BlockRenderer, raw: str) -> None:
         renderer.close_list()
         return
 
+    if renderer.in_list:
+        indent, body = _split_indent(line)
+        if indent > 0:
+            if not _add_list_item(renderer, body, indent):
+                renderer.add_item_continuation(body)
+            return
+
     if (match := _HEADING_RE.match(line)) is not None:
         renderer.flush_paragraph()
         renderer.close_list()
         renderer.add_heading(len(match.group("level")), match.group("text").strip())
         return
 
-    if (match := _UL_ITEM_RE.match(line)) is not None:
+    if _UL_ITEM_RE.match(line) is not None or _OL_ITEM_RE.match(line) is not None:
         renderer.flush_paragraph()
-        renderer.ensure_list("ul")
-        renderer.add_list_item(match.group("text").strip())
-        return
-
-    if (match := _OL_ITEM_RE.match(line)) is not None:
-        renderer.flush_paragraph()
-        renderer.ensure_list("ol", start=_list_start(match.group("num")))
-        renderer.add_list_item(match.group("text").strip())
+        _add_list_item(renderer, line, 0)
         return
 
     renderer.close_list()
     renderer.add_paragraph_line(line)
+
+
+def _add_list_item(renderer: _BlockRenderer, body: str, indent: int) -> bool:
+    """Add `body` as a list item at `indent` if it is one; return whether it was."""
+    if (match := _UL_ITEM_RE.match(body)) is not None:
+        renderer.add_list_item("ul", indent, match.group("text").strip())
+        return True
+    if (match := _OL_ITEM_RE.match(body)) is not None:
+        renderer.add_list_item("ol", indent, match.group("text").strip(), start=_list_start(match.group("num")))
+        return True
+    return False
 
 
 def _list_start(num: str) -> str:
@@ -109,11 +203,12 @@ def _list_start(num: str) -> str:
     return "".join(str(int(digit)) for digit in num).lstrip("0") or "0"
 
 
-def _render_inline(text: str) -> str:
+def _render_inline(text: str, *, allow_links: bool = True) -> str:
+    """Render inline Markdown; `allow_links=False` keeps link labels free of nested anchors."""
     out: list[str] = []
     idx = 0
     while idx < len(text):
-        rendered = _try_render_inline_token(text, idx)
+        rendered = _try_render_inline_token(text, idx, allow_links=allow_links)
         if rendered is None:
             out.append(html.escape(text[idx]))
             idx += 1
@@ -125,13 +220,20 @@ def _render_inline(text: str) -> str:
     return "".join(out)
 
 
-def _try_render_inline_token(text: str, idx: int) -> tuple[str, int] | None:
-    for parser in (
-        _try_render_code,
-        _try_render_link,
-        _try_render_strong,
-        _try_render_em,
-    ):
+def _try_render_inline_token(text: str, idx: int, *, allow_links: bool) -> tuple[str, int] | None:
+    parsers = (
+        (
+            _try_render_code,
+            _try_render_autolink,
+            _try_render_link,
+            _try_render_triple,
+            _try_render_strong,
+            _try_render_em,
+        )
+        if allow_links
+        else (_try_render_code, _try_render_triple, _try_render_strong, _try_render_em)
+    )
+    for parser in parsers:
         rendered = parser(text, idx)
         if rendered is not None:
             return rendered
@@ -167,6 +269,35 @@ def _is_safe_url(url: str) -> bool:
     return scheme in _ALLOWED_URL_SCHEMES
 
 
+# CommonMark URI autolink: a scheme of 2-32 characters, a colon, no spaces or `<>`.
+_URI_AUTOLINK_RE = re.compile(r"[A-Za-z][A-Za-z0-9+.\-]{1,31}:[^\s<>]*")
+_EMAIL_AUTOLINK_RE = re.compile(
+    r"[A-Za-z0-9.!#$%&'*+/=?^_`{|}~\-]+@[A-Za-z0-9](?:[A-Za-z0-9\-]{0,61}[A-Za-z0-9])?"
+    r"(?:\.[A-Za-z0-9](?:[A-Za-z0-9\-]{0,61}[A-Za-z0-9])?)*"
+)
+
+
+def _try_render_autolink(text: str, idx: int) -> tuple[str, int] | None:
+    """Render `<https://…>` or `<name@example.org>`; other schemes stay plain text."""
+    if not text.startswith("<", idx):
+        return None
+    close = text.find(">", idx + 1)
+    if close == -1:
+        return None
+    target = text[idx + 1 : close]
+    if _EMAIL_AUTOLINK_RE.fullmatch(target) is not None:
+        href = f"mailto:{target}"
+    elif _URI_AUTOLINK_RE.fullmatch(target) is not None and _is_safe_url(target):
+        href = target
+    else:
+        return None
+    return f'<a href="{html.escape(href, quote=True)}">{html.escape(target)}</a>', close + 1
+
+
+# A destination followed by whitespace and a title in "…", '…' or (…).
+_LINK_TITLE_RE = re.compile(r"(?P<url>\S+)\s+(?:\"(?P<dq>[^\"]*)\"|'(?P<sq>[^']*)'|\((?P<pt>[^()]*)\))")
+
+
 def _try_render_link(text: str, idx: int) -> tuple[str, int] | None:
     if not text.startswith("[", idx):
         return None
@@ -178,13 +309,23 @@ def _try_render_link(text: str, idx: int) -> tuple[str, int] | None:
         return None
 
     label = text[idx + 1 : close]
-    url = text[close + 2 : end].strip()
+    url, title = _split_link_title(text[close + 2 : end].strip())
+    label_html = _render_inline(label, allow_links=False)
     if not _is_safe_url(url):
         # Render label text only, skip the dangerous link
-        return _render_inline(label), end + 1
-    label_html = _render_inline(label)
+        return label_html, end + 1
     href = html.escape(url, quote=True)
-    return f'<a href="{href}">{label_html}</a>', end + 1
+    title_attr = "" if title is None else f' title="{html.escape(title, quote=True)}"'
+    return f'<a href="{href}"{title_attr}>{label_html}</a>', end + 1
+
+
+def _split_link_title(destination: str) -> tuple[str, str | None]:
+    """Split `url "title"` into URL and title; anything else is all URL, as before."""
+    match = _LINK_TITLE_RE.fullmatch(destination)
+    if match is None:
+        return destination, None
+    title = next(group for group in (match.group("dq"), match.group("sq"), match.group("pt")) if group is not None)
+    return match.group("url"), title
 
 
 def _find_link_destination_end(text: str, start: int) -> int | None:
@@ -192,17 +333,25 @@ def _find_link_destination_end(text: str, start: int) -> int | None:
 
     Parentheses inside the destination must be balanced, as in CommonMark, so URLs
     such as `https://en.wikipedia.org/wiki/Python_(programming_language)` stay whole.
-    Returns None when the destination is never closed.
+    A quoted title after whitespace (`"…"` or `'…'`) is skipped whole, so a `)` in
+    it does not end the link. Returns None when the destination is never closed.
     """
     depth = 0
-    for pos in range(start, len(text)):
+    pos = start
+    while pos < len(text):
         char = text[pos]
+        if char in "\"'" and pos > start and text[pos - 1].isspace():
+            quote_end = text.find(char, pos + 1)
+            if quote_end != -1:
+                pos = quote_end + 1
+                continue
         if char == "(":
             depth += 1
         elif char == ")":
             if depth == 0:
                 return pos
             depth -= 1
+        pos += 1
     return None
 
 
@@ -213,6 +362,58 @@ def _can_open_emphasis(text: str, idx: int) -> bool:
     if after >= len(text) or text[after].isspace():
         return False
     return not (idx > 0 and text[idx - 1].isalnum() and text[after].isalnum())
+
+
+def _try_render_triple(text: str, idx: int) -> tuple[str, int] | None:
+    """Render a `***` opener as CommonMark does for the usual closers.
+
+    The first closing `*` run after it decides the nesting: `***a***` is
+    `<em><strong>a</strong></em>`, `***a** b*` is `<em><strong>a</strong> b</em>`
+    and `***a* b**` is `<strong><em>a</em> b</strong>`. When the outer closer is
+    missing, the unmatched `*` stay literal and the rest renders normally.
+    """
+    if not text.startswith("***", idx) or text.startswith("****", idx):
+        return None
+    if not _can_open_emphasis(text, idx + 2) or (idx > 0 and text[idx - 1] == "*"):
+        return None
+    closer = _find_closing_run(text, idx + 3)
+    if closer is None:
+        return None
+    pos, run = closer
+    inner = _render_inline(text[idx + 3 : pos])
+    if run >= 3:
+        return f"<em><strong>{inner}</strong></em>", pos + 3
+    if run == 2:
+        em_end = _find_em_closer(text, pos + 2)
+        if em_end is None:
+            return "*", idx + 1
+        return f"<em><strong>{inner}</strong>{_render_inline(text[pos + 2 : em_end])}</em>", em_end + 1
+    strong_end = text.find("**", pos + 1)
+    if strong_end == -1:
+        return "**", idx + 2
+    return f"<strong><em>{inner}</em>{_render_inline(text[pos + 1 : strong_end])}</strong>", strong_end + 2
+
+
+def _find_closing_run(text: str, start: int) -> tuple[int, int] | None:
+    """Return position and length of the first `*` run after `start` that follows
+    non-whitespace, skipping inline code spans."""
+    pos = start
+    while pos < len(text):
+        if text[pos] == "`":
+            code_end = text.find("`", pos + 1)
+            if code_end != -1:
+                pos = code_end + 1
+                continue
+        if text[pos] == "*":
+            run_end = pos
+            while run_end < len(text) and text[run_end] == "*":
+                run_end += 1
+            if not text[pos - 1].isspace():
+                return pos, run_end - pos
+            pos = run_end
+            continue
+        pos += 1
+    return None
 
 
 def _try_render_strong(text: str, idx: int) -> tuple[str, int] | None:
@@ -228,14 +429,22 @@ def _try_render_strong(text: str, idx: int) -> tuple[str, int] | None:
 def _try_render_em(text: str, idx: int) -> tuple[str, int] | None:
     if not text.startswith("*", idx) or not _can_open_emphasis(text, idx):
         return None
-    pos = idx + 2
+    end = _find_em_closer(text, idx + 2)
+    if end is None:
+        return None
+    inner = text[idx + 1 : end]
+    return f"<em>{_render_inline(inner)}</em>", end + 1
+
+
+def _find_em_closer(text: str, start: int) -> int | None:
+    """Return the index of the single `*` after non-whitespace that closes emphasis."""
+    pos = start
     while pos < len(text):
         if text.startswith("**", pos):
             # A `**` run belongs to nested strong emphasis, not to this `*`.
             pos += 2
             continue
         if text[pos] == "*" and not text[pos - 1].isspace():
-            inner = text[idx + 1 : pos]
-            return f"<em>{_render_inline(inner)}</em>", pos + 1
+            return pos
         pos += 1
     return None
