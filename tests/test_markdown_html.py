@@ -156,3 +156,86 @@ def test_markdown_emphasis_and_strong_still_render() -> None:
 def test_markdown_emphasis_does_not_close_after_whitespace() -> None:
     assert _inline("*a * b*") == "<em>a * b</em>"
     assert _inline("*open but never closed *") == "*open but never closed *"
+
+
+def test_markdown_relative_link_keeps_time_in_query() -> None:
+    assert _inline("[Kapitel](./folge?t=01:20)") == '<a href="./folge?t=01:20">Kapitel</a>'
+
+
+def test_markdown_relative_link_keeps_colon_in_fragment() -> None:
+    assert _inline("[Ab 1:20](folge#t=1:20) und [hier](#t=00:01:20)") == (
+        '<a href="folge#t=1:20">Ab 1:20</a> und <a href="#t=00:01:20">hier</a>'
+    )
+
+
+def test_markdown_relative_link_target_is_html_escaped() -> None:
+    assert _inline('[x](/folge?t=1:20&a="b"<c>)') == ('<a href="/folge?t=1:20&amp;a=&quot;b&quot;&lt;c&gt;">x</a>')
+
+
+def test_markdown_link_keeps_http_and_https_ports() -> None:
+    assert _inline("[a](http://localhost:8000/x?t=1:20) [b](HTTPS://example.com:8443/#t=2:00)") == (
+        '<a href="http://localhost:8000/x?t=1:20">a</a> <a href="HTTPS://example.com:8443/#t=2:00">b</a>'
+    )
+
+
+def test_markdown_link_rejects_schemes_before_query_or_fragment() -> None:
+    assert _inline("[a](javascript:alert('?x=1:2')) [b](data:text/html#x:y) [c](vbscript:/x)") == "a b c"
+
+
+def _blocks(markdown: str) -> list[str]:
+    return markdown_to_deterministic_html(markdown).splitlines()
+
+
+def test_markdown_ordered_list_keeps_continued_numbering() -> None:
+    assert _blocks("4. Viertens\n5. Fünftens\n") == [
+        '<ol start="4">',
+        "<li>Viertens</li>",
+        "<li>Fünftens</li>",
+        "</ol>",
+    ]
+
+
+def test_markdown_ordered_lists_get_their_own_start_after_each_block() -> None:
+    markdown = "\n".join(
+        [
+            "3. Drei",
+            "Absatz",
+            "7. Sieben",
+            "## Teil",
+            "1. Eins",
+            "2. Zwei",
+            "- Punkt",
+            "04. Vier",
+            "",
+            "0. Null",
+            "",
+        ],
+    )
+    assert _blocks(markdown) == [
+        '<ol start="3">',
+        "<li>Drei</li>",
+        "</ol>",
+        "<p>Absatz</p>",
+        '<ol start="7">',
+        "<li>Sieben</li>",
+        "</ol>",
+        "<h2>Teil</h2>",
+        "<ol>",
+        "<li>Eins</li>",
+        "<li>Zwei</li>",
+        "</ol>",
+        "<ul>",
+        "<li>Punkt</li>",
+        "</ul>",
+        '<ol start="4">',
+        "<li>Vier</li>",
+        "</ol>",
+        '<ol start="0">',
+        "<li>Null</li>",
+        "</ol>",
+    ]
+
+
+def test_markdown_ordered_list_start_uses_ascii_digits() -> None:
+    assert _blocks("٤. Arabisch-indisch\n")[0] == '<ol start="4">'
+    assert _blocks("1" * 5000 + ". Lang\n")[0] == f'<ol start="{"1" * 5000}">'

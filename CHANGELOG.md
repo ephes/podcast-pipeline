@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Keep relative chapter and time links such as `[Kapitel](./folge?t=01:20)` in rendered HTML. A colon after the first `/`, `?` or `#` no longer counts as a URL scheme; the allowed schemes stay `http`, `https` and `mailto`.
+
+- Render ordered lists that start at another number, such as a continued `4. Viertens`, as `<ol start="4">`. Lists starting at `1.` keep their plain `<ol>`.
+
+- Read `+` bullets in selected tag files, so mixed `+ Python` / `- Audio` lists keep every tag in source order. `+` needs whitespace after it, so `+ C++` stays `C++` and `+1` is no bullet. A file with a single line, such as an `itunes_keywords` line whose first keyword starts with `+ `, is read as before.
+
+- Split transcript chunks after sentences closed by typographic quotes (`„fertig.“`, `»fertig.«`) and at blank lines that contain only whitespace such as spaces or tabs, including `\r\n` line endings. Already complete chunk sets stay in use until the transcript or chunker config changes.
+
 - Make candidate deletion durable before removing its rendered files. Report incomplete retirement and preserve dashboard rollback on handled failures.
 
 - Retry the selected-copy directory sync when clearing a selection whose files are already absent.

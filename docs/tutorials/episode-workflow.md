@@ -701,7 +701,11 @@ The HTML is generated deterministically from Markdown and supports headings, par
 emphasis. If you need plain text, use the `.txt` output instead.
 
 Link URLs may contain balanced parentheses, so links such as
-`[Python](https://en.wikipedia.org/wiki/Python_(programming_language))` stay whole. A single `*` only starts emphasis
+`[Python](https://en.wikipedia.org/wiki/Python_(programming_language))` stay whole. Links keep only `http`, `https`, `mailto`
+and relative targets. As in RFC 3986, only a colon before the first `/`, `?` or `#` names a scheme, so relative chapter
+and time links such as `[Kapitel](./folge?t=01:20)` or `[Ab 1:20](#t=1:20)` keep their full, HTML-escaped target.
+An ordered list keeps the number of its first item, so a list continued with `4. Viertens` renders as
+`<ol start="4">`; lists starting at `1.` render as plain `<ol>`. A single `*` only starts emphasis
 before non-whitespace and not between two letters or digits, so `2*3*4` and `a * b * c` stay literal; intraword
 emphasis such as `foo*bar*` is not supported.
 

@@ -330,6 +330,19 @@ def test_cms_draft_rejects_comma_in_selected_itunes_keyword_but_keeps_cms_tag(tm
     assert plan.episode_fields["keywords"] == "left,right"
 
 
+def test_cms_draft_keeps_every_tag_from_mixed_markdown_bullets(tmp_path: Path) -> None:
+    _write_selected(tmp_path, "title_detail.txt", "Synthetic episode\n")
+    _write_selected(tmp_path, "slug.txt", "synthetic-episode\n")
+    _write_selected(tmp_path, "description.md", "Synthetic description\n")
+    _write_selected(tmp_path, "cms_tags.md", "# CMS tags\n\n+ Python\n- Audio\n+ C++\n- audio\n")
+    (tmp_path / "sample.mp3").write_bytes(b"fake")
+    config = CmsConfig(base_url=BASE, audio_file="sample.mp3")
+
+    plan = build_cms_draft_plan(episode_yaml={}, workspace=tmp_path, config=config)
+
+    assert plan.episode_fields["tags"] == ["Python", "Audio", "C++"]
+
+
 def _config(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, **overrides: Any) -> Path:
     cms: dict[str, Any] = {
         "base_url": BASE,

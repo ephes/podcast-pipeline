@@ -41,15 +41,28 @@ def itunes_keyword_delimiter_error(keywords: Sequence[str]) -> str | None:
     return None
 
 
+_TAG_SEPARATORS = (",", ";", "|")
+
+
 def _extract_bullet_items(text: str) -> list[str]:
+    """Collect list items in source order.
+
+    `-` and `*` bullets keep their lenient form (no space needed, repeated markers
+    dropped). A `+` bullet needs whitespace after one `+`, so tags such as `+1` stay
+    plain lines and `+ C++` yields `C++`. `+` bullets need at least two content lines:
+    a single line keeps the one-line keyword format, whose first keyword may start
+    with `+ ` (`+ Audio` or `+ Audio, Python`).
+    """
+    lines = _content_lines(text)
+    plus_bullets = len(lines) > 1
     items: list[str] = []
-    for text_line in text.splitlines():
-        stripped = text_line.strip()
-        if not stripped or stripped.startswith("#"):
+    for stripped in lines:
+        if stripped.startswith(("-", "*")):
+            item = stripped.lstrip("-*").strip()
+        elif plus_bullets and len(stripped) > 1 and stripped[0] == "+" and stripped[1].isspace():
+            item = stripped[1:].strip()
+        else:
             continue
-        if not stripped.startswith(("-", "*")):
-            continue
-        item = stripped.lstrip("-*").strip()
         if item:
             items.append(item)
     return items
@@ -89,7 +102,7 @@ def _split_tag_segments(line: str) -> tuple[list[str], bool]:
     stripped = line.strip()
     if not stripped:
         return [], False
-    if any(separator in stripped for separator in (",", ";", "|")):
+    if any(separator in stripped for separator in _TAG_SEPARATORS):
         return [part.strip() for part in re.split(r"[;,|]", stripped) if part.strip()], True
     return [stripped], False
 

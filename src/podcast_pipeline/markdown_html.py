@@ -14,7 +14,8 @@ def markdown_to_deterministic_html(markdown_text: str) -> str:
     Supported:
     - Headings: `#` .. `######`
     - Unordered lists: `- `, `* `, `+ `
-    - Ordered lists: `1. `
+    - Ordered lists: `1. `; a list whose first item has another number keeps it as
+      `<ol start="N">`
     - Paragraphs (consecutive non-empty lines are joined with spaces)
     - Inline links: `[label](url)`; parentheses in the URL must be balanced
     - Inline code: `` `code` ``
@@ -52,11 +53,12 @@ class _BlockRenderer:
         self.out.append(f"</{self.list_kind}>")
         self.list_kind = None
 
-    def ensure_list(self, kind: str) -> None:
+    def ensure_list(self, kind: str, *, start: str = "1") -> None:
+        """Open a `kind` list unless one is open; `start` is the first item's number."""
         if self.list_kind == kind:
             return
         self.close_list()
-        self.out.append(f"<{kind}>")
+        self.out.append(f"<{kind}>" if start == "1" else f'<{kind} start="{start}">')
         self.list_kind = kind
 
     def add_heading(self, level: int, text: str) -> None:
@@ -90,12 +92,21 @@ def _consume_markdown_line(renderer: _BlockRenderer, raw: str) -> None:
 
     if (match := _OL_ITEM_RE.match(line)) is not None:
         renderer.flush_paragraph()
-        renderer.ensure_list("ol")
+        renderer.ensure_list("ol", start=_list_start(match.group("num")))
         renderer.add_list_item(match.group("text").strip())
         return
 
     renderer.close_list()
     renderer.add_paragraph_line(line)
+
+
+def _list_start(num: str) -> str:
+    """Return an item number as ASCII digits without leading zeros.
+
+    Works digit by digit, so any length stays exact and other decimal digits that
+    `\\d` matches are converted instead of copied into the attribute.
+    """
+    return "".join(str(int(digit)) for digit in num).lstrip("0") or "0"
 
 
 def _render_inline(text: str) -> str:
@@ -140,12 +151,19 @@ def _try_render_code(text: str, idx: int) -> tuple[str, int] | None:
 _ALLOWED_URL_SCHEMES = frozenset({"http", "https", "mailto", ""})
 
 
+_SCHEME_END_RE = re.compile(r"[:/?#]")
+
+
 def _is_safe_url(url: str) -> bool:
-    """Check if a URL uses a safe scheme (http, https, mailto, or relative)."""
-    colon = url.find(":")
-    if colon < 0:
+    """Check if a URL uses a safe scheme (http, https, mailto, or relative).
+
+    As in RFC 3986, only a colon before the first `/`, `?` or `#` ends a scheme, so
+    relative references such as `./folge?t=01:20` or `#t=1:20` keep their link.
+    """
+    match = _SCHEME_END_RE.search(url)
+    if match is None or match.group() != ":":
         return True  # relative URL, no scheme
-    scheme = url[:colon].lower().strip()
+    scheme = url[: match.start()].lower().strip()
     return scheme in _ALLOWED_URL_SCHEMES
 
 

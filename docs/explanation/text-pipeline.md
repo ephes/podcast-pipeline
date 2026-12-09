@@ -27,9 +27,12 @@ Chunking is implemented in `podcast_pipeline.transcript_chunker` and writes a `.
   Only `min_tokens` may be `None`; existing positive-size and overlap range relationships still apply.
 - Effective minimum size: when `min_tokens` is `None`, `effective_min_tokens` is 60 percent of `max_tokens`.
 - Boundary selection:
-  - Prefer paragraph boundaries (`\n\n`), then sentence boundaries (`.`/`!`/`?` followed by whitespace), then line boundaries (`\n`).
+  - Prefer paragraph boundaries (two line feeds with only whitespace between them, so an empty line or one holding
+    spaces, tabs or other Unicode whitespace such as a no-break space: `\n\n`, `\n \t\n` and `\r\n\r\n` all count), then sentence boundaries (`.`/`!`/`?` followed by whitespace), then line boundaries (`\n`).
+    Chunk text and token positions keep the original whitespace.
   - Sentence punctuation may be followed by any combination of ASCII closing quotes (`"`, `'`), parentheses (`)`),
-    or square brackets (`]`) before the whitespace. Bare punctuation also counts.
+    square brackets (`]`) or typographic quotes (`“ ” ‘ ’ « » ‹ ›`, so German `„fertig.“` and `»fertig.«` end a
+    sentence) before the whitespace. Bare punctuation also counts.
   - Search backward up to `boundary_lookback_tokens` from the desired end.
   - If no boundary is found, cut at `max_tokens`.
 - Overlap: next chunk starts at `end_token - overlap_tokens` (unless that would go backwards).
@@ -217,6 +220,8 @@ when callers supply custom chunk limits. An oversized manifest raises `ChunkerRe
 the swap. It leaves the previous generation in place, as does a short write of any staged file.
 Once all writes complete, the previous directory is moved aside and the completed directory renamed
 into place.
+The manifest does not record the boundary rules, so a complete set written by an earlier release stays in use
+until the transcript or chunker config changes or the set is regenerated.
 A handled publication error triggers an attempt to restore the previous directory. Discovery rejects legacy prefixes,
 missing or changed members and sets whose source no longer matches `transcript/transcript.txt`.
 Discovery and backup recovery also validate each metadata file against the chunk schema. Its

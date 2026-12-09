@@ -106,7 +106,10 @@ def _read_source(path: Path, limits: ChunkerLimits) -> str:
 
 
 _TOKEN_RE = re.compile(r"\S+")
-_SENTENCE_END_RE = re.compile(r"[.!?][\"')\]]*$")
+# Closers after sentence punctuation: straight quotes and brackets plus typographic
+# quotes in German (`„…“`, `‚…‘`, `»…«`, `›…‹`), English (`“…”`, `‘…’`) and
+# French (`«…»`, `‹…›`) usage.
+_SENTENCE_END_RE = re.compile(r"[.!?][\"')\]“”‘’«»‹›]*$")
 
 
 @dataclass(frozen=True)
@@ -136,7 +139,10 @@ def _build_boundaries(text: str, tokens: list[_Token]) -> tuple[list[int], list[
         prev = tokens[idx - 1]
         cur = tokens[idx]
         sep = text[prev.end : cur.start]
-        if "\n\n" in sep:
+        # `sep` is whitespace only, so two line feeds mean a line that is empty or holds
+        # only whitespace (spaces, tabs, `\r`, no-break spaces); positions still refer to
+        # the original text.
+        if sep.count("\n") >= 2:
             paragraph.append(idx)
             continue
         if "\n" in sep:

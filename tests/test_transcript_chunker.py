@@ -108,6 +108,8 @@ def test_chunker_prefers_sentence_boundaries_when_available(punctuation: str, cl
         ("one two three. four\nfive six seven eight nine", 3),
         ("one two three four\nfive six seven eight nine", 4),
         ("one two three.x four five six seven eight nine", 5),
+        ("one two \n\t\nthree. four\nfive six seven eight nine", 2),
+        ("one two three.“ four\nfive six seven eight nine", 3),
     ],
 )
 def test_chunker_boundary_precedence(transcript: str, expected_end: int) -> None:
@@ -116,6 +118,40 @@ def test_chunker_boundary_precedence(transcript: str, expected_end: int) -> None
     chunks = chunk_transcript_text(transcript, config=config)
 
     assert chunks[0].end_token == expected_end
+
+
+def _assert_chunk_contract(chunks: list[Any], config: ChunkerConfig, total_tokens: int) -> None:
+    assert all(0 < c.end_token - c.start_token <= config.max_tokens for c in chunks)
+    for prev, nxt in zip(chunks[:-1], chunks[1:], strict=True):
+        assert nxt.start_token == prev.end_token - config.overlap_tokens
+    assert chunks[-1].end_token == total_tokens
+
+
+@pytest.mark.parametrize("closers", ["“", "”", "‘", "’", "«", "»", "‹", "›", "“)", '\u201c"'])
+@pytest.mark.parametrize("punctuation", [".", "!", "?"])
+def test_chunker_typographic_sentence_end_beats_hard_cut(punctuation: str, closers: str) -> None:
+    ending = f"fertig{punctuation}{closers}"
+    transcript = f"Er sagte „ganz {ending} four five six seven eight nine"
+    config = ChunkerConfig(max_tokens=6, overlap_tokens=1, boundary_lookback_tokens=6, min_tokens=2)
+
+    chunks = chunk_transcript_text(transcript, config=config)
+
+    assert chunks[0].end_token == 4
+    assert _tokens(chunks[0].text) == ["Er", "sagte", "„ganz", ending]
+    _assert_chunk_contract(chunks, config, total_tokens=10)
+
+
+@pytest.mark.parametrize("blank_line", ["\n \n", "\n\t \n", "\r\n\r\n", "\r\n  \r\n", "\n\u00a0\n"])
+def test_chunker_whitespace_only_line_is_paragraph_boundary(blank_line: str) -> None:
+    transcript = f"one two{blank_line}three four. five six seven eight nine ten"
+    config = ChunkerConfig(max_tokens=6, overlap_tokens=1, boundary_lookback_tokens=6, min_tokens=2)
+
+    chunks = chunk_transcript_text(transcript, config=config)
+
+    assert chunks[0].end_token == 2
+    assert chunks[0].text == f"one two{blank_line}"
+    assert chunks[1].text.startswith(f"two{blank_line}three ")
+    _assert_chunk_contract(chunks, config, total_tokens=10)
 
 
 def test_write_transcript_chunks_creates_deterministic_chunk_files(tmp_path: Path) -> None:

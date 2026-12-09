@@ -170,6 +170,11 @@ names and no generic summary phrases. The drafter prompt states these rules, and
 
 Candidates are rewritten in their canonical format (`- tag` bullets for `cms_tags`/`audio_tags`, one comma-separated
 line for `itunes_keywords`). Tags you add by hand while picking are not filtered.
+Selected tag files are read as bullet lists when any line starts with `-`, `*` or `+` (other lines are then ignored).
+Items are kept in source order, so mixed `+ Python` / `- Audio` lists keep both tags. A `+` bullet needs whitespace
+after a single `+`, so `+ C++` yields `C++` while a line such as `+1` is not a bullet. `+` bullets need at least
+two content lines: a single line keeps the one-line format, so an `itunes_keywords` selection whose first keyword
+starts with `+ ` (`+ Audio` or `+ Audio, Python`) keeps every keyword unchanged.
 Curated tags must fit on one line, including under Unicode line splitting. The picker
 checks that the normalized list reads back exactly before it replaces the saved selection.
 Each curated `itunes_keywords` entry must be comma-free because django-cast and Auphonic
