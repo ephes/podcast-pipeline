@@ -442,3 +442,23 @@ def test_markdown_email_autolink_encodes_uri_delimiters() -> None:
         '<a href="mailto:name%23tag@example.org">name#tag@example.org</a> '
         '<a href="mailto:a%2Fb%3Fc%25d@example.org">a/b?c%d@example.org</a>'
     )
+
+
+def test_markdown_emphasis_keeps_tokens_right_after_the_opener() -> None:
+    assert _inline("*[doc](/a*b)* *`a*b`* *<https://a*b>*") == (
+        '<em><a href="/a*b">doc</a></em> <em><code>a*b</code></em> <em><a href="https://a*b">https://a*b</a></em>'
+    )
+
+
+def test_markdown_star_runs_without_closer_stay_literal() -> None:
+    assert _inline("***word ***") == "***word ***"
+    assert _inline("**a*") == "*<em>a</em>"
+
+
+def test_markdown_email_autolink_encodes_ampersand_and_equals() -> None:
+    assert _inline("<a&b=c@example.org>") == '<a href="mailto:a%26b%3Dc@example.org">a&amp;b=c@example.org</a>'
+
+
+def test_markdown_rejected_autolink_stays_escaped_text_whole() -> None:
+    assert _inline("<ftp://[x](https://example.org)> danach") == "&lt;ftp://[x](https://example.org)&gt; danach"
+    assert _inline("[<ftp://x*y*z>](https://u)") == '<a href="https://u">&lt;ftp://x*y*z&gt;</a>'

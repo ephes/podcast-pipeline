@@ -223,10 +223,10 @@ def _render_inline(text: str, *, allow_links: bool = True) -> str:
 
 def _try_render_inline_token(text: str, idx: int, *, allow_links: bool) -> tuple[str, int] | None:
     rendered = _try_render_code(text, idx)
+    if rendered is None:
+        rendered = _try_render_autolink(text, idx, allow_links=allow_links)
     if rendered is None and allow_links:
-        rendered = _try_render_autolink(text, idx)
-        if rendered is None:
-            rendered = _try_render_link(text, idx)
+        rendered = _try_render_link(text, idx)
     for parser in (_try_render_triple, _try_render_strong, _try_render_em):
         if rendered is not None:
             break
@@ -288,8 +288,9 @@ _EMAIL_AUTOLINK_RE = re.compile(
     r"[A-Za-z0-9.!#$%&'*+/=?^_`{|}~\-]+@[A-Za-z0-9](?:[A-Za-z0-9\-]{0,61}[A-Za-z0-9])?"
     r"(?:\.[A-Za-z0-9](?:[A-Za-z0-9\-]{0,61}[A-Za-z0-9])?)*"
 )
-# Characters an address may keep unencoded in a `mailto:` URI (RFC 6068).
-_MAILTO_SAFE = "@!$&'*+=.-_~"
+# Characters an address may keep unencoded in a `mailto:` URI (RFC 6068 `some-delims`
+# plus unreserved); `&`, `=`, `#`, `?`, `/` and `%` are percent-encoded.
+_MAILTO_SAFE = "@!$'*+.-_~"
 
 
 def _autolink_target(text: str, idx: int) -> str | None:
@@ -305,19 +306,26 @@ def _autolink_target(text: str, idx: int) -> str | None:
     return target
 
 
-def _try_render_autolink(text: str, idx: int) -> tuple[str, int] | None:
-    """Render `<https://…>` or `<name@example.org>`; other schemes stay plain text."""
+def _try_render_autolink(text: str, idx: int, *, allow_links: bool) -> tuple[str, int] | None:
+    """Render `<https://…>` or `<name@example.org>` as a link.
+
+    Other schemes, and any autolink where links are not allowed, are consumed whole
+    as escaped text, so nothing inside the angle brackets turns into markup.
+    """
     target = _autolink_target(text, idx)
     if target is None:
         return None
+    end = idx + len(target) + 2
+    if not allow_links:
+        return html.escape(text[idx:end]), end
     if _EMAIL_AUTOLINK_RE.fullmatch(target) is not None:
         # Encode `#`, `?`, `/`, `%` and the like so the whole address stays the recipient.
         href = "mailto:" + urllib.parse.quote(target, safe=_MAILTO_SAFE)
     elif _is_safe_url(target):
         href = target
     else:
-        return None
-    return f'<a href="{html.escape(href, quote=True)}">{html.escape(target)}</a>', idx + len(target) + 2
+        return html.escape(text[idx:end]), end
+    return f'<a href="{html.escape(href, quote=True)}">{html.escape(target)}</a>', end
 
 
 # A destination followed by whitespace and a title in "…", '…' or (…).
@@ -487,9 +495,11 @@ def _find_strong_closer(text: str, start: int) -> int | None:
 
 
 def _try_render_em(text: str, idx: int, *, allow_links: bool) -> tuple[str, int] | None:
-    if not text.startswith("*", idx) or not _can_open_emphasis(text, idx):
+    # A `*` right before another `*` belongs to a `**` run that found no closer; it
+    # stays literal instead of opening emphasis that closes on its own run.
+    if not text.startswith("*", idx) or text.startswith("**", idx) or not _can_open_emphasis(text, idx):
         return None
-    end = _find_em_closer(text, idx + 2)
+    end = _find_em_closer(text, idx + 1)
     if end is None:
         return None
     inner = text[idx + 1 : end]
