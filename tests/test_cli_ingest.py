@@ -101,6 +101,19 @@ def test_reingest_repairs_duplicate_id_without_taking_an_existing_suffix(tmp_pat
         ]
 
 
+def test_reingest_lists_a_file_once_when_the_glob_matches_it_twice(tmp_path: Path) -> None:
+    store = EpisodeWorkspaceStore(tmp_path / "workspace")
+    media = tmp_path / "media"
+    (media / "set" / "set").mkdir(parents=True)
+    (media / "set" / "set" / "Ada.flac").touch()
+    store.write_episode_yaml({"episode_id": "ep_001", "tracks": [{"path": "set/set/Ada.flac", "track_id": "ada"}]})
+
+    run_ingest(workspace=store.layout.root, reaper_media_dir=media, tracks_glob="**/set/**/*.flac")
+
+    tracks = store.read_episode_yaml()["tracks"]
+    assert [(track["track_id"], track["path"]) for track in tracks] == [("ada", "set/set/Ada.flac")]
+
+
 def test_cli_ingest_no_matches_preserves_yaml_bytes(tmp_path: Path) -> None:
     store = EpisodeWorkspaceStore(tmp_path / "workspace")
     store.write_episode_yaml(

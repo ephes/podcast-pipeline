@@ -56,9 +56,9 @@ def run_ingest(
 
 
 def _collect_track_paths(media_dir: Path, tracks_glob: str) -> list[Path]:
-    candidates = [path for path in media_dir.glob(tracks_glob) if path.is_file()]
-    candidates.sort(key=lambda path: path.as_posix())
-    return candidates
+    # Patterns with several ``**`` segments can yield the same file more than once.
+    candidates = {path for path in media_dir.glob(tracks_glob) if path.is_file()}
+    return sorted(candidates, key=lambda path: path.as_posix())
 
 
 def _index_existing_tracks(raw_tracks: object, media_dir: Path) -> dict[str, dict[str, Any]]:
