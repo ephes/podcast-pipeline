@@ -715,6 +715,23 @@ Link URLs may contain balanced parentheses, so links such as
 `[Python](https://en.wikipedia.org/wiki/Python_(programming_language))` stay whole. Links keep only `http`, `https`, `mailto`
 and relative targets. As in RFC 3986, only a colon before the first `/`, `?` or `#` names a scheme, so relative chapter
 and time links such as `[Kapitel](./folge?t=01:20)` or `[Ab 1:20](#t=1:20)` keep their full, HTML-escaped target.
+A source can be defined once and linked with different labels:
+
+```markdown
+[Source][docs] and [Read more][docs]
+
+[docs]: https://example.org/guide "Guide"
+```
+
+Put each definition on its own line at document level. After a paragraph, leave a blank line before
+the first definition. Definitions can also precede their uses. The first definition wins, IDs ignore
+case, and the title is optional. Escape literal brackets and backticks in IDs with a backslash.
+A target can be wrapped in angle brackets, as in `[docs]: <https://example.org/guide>`. A target that
+opens with `<` but is empty (`<>`), lacks its unescaped closing `>`, or holds another unescaped `<` or
+`>` leaves the line visible as text and does not claim the ID.
+Definitions disappear from the HTML. Unknown references keep their brackets, and a disallowed URL
+scheme leaves the label as text. Fenced code preserves the original Markdown.
+
 An ordered list keeps the number of its first item, so a list continued with `4. Viertens` renders as
 `<ol start="4">`; lists starting at `1.` render as plain `<ol>`. A single `*` only starts emphasis
 before non-whitespace and not between two letters or digits, so `2*3*4` and `a * b * c` stay literal; intraword

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Shownotes HTML resolves explicit Markdown reference links such as `[Source][docs]` against the first document-level definition, including definitions later in the text.
+
 - `podcast rss-examples --limit` counts distinct usable episodes in feed order. Identical repeats leave room for later episodes.
 
 - `podcast rss-examples` imports Atom 1.0 feeds, including offline XML snapshots with inline text or HTML.

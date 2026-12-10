@@ -65,6 +65,9 @@ def markdown_to_deterministic_html(markdown_text: str) -> str:
     - Inline links: `[label](url)` and `[label](url "title")` (titles in `"…"`,
       `'…'` or `(…)` become a `title` attribute); parentheses in the URL must be
       balanced
+    - Explicit reference links: `[label][id]` uses the first document-level
+      definition `[id]: url`, which can follow the link and include a title.
+      Definitions start a block and cannot interrupt a paragraph
     - Autolinks: `<https://…>`, `<mailto:…>` and `<name@example.org>`
     - Bare URLs (GFM style): `http://…` and `https://…` at the start of the text,
       after whitespace or after `*`, `_`, `~`, `(`, `[` or a quote become links up to
@@ -92,17 +95,32 @@ def markdown_to_deterministic_html(markdown_text: str) -> str:
       keeps `<s>` but drops `<del>`); the opener must precede and the closer follow
       non-whitespace, and single `~` or runs of three or more stay literal
     """
-    return _render_blocks(markdown_text, depth=0) + "\n"
+    references: dict[str, str] = {}
+    blocks = _parse_blocks(markdown_text, depth=0, references=references)
+    return (
+        "\n".join(block.render(references) if isinstance(block, _InlineBlock) else block for block in blocks).rstrip()
+        + "\n"
+    )
 
 
-def _render_blocks(markdown_text: str, *, depth: int) -> str:
-    """Render block Markdown; `depth` counts the blockquotes around the text."""
-    renderer = _BlockRenderer(depth)
+@dataclass(frozen=True)
+class _InlineBlock:
+    """Defer inline formatting until all document-level definitions are known."""
+
+    prefix: str
+    text: str
+    suffix: str
+
+    def render(self, references: dict[str, str]) -> str:
+        return self.prefix + _render_inline(self.text, references) + self.suffix
+
+
+def _parse_blocks(markdown_text: str, *, depth: int, references: dict[str, str]) -> list[str | _InlineBlock]:
+    renderer = _BlockRenderer(depth, references)
     for raw in markdown_text.splitlines():
         _consume_markdown_line(renderer, raw)
-
     renderer.flush_blocks()
-    return "\n".join(renderer.out).rstrip()
+    return renderer.out
 
 
 @dataclass
@@ -136,9 +154,10 @@ class _OpenFence:
 
 
 class _BlockRenderer:
-    def __init__(self, depth: int = 0) -> None:
+    def __init__(self, depth: int, references: dict[str, str]) -> None:
         self.depth = depth
-        self.out: list[str] = []
+        self.references = references
+        self.out: list[str | _InlineBlock] = []
         self.paragraph_lines: list[_Line] = []
         self.lists: list[_OpenList] = []
         self.quote_lines: list[str] = []
@@ -153,7 +172,7 @@ class _BlockRenderer:
             return
         text = _join_lines(self.paragraph_lines)
         if text:
-            self.out.append(f"<p>{_render_inline(text)}</p>")
+            self.out.append(_InlineBlock("<p>", text, "</p>"))
         self.paragraph_lines = []
 
     def open_fence(self, fence: str, column: int) -> None:
@@ -201,8 +220,8 @@ class _BlockRenderer:
         """Render the collected blockquote lines as one `<blockquote>`."""
         if not self.quote_lines:
             return
-        inner = _render_blocks("\n".join(self.quote_lines), depth=self.depth + 1)
-        self.out.extend(["<blockquote>", inner, "</blockquote>"] if inner else ["<blockquote></blockquote>"])
+        inner = _parse_blocks("\n".join(self.quote_lines), depth=self.depth + 1, references=self.references)
+        self.out.extend(["<blockquote>", *inner, "</blockquote>"] if inner else ["<blockquote></blockquote>"])
         self.quote_lines = []
 
     def flush_blocks(self) -> None:
@@ -247,7 +266,7 @@ class _BlockRenderer:
         self.lists[-1].item_lines.append(text)
 
     def add_heading(self, level: int, text: str) -> None:
-        self.out.append(f"<h{level}>{_render_inline(text)}</h{level}>")
+        self.out.append(_InlineBlock(f"<h{level}>", text, f"</h{level}>"))
 
     def add_paragraph_line(self, line: _Line) -> None:
         self.paragraph_lines.append(line)
@@ -263,24 +282,24 @@ class _BlockRenderer:
 
     def _write_item_head(self, current: _OpenList) -> None:
         """Write the item's pending text before a child block: with `<li>` the first time."""
-        text = _render_item_text(current.item_lines)
+        text = _join_lines(current.item_lines)
         if not current.item_head_written:
-            self.out.append(f"<li>{text}")
+            self.out.append(_InlineBlock("<li>", text, ""))
             current.item_head_written = True
         elif text:
-            self.out.append(text)
+            self.out.append(_InlineBlock("", text, ""))
         current.item_lines = []
 
     def _close_item(self, current: _OpenList) -> None:
         if not current.item_open:
             return
-        text = _render_item_text(current.item_lines)
+        text = _join_lines(current.item_lines)
         if current.item_head_written:
             if text:
-                self.out.append(text)
+                self.out.append(_InlineBlock("", text, ""))
             self.out.append("</li>")
         else:
-            self.out.append(f"<li>{text}</li>")
+            self.out.append(_InlineBlock("<li>", text, "</li>"))
         current.item_open = False
         current.item_lines = []
         current.item_head_written = False
@@ -288,10 +307,6 @@ class _BlockRenderer:
 
 _NESTED_LIST_MIN_EXTRA_INDENT = 2
 _TAB_WIDTH = 4
-
-
-def _render_item_text(lines: list[_Line]) -> str:
-    return _render_inline(_join_lines(lines))
 
 
 def _join_lines(lines: list[_Line]) -> str:
@@ -394,7 +409,30 @@ def _consume_content_line(renderer: _BlockRenderer, line: str, raw: str) -> None
         return
 
     renderer.close_list()
+    if (
+        renderer.depth == 0
+        and not renderer.paragraph_lines
+        and (definition := _REFERENCE_DEFINITION_RE.fullmatch(line))
+    ):
+        key = _reference_key(definition)
+        destination = definition["destination"]
+        if key and _is_definition_destination(destination):
+            renderer.references.setdefault(key, destination)
+            return
     renderer.add_paragraph_line(_source_line(line, raw))
+
+
+def _is_definition_destination(destination: str) -> bool:
+    """A URL without whitespace, optionally in `<…>`, then an optional quoted title."""
+    if any(c.isspace() for c in destination) and not _LINK_TITLE_RE.fullmatch(destination):
+        return False
+    url, _ = _split_link_title(destination)
+    if not url.startswith("<"):
+        return True
+    # A bracketed URL needs its own unescaped `>` and no other unescaped angle
+    # bracket; a malformed one stays text and reserves no ID.
+    brackets = [pos for pos, char in enumerate(url) if char in "<>" and not _is_escaped(url, pos)]
+    return len(url) > 2 and brackets == [0, len(url) - 1] and url.endswith(">")
 
 
 def _add_list_item(renderer: _BlockRenderer, body: str, indent: int, raw: str) -> bool:
@@ -434,23 +472,25 @@ _BACKTICK_RUN_RE = re.compile(r"`+")
 class _InlineScan:
     """Scan state for one `_render_inline` call; it is dropped when the call returns.
 
-    It caches link-label ends and remembers the earliest start
+    It caches link-label ends, pairs reference-label brackets once and remembers the earliest start
     from which a closer search failed, so many `[` or emphasis openers without a
     closer cost one scan of the text instead of one each.
     """
 
-    def __init__(self, text: str, *, allow_links: bool = True) -> None:
+    def __init__(self, text: str, references: dict[str, str], *, allow_links: bool = True) -> None:
+        self.references = references
         self.text = text
         # False in link labels: bare URLs are no tokens there, also for closer scans.
         self.allow_links = allow_links
         self._backticks_by_length: dict[int, list[int]] | None = None
         self._label_ends: dict[int, int | None] = {}
+        self._paired_brackets: dict[int, int | None] = {}
         self._failed_from: dict[tuple[str, str], int] = {}
+        # Destination ends by opening `(`, nested pairs and unclosed openers included:
+        # openers that share a closing `]` share its destination, so it is scanned once.
+        self.destination_ends: dict[int, int | None] = {}
         # `_link_span` results by start index, so an image's `!` and its `[` scan once.
         self.link_spans: dict[int, tuple[int, int] | None] = {}
-        # Destination ends by label-closing `]`: openers that share a closing bracket
-        # share its destination, so it is scanned once, also when it never closes.
-        self.destination_ends: dict[int, int | None] = {}
 
     def backtick_token(self, idx: int) -> tuple[int, int] | None:
         """Return delimiter width and token end, consuming an unmatched opener whole."""
@@ -494,6 +534,28 @@ class _InlineScan:
         self._label_ends.update(dict.fromkeys(pending, end))
         return end
 
+    def reference_label_end(self, opener: int) -> int | None:
+        """Match nested brackets in reference labels, skipping escapes and code."""
+        if opener in self._paired_brackets:
+            return self._paired_brackets[opener]
+        opens = [opener]
+        pos = opener + 1
+        while match := _REFERENCE_DELIMITER_RE.search(self.text, pos):
+            pos = match.end()
+            if match[0] == "[":
+                opens.append(match.start())
+            elif match[0] == "]":
+                self._paired_brackets[opens.pop()] = match.start()
+                if not opens:
+                    return match.start()
+            elif match[0] == "`" and (token := self.backtick_token(match.start())) is not None:
+                pos = token[1]
+            elif match[0] == "<" and (target := _autolink_target(self.text, match.start())) is not None:
+                pos += len(target) + 1
+        for unclosed in opens:
+            self._paired_brackets[unclosed] = None
+        return None
+
     def search_failed(self, kind: str, marker: str, start: int) -> bool:
         """Whether a `kind` closer search for `marker` already failed from `start` or earlier."""
         failed = self._failed_from.get((kind, marker))
@@ -504,10 +566,10 @@ class _InlineScan:
         self._failed_from[key] = min(start, self._failed_from.get(key, start))
 
 
-def _render_inline(text: str, *, allow_links: bool = True) -> str:
+def _render_inline(text: str, references: dict[str, str], *, allow_links: bool = True) -> str:
     """Render inline Markdown; `allow_links=False` keeps link labels free of nested anchors."""
     out: list[str] = []
-    scan = _InlineScan(text, allow_links=allow_links)
+    scan = _InlineScan(text, references, allow_links=allow_links)
     idx = 0
     while idx < len(text):
         if (break_end := _hard_break_end(text, idx)) is not None:
@@ -612,7 +674,9 @@ def _inline_token_end(scan: _InlineScan, idx: int) -> int | None:
     if end is None and (target := _autolink_target(text, idx)) is not None:
         end = idx + len(target) + 2
     if end is None and (span := _link_span(scan, idx)) is not None:
-        end = span[1] + 1
+        # A link label renders nested reference links as text, so emphasis may close inside them.
+        if scan.allow_links or text[span[0] + 1] != "[":
+            end = span[1] + 1
     if end is None and scan.allow_links:
         end = _bare_url_end(text, idx)
     return end
@@ -684,22 +748,42 @@ _LINK_TITLE_RE = re.compile(
 )
 
 
+_REFERENCE_ID = r"\[(?P<id>(?:\\[^\r\n]|[^\[\]\\`\r\n]){1,999})\]"
+_REFERENCE_USE_RE = re.compile(_REFERENCE_ID)
+_REFERENCE_DEFINITION_RE = re.compile(r" {0,3}" + _REFERENCE_ID + r":[ \t]*(?P<destination>\S.*)")
+
+
+def _reference_key(match: re.Match[str]) -> str:
+    return _unescape(match["id"]).strip().casefold()
+
+
 def _link_span(scan: _InlineScan, idx: int) -> tuple[int, int] | None:
-    """Return the indices of `]` and of the closing `)` of a link starting at `idx`."""
+    """Return the indices of `]` and of the final delimiter of a link starting at `idx`."""
     text = scan.text
     if not text.startswith("[", idx):
         return None
     if idx in scan.link_spans:
         return scan.link_spans[idx]
-    close = scan.label_end(idx + 1)
     span = None
-    if close is not None and close + 1 < len(text) and text[close + 1] == "(":
-        if close not in scan.destination_ends:
-            scan.destination_ends[close] = _find_link_destination_end(text, close + 2)
-        end = scan.destination_ends[close]
-        span = None if end is None else (close, end)
+    close = scan.label_end(idx + 1)
+    if close is not None and text.startswith("(", close + 1):
+        if (end := _find_link_destination_end(scan, close + 1)) is not None:
+            span = (close, end)
+
+    if scan.references and (close := scan.reference_label_end(idx)) is not None:
+        # A reference suffix inside an inline destination or title belongs to
+        # that inline link. A suffix beyond it can follow code in the label.
+        if span is None or close > span[1]:
+            ref = _REFERENCE_USE_RE.match(text, close + 1)
+            if ref and _reference_key(ref) in scan.references:
+                span = (close, ref.end() - 1)
     scan.link_spans[idx] = span
     return span
+
+
+# Escaped brackets cannot delimit reference labels. An escaped backslash consumes its pair.
+_BRACKET_OR_ESCAPE_RE = re.compile(r"\\[^\r\n]|[\[\]]")
+_REFERENCE_DELIMITER_RE = re.compile(_BRACKET_OR_ESCAPE_RE.pattern + r"|[`<]")
 
 
 def _is_escaped(text: str, pos: int) -> bool:
@@ -721,10 +805,17 @@ def _try_render_link(scan: _InlineScan, idx: int, *, image: bool = False) -> tup
     if span is None:
         return None
     close, end = span
-    url, title = _split_link_title(text[close + 2 : end].strip())
+    destination = text[close + 2 : end].strip()
+    if text[close + 1] == "[":
+        destination = scan.references[_unescape(destination).strip().casefold()]
+        url, title = _split_link_title(destination)
+        if url.startswith("<") and url.endswith(">"):
+            url = url[1:-1]
+    else:
+        url, title = _split_link_title(destination)
     url = _unescape(url)
     title = None if title is None else _unescape(title)
-    label_html = _render_inline(text[idx + 1 : close], allow_links=False)
+    label_html = _render_inline(text[idx + 1 : close], scan.references, allow_links=False)
     if image and not label_html.strip():
         label_html = html.escape(url)
     if not _is_safe_url(url):
@@ -744,35 +835,45 @@ def _split_link_title(destination: str) -> tuple[str, str | None]:
     return match.group("url"), title
 
 
-def _find_link_destination_end(text: str, start: int) -> int | None:
-    """Return the index of the `)` that closes a link destination starting at `start`.
+def _find_link_destination_end(scan: _InlineScan, opener: int) -> int | None:
+    """Pair destination parentheses, skipping escapes and quoted titles.
 
-    Parentheses inside the destination must be balanced, as in CommonMark, so URLs
-    such as `https://en.wikipedia.org/wiki/Python_(programming_language)` stay whole.
-    A quoted title after whitespace (`"…"` or `'…'`) whose closing quote is followed
-    only by optional whitespace and `)` is skipped whole, so a `)` in it does not
-    end the link. Returns None when the destination is never closed.
+    Remember nested pairs and unclosed openers too: several labels may probe
+    the same stretch of text while choosing between inline and reference links.
     """
-    depth = 0
-    pos = start
+    ends = scan.destination_ends
+    if opener in ends:
+        return ends[opener]
+    text = scan.text
+    opens = [opener]
+    pos = opener + 1
     while pos < len(text):
-        if (escape_end := _escape_end(text, pos)) is not None:
-            pos = escape_end
+        if (token_end := _destination_token_end(text, pos)) is not None:
+            pos = token_end
             continue
         char = text[pos]
-        if char in "\"'" and pos > start and text[pos - 1].isspace():
-            title_end = _quoted_title_end(text, pos)
-            if title_end is not None:
-                pos = title_end
-                continue
         if char == "(":
-            depth += 1
+            if pos in ends:
+                end = ends[pos]
+                if end is None:
+                    break
+                pos = end + 1
+                continue
+            opens.append(pos)
         elif char == ")":
-            if depth == 0:
+            ends[opens.pop()] = pos
+            if not opens:
                 return pos
-            depth -= 1
         pos += 1
+    for unclosed in opens:
+        ends[unclosed] = None
     return None
+
+
+def _destination_token_end(text: str, pos: int) -> int | None:
+    if text[pos] in "\"'" and text[pos - 1].isspace():
+        return _quoted_title_end(text, pos)
+    return _escape_end(text, pos)
 
 
 def _quoted_title_end(text: str, pos: int) -> int | None:
@@ -866,7 +967,7 @@ def _try_render_strikethrough(scan: _InlineScan, idx: int, *, allow_links: bool)
     end = _find_strikethrough_closer(scan, idx + 2)
     if end is None:
         return None
-    return f"<s>{_render_inline(text[idx + 2 : end], allow_links=allow_links)}</s>", end + 2
+    return f"<s>{_render_inline(text[idx + 2 : end], scan.references, allow_links=allow_links)}</s>", end + 2
 
 
 def _find_strikethrough_closer(scan: _InlineScan, start: int) -> int | None:
@@ -953,19 +1054,19 @@ def _try_render_triple(scan: _InlineScan, idx: int, marker: str, *, allow_links:
     if closer is None:
         return triple, idx + 3
     pos, run = closer
-    inner = _render_inline(text[idx + 3 : pos], allow_links=allow_links)
+    inner = _render_inline(text[idx + 3 : pos], scan.references, allow_links=allow_links)
     if run >= 3:
         return f"<em><strong>{inner}</strong></em>", pos + 3
     if run == 2:
         em_end = _find_em_closer(scan, pos + 2, marker)
         if em_end is None:
             return single, idx + 1
-        rest = _render_inline(text[pos + 2 : em_end], allow_links=allow_links)
+        rest = _render_inline(text[pos + 2 : em_end], scan.references, allow_links=allow_links)
         return f"<em><strong>{inner}</strong>{rest}</em>", em_end + 1
     strong_end = _find_strong_closer(scan, pos + 1, marker)
     if strong_end is None:
         return double, idx + 2
-    rest = _render_inline(text[pos + 1 : strong_end], allow_links=allow_links)
+    rest = _render_inline(text[pos + 1 : strong_end], scan.references, allow_links=allow_links)
     return f"<strong><em>{inner}</em>{rest}</strong>", strong_end + 2
 
 
@@ -1003,7 +1104,7 @@ def _try_render_strong(scan: _InlineScan, idx: int, marker: str, *, allow_links:
     if end is None:
         return None
     inner = text[idx + 2 : end]
-    return f"<strong>{_render_inline(inner, allow_links=allow_links)}</strong>", end + 2
+    return f"<strong>{_render_inline(inner, scan.references, allow_links=allow_links)}</strong>", end + 2
 
 
 def _find_strong_closer(scan: _InlineScan, start: int, marker: str) -> int | None:
@@ -1045,7 +1146,7 @@ def _try_render_em(scan: _InlineScan, idx: int, marker: str, *, allow_links: boo
     if end is None:
         return None
     inner = text[idx + 1 : end]
-    return f"<em>{_render_inline(inner, allow_links=allow_links)}</em>", end + 1
+    return f"<em>{_render_inline(inner, scan.references, allow_links=allow_links)}</em>", end + 1
 
 
 def _find_em_closer(scan: _InlineScan, start: int, marker: str) -> int | None:
