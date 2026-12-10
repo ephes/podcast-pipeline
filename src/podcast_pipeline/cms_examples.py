@@ -158,7 +158,7 @@ def fetch_cms_examples(
     mapping = fields or CmsFieldMapping()
     page_url = api_url
     for _ in range(_MAX_CMS_PAGES):
-        body = _read_cms_response(
+        body, response_url = _read_cms_response(
             api_url=page_url, timeout_seconds=timeout_seconds, limit=limit, byte_limit=remaining_bytes
         )
         remaining_bytes -= len(body)
@@ -167,7 +167,7 @@ def fetch_cms_examples(
         if not items:
             break
 
-        next_url = _next_page_url(page_url, payload, len(items))
+        next_url = _next_page_url(response_url, payload, len(items))
         if seen_pages or next_url is not None:
             digest = sha256(json.dumps(items, sort_keys=True).encode()).digest()
             if digest in seen_pages:
@@ -186,14 +186,14 @@ def fetch_cms_examples(
     return examples
 
 
-def _next_page_url(page_url: str, payload: Any, item_count: int) -> str | None:
+def _next_page_url(url: httpx.URL, payload: Any, item_count: int) -> str | None:
     meta = payload.get("meta") if isinstance(payload, dict) else None
     total = meta.get("total_count") if isinstance(meta, dict) else None
     if type(total) is not int or total < 0:
         return None
-    url = httpx.URL(page_url)
     try:
-        offset = int(url.params.get("offset", "0"))
+        offsets = url.params.get_list("offset")
+        offset = int(offsets[-1]) if offsets else 0
     except ValueError:
         return None
     next_offset = offset + item_count
@@ -268,7 +268,9 @@ def _check_cms_depth(payload: Any) -> None:
             pending.extend((child, depth + 1) for child in children)
 
 
-def _read_cms_response(*, api_url: str, timeout_seconds: float, limit: int, byte_limit: int) -> bytes:
+def _read_cms_response(
+    *, api_url: str, timeout_seconds: float, limit: int, byte_limit: int
+) -> tuple[bytes, httpx.URL]:
     # The timeout applies to each connect, read, write and pool wait, not to the whole
     # request: a response that keeps sending is bounded by the byte limit, not by time.
     try:
@@ -284,7 +286,7 @@ def _read_cms_response(*, api_url: str, timeout_seconds: float, limit: int, byte
                     if response.next_request is not None:
                         request = response.next_request
                         continue
-                    return _read_bounded_body(response, byte_limit)
+                    return _read_bounded_body(response, byte_limit), response.url
                 finally:
                     response.close()
             raise CmsExamplesError(f"CMS API redirected more than {_MAX_CMS_REDIRECTS} times.")

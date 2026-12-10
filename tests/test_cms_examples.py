@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import httpx
 import pytest
 
 from podcast_pipeline.cms_examples import (
@@ -230,11 +231,11 @@ def test_export_strips_url_credentials_from_records_selection_and_diagnostics(
     public_url = "https://link-user:link-password@example.com/episode?key=link-token#link-fragment"
     calls: list[str] = []
 
-    def read(*, api_url: str, timeout_seconds: float, limit: int, byte_limit: int) -> bytes:
+    def read(*, api_url: str, timeout_seconds: float, limit: int, byte_limit: int) -> tuple[bytes, httpx.URL]:
         calls.append(api_url)
         return json.dumps(
             {"items": [{"id": 42, "title": "Episode", "description": "<p>Notes</p>", "url": public_url}]}
-        ).encode()
+        ).encode(), httpx.URL(api_url)
 
     monkeypatch.setattr(cms_examples, "_read_cms_response", read)
     output = tmp_path / "examples.jsonl"
@@ -279,7 +280,7 @@ def test_ambiguous_or_deep_cms_json_preserves_export(
     from podcast_pipeline import cms_examples
     from podcast_pipeline.entrypoints.cli import app
 
-    monkeypatch.setattr(cms_examples, "_read_cms_response", lambda **kwargs: body)
+    monkeypatch.setattr(cms_examples, "_read_cms_response", lambda **kwargs: (body, httpx.URL(kwargs["api_url"])))
     output = tmp_path / "examples.jsonl"
     output.write_bytes(b"previous corpus\n")
     result = CliRunner().invoke(app, ["cms-examples", "--api-url", "https://cms.example/api", "--output", str(output)])
