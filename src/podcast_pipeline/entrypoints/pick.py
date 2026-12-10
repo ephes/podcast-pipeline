@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import unicodedata
 from pathlib import Path
 from uuid import UUID
 
@@ -122,22 +123,38 @@ def _choose_candidate(
         _view_text(candidates[index - 1].content)
 
 
+_VIEW_COLUMNS = 80
+_VIEW_ROWS = 8
+
+
 def _view_text(text: str) -> None:
     offset = 0
+    rows = 0
     while offset < len(text):
-        for _ in range(8):
-            # Wrap long lines and preserve physical line breaks. Only inspect one row at a time.
-            end = min(offset + 80, len(text))
-            newline = text.find("\n", offset, end + 1)
-            if newline != -1:
-                end = newline
-            # The longest terminal_text escape takes ten characters.
-            typer.echo(terminal_text(text[offset:end], limit=800))
-            offset = end + (newline != -1)
-            if offset == len(text):
-                return
-        if not typer.confirm("Show next page?", default=False):
+        # Wrap by displayed width (escapes and wide characters included) and keep
+        # physical line breaks, so a page never exceeds _VIEW_ROWS terminal rows.
+        row: list[str] = []
+        width = 0
+        while offset < len(text):
+            char = text[offset]
+            if char == "\n":
+                offset += 1
+                break
+            shown = terminal_text(char)
+            shown_width = sum(2 if unicodedata.east_asian_width(c) in "WF" else 1 for c in shown)
+            if row and width + shown_width > _VIEW_COLUMNS:
+                break
+            row.append(shown)
+            width += shown_width
+            offset += 1
+        typer.echo("".join(row))
+        if offset == len(text):
             return
+        rows += 1
+        if rows == _VIEW_ROWS:
+            rows = 0
+            if not typer.confirm("Show next page?", default=False):
+                return
 
 
 def _candidate_index(candidates: list[Candidate], candidate_id: UUID | None) -> int | None:

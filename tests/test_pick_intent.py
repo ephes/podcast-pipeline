@@ -213,14 +213,15 @@ def test_view_candidates_keeps_previous_default(tmp_path: Path) -> None:
 def test_view_pages_are_bounded_and_abort_without_saving(tmp_path: Path, commands: str) -> None:
     store = EpisodeWorkspaceStore(tmp_path)
     # A long physical line with terminal controls spans multiple pages.
-    store.write_candidate(Candidate(asset_id="description", content="\x1b" * 640 + "Second page" + "x" * 900))
+    store.write_candidate(Candidate(asset_id="description", content="\x1b" * 160 + "Second page" + "x" * 900))
     store.write_candidate(Candidate(asset_id="description", content="Other candidate"))
     result = CliRunner().invoke(app, ["pick", "--workspace", str(tmp_path)], input=commands)
     assert result.exit_code == 1, result.output
     assert "Pick incomplete: 0/1" in result.output
     assert "\x1b" not in result.output
     page = result.output.split("Viewing candidate 1\n")[1].split("Show next page?")[0]
-    assert page.splitlines() == [r"\x1b" * 80] * 8
+    # Each escape shows as four columns, so a row holds 20 of them.
+    assert page.splitlines() == [r"\x1b" * 20] * 8
     assert ("Second page" in result.output) == ("y" in commands)
     assert "Selected description:" not in result.output
     assert not store.layout.state_json.exists()
@@ -235,3 +236,13 @@ def test_single_candidate_still_selects_without_prompt(tmp_path: Path) -> None:
     assert result.exit_code == 0, result.output
     assert "Select candidate" not in result.output
     assert store.read_state().assets[0].selected_candidate_id == candidate.candidate_id
+
+
+def test_view_rows_count_wide_characters_as_two_columns(tmp_path: Path) -> None:
+    store = EpisodeWorkspaceStore(tmp_path)
+    store.write_candidate(Candidate(asset_id="description", content="日" * 400))
+    store.write_candidate(Candidate(asset_id="description", content="Other candidate"))
+    result = CliRunner().invoke(app, ["pick", "--workspace", str(tmp_path)], input="v 1\n\n")
+    assert result.exit_code == 1, result.output
+    page = result.output.split("Viewing candidate 1\n")[1].split("Show next page?")[0]
+    assert page.splitlines() == ["日" * 40] * 8
