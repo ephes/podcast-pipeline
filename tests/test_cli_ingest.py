@@ -101,7 +101,7 @@ def test_reingest_repairs_duplicate_id_without_taking_an_existing_suffix(tmp_pat
         ]
 
 
-@pytest.mark.parametrize("saved_path", ["B.flac", "./B.flac", "sub/../B.flac", "absolute"])
+@pytest.mark.parametrize("saved_path", ["B.flac", "./B.flac", ".//B.flac", "absolute"])
 def test_reingest_keeps_saved_id_when_a_new_symlink_resolves_to_the_track(tmp_path: Path, saved_path: str) -> None:
     store = EpisodeWorkspaceStore(tmp_path / "workspace")
     media = tmp_path / "media"
@@ -194,3 +194,23 @@ def test_reingest_saved_symlink_does_not_hide_the_target_entry(tmp_path: Path) -
         ("A.flac", "alias", "Alias"),
         ("B.flac", "host", "Host"),
     ]
+
+
+def test_reingest_does_not_collapse_dotdot_through_a_symlinked_directory(tmp_path: Path) -> None:
+    store = EpisodeWorkspaceStore(tmp_path / "workspace")
+    media = tmp_path / "media"
+    (media / "nested" / "deeper").mkdir(parents=True)
+    (media / "sub").symlink_to(media / "nested" / "deeper")
+    (media / "B.flac").touch()
+    (media / "nested" / "B.flac").touch()
+    # sub/../B.flac opens nested/B.flac, not the top-level B.flac.
+    store.write_episode_yaml(
+        {"episode_id": "ep_001", "tracks": [{"path": "sub/../B.flac", "track_id": "guest", "role": "guest"}]}
+    )
+
+    run_ingest(workspace=store.layout.root, reaper_media_dir=media, tracks_glob="**/B.flac")
+
+    tracks = {track["path"]: track for track in store.read_episode_yaml()["tracks"]}
+    assert tracks["nested/B.flac"]["track_id"] == "guest"
+    assert tracks["nested/B.flac"]["role"] == "guest"
+    assert "role" not in tracks["B.flac"]

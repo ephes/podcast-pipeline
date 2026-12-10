@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import posixpath
 import re
 from pathlib import Path, PurePosixPath
 from typing import Any
@@ -150,14 +149,18 @@ def _build_tracks(
 
 
 def _lexical_track_path(raw_path: object, media_dir: Path) -> str | None:
-    """Return a saved track path relative to the media dir without following symlinks."""
+    """Return a saved track path relative to the media dir without following symlinks.
+
+    Only ``.`` segments and repeated slashes are collapsed; ``..`` stays, because
+    through a symlinked directory it can name a different file.
+    """
     if not isinstance(raw_path, str) or not raw_path.strip():
         return None
-    normalized = posixpath.normpath(_path_key(raw_path.strip()))
-    if not posixpath.isabs(normalized):
-        return normalized
+    saved = PurePosixPath(_path_key(raw_path.strip()))
+    if not saved.is_absolute():
+        return saved.as_posix()
     try:
-        return PurePosixPath(normalized).relative_to(media_dir.as_posix()).as_posix()
+        return saved.relative_to(media_dir.as_posix()).as_posix()
     except ValueError:
         return None
 

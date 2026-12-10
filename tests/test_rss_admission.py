@@ -308,3 +308,12 @@ def test_snapshot_path_equal_to_output_is_refused_before_it_exists(tmp_path: Pat
 def test_read_rss_examples_rejects_nonpositive_limit(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="limit must be >= 1"):
         rss.read_rss_examples(tmp_path / "missing.xml", feed_url="https://feed.test/rss", limit=0)
+
+
+def test_snapshot_symlink_loop_is_a_cli_error(tmp_path: Path) -> None:
+    loop = tmp_path / "loop.xml"
+    loop.symlink_to(loop)
+    with pytest.raises(typer.BadParameter, match="Cannot read RSS file"):
+        run_rss_examples(
+            feed_file=loop, feed_url="https://feed.test/rss", output=tmp_path / "out.jsonl", limit=1, timeout_seconds=2
+        )
