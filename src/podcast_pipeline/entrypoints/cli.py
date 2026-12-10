@@ -537,6 +537,20 @@ def summarize(
 
 
 @app.command()
+def check_examples(path: Annotated[Path, typer.Argument(help="Local few-shot JSONL file.")]) -> None:
+    """Validate a few-shot dataset and count its records and distinct example IDs."""
+    from podcast_pipeline.few_shot_selector import load_few_shot_records
+
+    try:
+        records = load_few_shot_records(path)
+    except (OSError, ValueError) as exc:
+        typer.echo(f"Error: {exc}", err=True)
+        raise typer.Exit(1) from exc
+    unique_ids = {record.example_id for record in records}
+    typer.echo(f"Valid records: {len(records)}; unique example IDs: {len(unique_ids)}")
+
+
+@app.command()
 def rss_examples(
     *,
     feed_url: Annotated[

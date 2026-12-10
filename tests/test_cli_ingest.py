@@ -274,8 +274,12 @@ def test_ingest_preview_prints_one_line_per_track(tmp_path: Path) -> None:
     media = tmp_path / "media"
     media.mkdir()
     (media / "Host\nRemoved: x  y.flac").touch()
+    (media / "Host\\n.flac").touch()
 
     args = ["ingest", "--workspace", str(store.layout.root), "--reaper-media-dir", str(media), "--dry-run"]
     preview = CliRunner().invoke(app, args)
     assert preview.exit_code == 0, preview.output
-    assert preview.output.splitlines()[1:] == ["Added: host_removed_x_y  Host\\nRemoved: x  y.flac"]
+    assert preview.output.splitlines()[1:] == [
+        "Added: host_removed_x_y  Host\\nRemoved: x  y.flac",
+        "Added: host_n  Host\\\\n.flac",
+    ]
