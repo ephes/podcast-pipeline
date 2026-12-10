@@ -57,6 +57,9 @@ Notes:
 - RSS XML is capped at 8 MiB, 100,000 elements, 64 levels and 4 MiB of UTF-8 text/attribute values.
   DTD/entity declarations are refused. Parsing retains only one requested item subtree at a time;
   it validates the remaining document within the same work limits. Refusals preserve the old export.
+- Atom link resolution has its own 8 MiB budget: every `xml:base` or `href` resolution charges
+  the UTF-8 bytes of its base and reference, including repeated entries and links that turn out
+  unusable. Exceeding it fails the import and preserves the old export.
 - The original source URL is used only for transport. JSONL and CLI diagnostics omit userinfo,
   query and fragment; re-export old corpora to remove previously stored source credentials.
   Episode text is not scanned for secrets.
