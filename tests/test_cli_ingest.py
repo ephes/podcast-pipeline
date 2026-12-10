@@ -101,6 +101,23 @@ def test_reingest_repairs_duplicate_id_without_taking_an_existing_suffix(tmp_pat
         ]
 
 
+@pytest.mark.parametrize("saved_path", ["B.flac", "./B.flac", ".//B.flac", "sub/../B.flac", "absolute"])
+def test_reingest_keeps_saved_id_when_a_new_symlink_resolves_to_the_track(tmp_path: Path, saved_path: str) -> None:
+    store = EpisodeWorkspaceStore(tmp_path / "workspace")
+    media = tmp_path / "media"
+    (media / "sub").mkdir(parents=True)
+    (media / "B.flac").touch()
+    (media / "A.flac").symlink_to(media / "B.flac")
+    if saved_path == "absolute":
+        saved_path = (media.resolve() / "B.flac").as_posix()
+    store.write_episode_yaml({"episode_id": "ep_001", "tracks": [{"path": saved_path, "track_id": "host"}]})
+
+    run_ingest(workspace=store.layout.root, reaper_media_dir=media, tracks_glob="*.flac")
+
+    tracks = store.read_episode_yaml()["tracks"]
+    assert [(track["path"], track["track_id"]) for track in tracks] == [("A.flac", "host_02"), ("B.flac", "host")]
+
+
 def test_reingest_lists_a_file_once_when_the_glob_matches_it_twice(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -152,3 +169,63 @@ def test_cli_ingest_no_matches_preserves_yaml_bytes(tmp_path: Path) -> None:
     assert str(media.resolve()) in str(error.value)
     assert "*.wav" in str(error.value)
     assert store.layout.episode_yaml.read_bytes() == before
+
+
+def test_reingest_saved_symlink_does_not_hide_the_target_entry(tmp_path: Path) -> None:
+    store = EpisodeWorkspaceStore(tmp_path / "workspace")
+    media = tmp_path / "media"
+    media.mkdir()
+    (media / "B.flac").touch()
+    (media / "A.flac").symlink_to(media / "B.flac")
+    store.write_episode_yaml(
+        {
+            "episode_id": "ep_001",
+            "tracks": [
+                {"path": "A.flac", "track_id": "alias", "label": "Alias"},
+                {"path": "./B.flac", "track_id": "host", "label": "Host"},
+            ],
+        }
+    )
+
+    run_ingest(workspace=store.layout.root, reaper_media_dir=media, tracks_glob="*.flac")
+
+    tracks = store.read_episode_yaml()["tracks"]
+    assert [(t["path"], t["track_id"], t["label"]) for t in tracks] == [
+        ("A.flac", "alias", "Alias"),
+        ("B.flac", "host", "Host"),
+    ]
+
+
+def test_reingest_does_not_collapse_dotdot_through_a_symlinked_directory(tmp_path: Path) -> None:
+    store = EpisodeWorkspaceStore(tmp_path / "workspace")
+    media = tmp_path / "media"
+    (media / "nested" / "deeper").mkdir(parents=True)
+    (media / "sub").symlink_to(media / "nested" / "deeper")
+    (media / "B.flac").touch()
+    (media / "nested" / "B.flac").touch()
+    # sub/../B.flac opens nested/B.flac, not the top-level B.flac.
+    store.write_episode_yaml(
+        {"episode_id": "ep_001", "tracks": [{"path": "sub/../B.flac", "track_id": "guest", "role": "guest"}]}
+    )
+
+    run_ingest(workspace=store.layout.root, reaper_media_dir=media, tracks_glob="**/B.flac")
+
+    tracks = {track["path"]: track for track in store.read_episode_yaml()["tracks"]}
+    assert tracks["nested/B.flac"]["track_id"] == "guest"
+    assert tracks["nested/B.flac"]["role"] == "guest"
+    assert "role" not in tracks["B.flac"]
+
+
+def test_reingest_keeps_saved_symlink_id_when_another_symlink_shares_its_target(tmp_path: Path) -> None:
+    store = EpisodeWorkspaceStore(tmp_path / "workspace")
+    media = tmp_path / "media"
+    media.mkdir()
+    (media / "source.wav").touch()
+    (media / "B.flac").symlink_to(media / "source.wav")
+    (media / "A.flac").symlink_to(media / "source.wav")
+    store.write_episode_yaml({"episode_id": "ep_001", "tracks": [{"path": "B.flac", "track_id": "host"}]})
+
+    run_ingest(workspace=store.layout.root, reaper_media_dir=media, tracks_glob="*.flac")
+
+    tracks = {track["path"]: track["track_id"] for track in store.read_episode_yaml()["tracks"]}
+    assert tracks == {"A.flac": "host_02", "B.flac": "host"}

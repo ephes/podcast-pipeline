@@ -2,9 +2,11 @@
 
 ## Unreleased
 
+- Export a saved RSS snapshot offline with `podcast rss-examples --feed-file feed.xml --feed-url URL`. The original feed URL keeps example IDs stable. Both modes honor the XML encoding when no HTTP charset is supplied. Use `--feed-charset` to reproduce an explicit HTTP charset offline. Online imports previously replaced undecodable bytes with U+FFFD. Both modes now reject misencoded feeds and preserve the previous corpus.
+
 - In the terminal, `podcast pick` accepts `v N` to read candidate N a page at a time before choosing.
 
-- Re-importing Reaper media preserves existing track IDs when a newly added filename generates the same ID. Ingest lists a file once when the tracks glob matches its path more than once (for example `**/set/**/*.flac` on Python 3.14).
+- Re-importing Reaper media preserves existing track IDs when a newly added filename generates the same ID. Ingest lists a file once when the tracks glob matches its path more than once (for example `**/set/**/*.flac` on Python 3.14). A new symlink to an already assigned file no longer takes that file's ID.
 
 - `podcast status` guides transcription, drafting and selection, then shows the recorded Auphonic production and CMS draft with their next commands. The CLI help identifies `draft-candidates` as a stub.
 

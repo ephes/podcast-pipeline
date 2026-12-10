@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import shutil
+import unicodedata
 from pathlib import Path
 from uuid import UUID
 
@@ -122,22 +124,59 @@ def _choose_candidate(
         _view_text(candidates[index - 1].content)
 
 
+_VIEW_COLUMNS = 80
+_VIEW_ROWS = 8
+
+
+def _is_mark(char: str) -> bool:
+    return bool(unicodedata.combining(char)) or unicodedata.category(char) in {"Mn", "Me"}
+
+
+def _unit_width(unit: str) -> int:
+    """Terminal cells of one character and the marks that follow it, as displayed."""
+    if _is_mark(unit[0]):
+        return 0  # marks without a base character at the start of a line
+    shown = terminal_text(unit[0])
+    if shown != unit[0]:
+        return len(shown)  # an escape is plain ASCII; marks are never escaped
+    if unicodedata.east_asian_width(unit[0]) in "WF":
+        return 2
+    # A variation selector 16 asks for emoji presentation, which terminals draw two cells wide.
+    return 2 if "\ufe0f" in unit else 1
+
+
 def _view_text(text: str) -> None:
+    columns = max(20, min(_VIEW_COLUMNS, shutil.get_terminal_size((_VIEW_COLUMNS, 24)).columns))
     offset = 0
+    rows = 0
     while offset < len(text):
-        for _ in range(8):
-            # Wrap long lines and preserve physical line breaks. Only inspect one row at a time.
-            end = min(offset + 80, len(text))
-            newline = text.find("\n", offset, end + 1)
-            if newline != -1:
-                end = newline
-            # The longest terminal_text escape takes ten characters.
-            typer.echo(terminal_text(text[offset:end], limit=800))
-            offset = end + (newline != -1)
-            if offset == len(text):
-                return
-        if not typer.confirm("Show next page?", default=False):
+        # Wrap by displayed width (escapes and wide characters included) and keep
+        # physical line breaks, so a page never exceeds _VIEW_ROWS terminal rows.
+        # A character and the marks after it are never split across rows.
+        row: list[str] = []
+        width = 0
+        while offset < len(text):
+            if text[offset] == "\n":
+                offset += 1
+                break
+            end = offset + 1
+            while end < len(text) and _is_mark(text[end]):
+                end += 1
+            unit = text[offset:end]
+            unit_width = _unit_width(unit)
+            if row and width + unit_width > columns:
+                break
+            row.append(terminal_text(unit, limit=10 * len(unit)))
+            width += unit_width
+            offset = end
+        typer.echo("".join(row))
+        if offset == len(text):
             return
+        rows += 1
+        if rows == _VIEW_ROWS:
+            rows = 0
+            if not typer.confirm("Show next page?", default=False):
+                return
 
 
 def _candidate_index(candidates: list[Candidate], candidate_id: UUID | None) -> int | None:

@@ -210,17 +210,21 @@ def test_view_candidates_keeps_previous_default(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize("commands", ["v 1\ny\n", "v 1\n\n"])
-def test_view_pages_are_bounded_and_abort_without_saving(tmp_path: Path, commands: str) -> None:
+def test_view_pages_are_bounded_and_abort_without_saving(
+    tmp_path: Path, commands: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("COLUMNS", "120")
     store = EpisodeWorkspaceStore(tmp_path)
     # A long physical line with terminal controls spans multiple pages.
-    store.write_candidate(Candidate(asset_id="description", content="\x1b" * 640 + "Second page" + "x" * 900))
+    store.write_candidate(Candidate(asset_id="description", content="\x1b" * 160 + "Second page" + "x" * 900))
     store.write_candidate(Candidate(asset_id="description", content="Other candidate"))
     result = CliRunner().invoke(app, ["pick", "--workspace", str(tmp_path)], input=commands)
     assert result.exit_code == 1, result.output
     assert "Pick incomplete: 0/1" in result.output
     assert "\x1b" not in result.output
     page = result.output.split("Viewing candidate 1\n")[1].split("Show next page?")[0]
-    assert page.splitlines() == [r"\x1b" * 80] * 8
+    # Each escape shows as four columns, so a row holds 20 of them.
+    assert page.splitlines() == [r"\x1b" * 20] * 8
     assert ("Second page" in result.output) == ("y" in commands)
     assert "Selected description:" not in result.output
     assert not store.layout.state_json.exists()
@@ -235,3 +239,31 @@ def test_single_candidate_still_selects_without_prompt(tmp_path: Path) -> None:
     assert result.exit_code == 0, result.output
     assert "Select candidate" not in result.output
     assert store.read_state().assets[0].selected_candidate_id == candidate.candidate_id
+
+
+@pytest.mark.parametrize(
+    ("content", "columns", "rows"),
+    [
+        ("日" * 400, "80", ["日" * 40] * 8),
+        ("a" * 400, "40", ["a" * 40] * 8),
+        ("日" + "a" * 77 + "e\u0301" + "b" * 10, "80", ["日" + "a" * 77 + "e\u0301", "b" * 10]),
+        ("a" * 38 + "\u2764\ufe0f" + "b", "40", ["a" * 38 + "\u2764\ufe0f", "b"]),
+        ("a" * 39 + "\u2764\ufe0f" + "b", "40", ["a" * 39, "\u2764\ufe0fb"]),
+        ("a" * 40 + "\u302e" + "b", "40", ["a" * 40 + "\u302e", "b"]),
+        ("\ufe0f" + "a" * 40, "40", ["\ufe0f" + "a" * 40]),
+    ],
+    ids=["wide", "narrow-terminal", "combining-mark", "emoji-fits", "emoji-wraps", "tone-mark", "leading-mark"],
+)
+def test_view_rows_fit_the_terminal_width(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content: str, columns: str, rows: list[str]
+) -> None:
+    monkeypatch.setenv("COLUMNS", columns)
+    store = EpisodeWorkspaceStore(tmp_path)
+    store.write_candidate(Candidate(asset_id="description", content=content))
+    store.write_candidate(Candidate(asset_id="description", content="Other candidate"))
+    # A full page asks to continue (answered "no"); both then end at the list prompt.
+    commands = "v 1\n\n" if len(rows) == 8 else "v 1\n"
+    result = CliRunner().invoke(app, ["pick", "--workspace", str(tmp_path)], input=commands)
+    assert result.exit_code == 1, result.output
+    page = result.output.split("Viewing candidate 1\n")[1].split("Show next page?")[0]
+    assert page.splitlines()[: len(rows)] == rows

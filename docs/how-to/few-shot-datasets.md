@@ -21,6 +21,18 @@ podcast rss-examples \
   --limit 25
 ```
 
+To rebuild a corpus offline, supply the saved XML and its original feed URL:
+
+```bash
+podcast rss-examples --feed-file snapshots/feed.xml --feed-url https://example.com/feed.xml --limit 25
+```
+
+The URL supplies the same source and example IDs as the online import. Both modes use the same
+size and XML limits. Without an HTTP charset, both read the encoding from the XML itself
+(UTF-8 by default). If the server specified a charset in its Content-Type header, pass that
+value when importing the snapshot, for example `--feed-charset iso-8859-1`. An encoding error
+stops either import before it replaces the previous corpus. Choose an output path distinct from the snapshot.
+
 Notes:
 
 - `--output` defaults to `datasets/rss_examples.jsonl` if you omit it.

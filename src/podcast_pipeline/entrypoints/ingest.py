@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import re
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any
 
 import typer
@@ -66,15 +66,19 @@ def _index_existing_tracks(raw_tracks: object, media_dir: Path) -> dict[str, dic
         return {}
 
     media_dir = media_dir.resolve()
+    entries = [entry for entry in raw_tracks if isinstance(entry, dict)]
     mapping: dict[str, dict[str, Any]] = {}
-    for entry in raw_tracks:
-        if not isinstance(entry, dict):
-            continue
+    # Saved paths (also lexically normalized) win over resolved-path keys, so a saved
+    # symlink cannot hide the entry of the file it points to.
+    for entry in entries:
+        lexical = _lexical_track_path(entry.get("path"), media_dir)
+        if lexical is not None:
+            mapping.setdefault(lexical, entry)
+    for entry in entries:
         raw_path = entry.get("path")
         if not isinstance(raw_path, str) or not raw_path.strip():
             continue
-        raw_path = raw_path.strip()
-        for key in _track_path_keys(raw_path, media_dir):
+        for key in _track_path_keys(raw_path.strip(), media_dir):
             mapping.setdefault(key, entry)
     return mapping
 
@@ -112,18 +116,24 @@ def _build_tracks(
     existing_tracks: dict[str, dict[str, Any]],
     media_dir: Path,
 ) -> list[dict[str, Any]]:
-    matches = []
-    reserved: dict[Path, str] = {}
-    used_ids: set[str] = set()
+    matches: list[tuple[Path, str, dict[str, Any] | None]] = []
+    priority: dict[Path, int] = {}
     for path in track_paths:
         rel_path = path.relative_to(media_dir).as_posix()
         abs_key = path.resolve().as_posix()
         existing = _find_existing_track(existing_tracks, rel_path, abs_key)
         matches.append((path, rel_path, existing))
-        raw_id = existing.get("track_id") if existing is not None else None
-        if isinstance(raw_id, str) and _TRACK_ID_RE.fullmatch(raw_id) and raw_id not in used_ids:
-            reserved[path] = raw_id
-            used_ids.add(raw_id)
+        if existing is None:
+            continue
+        # 0: saved under this very path; 1: reached without a symlink (media_dir is
+        # resolved); 2: a symlink alias that only resolves to the saved file.
+        if _lexical_track_path(existing.get("path"), media_dir) == rel_path:
+            priority[path] = 0
+        else:
+            priority[path] = 1 if abs_key == path.as_posix() else 2
+
+    used_ids: set[str] = set()
+    reserved = _reserve_existing_track_ids(matches, priority, used_ids)
 
     tracks: list[dict[str, Any]] = []
     for path, rel_path, existing in matches:
@@ -142,6 +152,41 @@ def _build_tracks(
                 track.setdefault(key, value)
         tracks.append(track)
     return tracks
+
+
+def _lexical_track_path(raw_path: object, media_dir: Path) -> str | None:
+    """Return a saved track path relative to the media dir without following symlinks.
+
+    Only ``.`` segments and repeated slashes are collapsed; ``..`` stays, because
+    through a symlinked directory it can name a different file.
+    """
+    if not isinstance(raw_path, str) or not raw_path.strip():
+        return None
+    saved = PurePosixPath(_path_key(raw_path.strip()))
+    if not saved.is_absolute():
+        return saved.as_posix()
+    try:
+        return saved.relative_to(media_dir.as_posix()).as_posix()
+    except ValueError:
+        return None
+
+
+def _reserve_existing_track_ids(
+    matches: list[tuple[Path, str, dict[str, Any] | None]],
+    priority: dict[Path, int],
+    used_ids: set[str],
+) -> dict[Path, str]:
+    # Lower priority values reserve their saved IDs first; ties keep path order.
+    reserved: dict[Path, str] = {}
+    for rank in (0, 1, 2):
+        for path, _rel_path, existing in matches:
+            if existing is None or priority.get(path) != rank:
+                continue
+            raw_id = existing.get("track_id")
+            if isinstance(raw_id, str) and _TRACK_ID_RE.fullmatch(raw_id) and raw_id not in used_ids:
+                reserved[path] = raw_id
+                used_ids.add(raw_id)
+    return reserved
 
 
 def _find_existing_track(
