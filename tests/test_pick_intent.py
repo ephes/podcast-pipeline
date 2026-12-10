@@ -411,3 +411,59 @@ def test_interrupt_hint_does_not_print_an_escaped_workspace_path(tmp_path: Path)
     assert result.exit_code == 1
     assert "Resume by running the same pick command again with --resume." in result.output
     assert "Resume with podcast pick" not in result.output
+
+
+def test_compare_middle_of_repeated_text_then_select(tmp_path: Path) -> None:
+    store = EpisodeWorkspaceStore(tmp_path)
+    candidates = []
+    for middle in ("Old", "New\x1b"):
+        content = "same\n" * 140 + middle + "\nsame" * 140
+        candidate = Candidate(asset_id="description", content=content)
+        store.write_candidate(candidate)
+        candidates.append(candidate)
+    args = ["pick", "--workspace", str(tmp_path)]
+    runner = CliRunner()
+    # The first page contains the change. Decline the remaining context, then leave the picker.
+    commands = "d 1 2\nn\n"
+    preview = runner.invoke(app, args, input=commands)
+    assert preview.exit_code == 1, preview.output
+    page = preview.output.split("--- Candidate 1\n+++ Candidate 2\n")[1].split("Show next page?")[0]
+    assert page.splitlines() == ["@@ line 139 -> line 139 @@", " same", " same", "-Old", r"+New\x1b", " same"]
+    assert preview.output.count("Select candidate") == 2
+    assert not store.layout.state_json.exists()
+    assert not store.layout.selected_text_path("description", TextFormat.markdown).exists()
+    result = runner.invoke(app, args, input=commands + "2\n")
+    assert result.exit_code == 0, result.output
+    assert store.read_state().assets[0].selected_candidate_id == candidates[1].candidate_id
+    assert store.read_selected_text("description", TextFormat.markdown) == candidates[1].content + "\n"
+
+
+def test_identical_comparison_keeps_selected_default_after_invalid_numbers(tmp_path: Path) -> None:
+    store = EpisodeWorkspaceStore(tmp_path)
+    candidates = [Candidate(asset_id="description", content="Same text") for _ in range(2)]
+    for candidate in candidates:
+        store.write_candidate(candidate)
+    args = ["pick", "--workspace", str(tmp_path)]
+    runner = CliRunner()
+    initial = runner.invoke(
+        app, [*args, "--asset-id", "description", "--candidate-id", str(candidates[1].candidate_id)]
+    )
+    assert initial.exit_code == 0, initial.output
+    result = runner.invoke(app, args, input="d 0 2\nd 1 3\nd x 1\nd 1\nd 1 2\n\n")
+    assert result.exit_code == 0, result.output
+    assert result.output.count("Enter a number between 1 and 2") == 4
+    assert result.output.count("Candidate texts are identical.") == 1
+    assert store.read_state().assets[0].selected_candidate_id == candidates[1].candidate_id
+
+
+@pytest.mark.parametrize("large", ["line\n" * 500, "x" * 65_537])
+def test_comparison_limit_leaves_single_view_available(tmp_path: Path, large: str) -> None:
+    store = EpisodeWorkspaceStore(tmp_path)
+    for content in ("First line\nView this body", large):
+        store.write_candidate(Candidate(asset_id="description", content=content))
+    result = CliRunner().invoke(app, ["pick", "--workspace", str(tmp_path)], input="d 1 2\nv 1\n")
+    assert result.exit_code == 1, result.output
+    assert "Comparison limit" in result.output
+    assert "Use v N" in result.output
+    assert "Viewing candidate 1\nFirst line\nView this body" in result.output
+    assert not store.layout.state_json.exists()

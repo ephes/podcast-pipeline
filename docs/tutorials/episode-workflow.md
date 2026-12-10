@@ -177,6 +177,10 @@ podcast pick --workspace ./workspaces/ep_001
 
 Notes:
 
+- At the terminal prompt, enter `d 1 2` to compare candidates 1 and 2. Lines marked `-` come from the first
+  candidate and lines marked `+` from the second. The pager shows up to two context lines on each side.
+  Decline the next page to return to the same selection prompt. Enter a candidate number to save your choice.
+  For texts over 500 lines or 65,536 characters per candidate, use `v N` to read each candidate individually.
 - `--web` opens a local web UI for full-text comparison of all candidates per asset. Select candidates by clicking, then
   press "Done" to shut down the server.
 - Tag assets (`cms_tags`, `audio_tags`, `itunes_keywords`) are not picked as whole candidates in `--web` or the
