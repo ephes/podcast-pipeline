@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Few-shot selection keeps distinct multiline input/output pairs in tag prompts. New selections generate new IDs for examples without an explicit ID. Previously saved selections retain their recorded IDs.
+- Few-shot selection keeps distinct multiline input/output pairs in tag prompts. New selections generate new IDs for examples without an explicit ID. Saved prompt payloads retain the example text.
 
 - `podcast status` lists chunk IDs with missing text or metadata, orphan summaries and pairs ready for summarization. Counts cover canonical filenames only, and zero summaries is a normal intermediate state.
 
