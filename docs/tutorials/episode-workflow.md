@@ -697,7 +697,7 @@ fields.
 2. In Wagtail, switch the RichText field to its HTML/source mode.
 3. Paste the HTML and save.
 
-The HTML is generated deterministically from Markdown and supports headings, paragraphs, lists, links, inline code, and
+The HTML is generated deterministically from Markdown and supports headings, paragraphs, lists, blockquotes, rules, links, inline code, and
 emphasis. If you need plain text, use the `.txt` output instead.
 
 Link URLs may contain balanced parentheses, so links such as
@@ -708,6 +708,16 @@ An ordered list keeps the number of its first item, so a list continued with `4.
 `<ol start="4">`; lists starting at `1.` render as plain `<ol>`. A single `*` only starts emphasis
 before non-whitespace and not between two letters or digits, so `2*3*4` and `a * b * c` stay literal; intraword
 emphasis such as `foo*bar*` is not supported.
+`_kursiv_`, `__fett__` and `___beides___` work like their `*` forms, but a `_` never opens or closes next to a
+letter or digit, so `snake_case_name`, `1_000` and `https://x.example/a_b_c` stay literal. A `_` after other
+punctuation can still start emphasis, as in `https://x.example/_pfad_`; write such URLs as an autolink
+(`<https://x.example/_pfad_>`) to keep them whole.
+
+A line of three or more `-`, `*` or `_` (`---`, `***`, `___`, also spaced as `* * *`) becomes `<hr>`; it is never
+a list item, and a `---` under a line of text is a rule, not a heading. Lines starting with `>` become a
+`<blockquote>`, and `>>` nests a quote; a blank line or a line without `>` ends the quote. A backslash before
+punctuation keeps it literal, so `\*nicht kursiv\*`, `\_` or `\[` render as plain characters; inside code spans the
+backslash stays as written.
 
 ### Subprocess output and transcription limits
 

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Render more shownote Markdown. `---`, `***`, `___` and `* * *` become `<hr>` instead of a `<p>---</p>` paragraph or, for `* * *`, a list item. `> Zitat` lines become a `<blockquote>`, and `>>` nests. Backslash escapes such as `\*nicht kursiv\*` keep the character literal instead of leaving the backslash in front of an `<em>`. `__fett__` and `_kursiv_` render like their `*` forms, while underscores next to letters or digits, as in `snake_case_name` or `1_000`, stay literal.
+
+- Keep terminal fields that fit their limit whole: `terminal_text` no longer cuts a value that is exactly at or just under the limit, and a cut value never exceeds the limit. Format characters above U+FFFF are escaped as `\UNNNNNNNN` instead of an ambiguous five-digit `\u` sequence.
+
 - Render more of the Markdown that LLM shownotes use. Items indented by at least two more spaces than their parent item now become nested lists, and other indented lines inside a list continue their item instead of breaking it into paragraphs; outside a list, indentation keeps its paragraph meaning. Link titles such as `[Doku](https://x/doc "Titel")` become a `title` attribute instead of ending up in the URL. Autolinks such as `<https://example.org/a>` and `<name@example.org>` become links, limited to the same `http`, `https` and `mailto` schemes. `***beides***` renders as `<em><strong>beides</strong></em>`.
 
 - Keep relative chapter and time links such as `[Kapitel](./folge?t=01:20)` in rendered HTML. A colon after the first `/`, `?` or `#` no longer counts as a URL scheme; the allowed schemes stay `http`, `https` and `mailto`.

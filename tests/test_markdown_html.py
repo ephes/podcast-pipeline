@@ -1,5 +1,9 @@
 from __future__ import annotations
 
+import time
+
+import pytest
+
 from podcast_pipeline.markdown_html import markdown_to_deterministic_html
 
 
@@ -462,3 +466,138 @@ def test_markdown_email_autolink_encodes_ampersand_and_equals() -> None:
 def test_markdown_rejected_autolink_stays_escaped_text_whole() -> None:
     assert _inline("<ftp://[x](https://example.org)> danach") == "&lt;ftp://[x](https://example.org)&gt; danach"
     assert _inline("[<ftp://x*y*z>](https://u)") == '<a href="https://u">&lt;ftp://x*y*z&gt;</a>'
+
+
+def _render(*lines: str) -> str:
+    return markdown_to_deterministic_html("\n".join(lines))
+
+
+@pytest.mark.parametrize("line", ["---", "***", "___", "* * *", "- - -", "_ _ _", " ----  ", "*\t*\t*"])
+def test_markdown_thematic_breaks_render_hr(line: str) -> None:
+    assert _render("Vorher", line, "Nachher") == "<p>Vorher</p>\n<hr>\n<p>Nachher</p>\n"
+
+
+def test_markdown_spaced_star_break_is_never_a_list_item() -> None:
+    assert _render("* * *") == "<hr>\n"
+    assert _render("- Eins", "* * *", "- Zwei") == "<ul>\n<li>Eins</li>\n</ul>\n<hr>\n<ul>\n<li>Zwei</li>\n</ul>\n"
+    assert _render("- Eins", "  * * *") == "<ul>\n<li>Eins</li>\n</ul>\n<hr>\n"
+
+
+def test_markdown_short_or_mixed_runs_are_no_break() -> None:
+    assert _render("--") == "<p>--</p>\n"
+    assert _render("-*-") == "<p>-*-</p>\n"
+    assert _render("***fett***") == "<p><em><strong>fett</strong></em></p>\n"
+
+
+def test_markdown_backslash_escapes_keep_punctuation_literal() -> None:
+    assert _inline(r"a \*not em\* b") == "a *not em* b"
+    assert _inline(r"\_x\_ \[x](y) \`code\` \<https://a.example> \\") == (
+        "_x_ [x](y) `code` &lt;https://a.example&gt; \\"
+    )
+    assert _inline(r"a\b C:\Users") == "a\\b C:\\Users"
+
+
+def test_markdown_escaped_markers_never_close_emphasis() -> None:
+    assert _inline(r"*a \* b*") == "<em>a * b</em>"
+    assert _inline(r"**a \** b**") == "<strong>a ** b</strong>"
+    assert _inline(r"_a \_ b_") == "<em>a _ b</em>"
+    assert _inline(r"\\*em*") == "\\<em>em</em>"
+
+
+def test_markdown_escapes_stay_literal_in_code_and_autolinks() -> None:
+    assert _inline(r"`a\*b` <https://a.example/\*>") == (
+        '<code>a\\*b</code> <a href="https://a.example/\\*">https://a.example/\\*</a>'
+    )
+
+
+def test_markdown_escapes_in_link_label_url_and_title() -> None:
+    assert _inline(r"[a\]b](https://x.example/\(y) [c](/d 'it\'s')") == (
+        '<a href="https://x.example/(y">a]b</a> <a href="/d" title="it&#x27;s">c</a>'
+    )
+    assert _inline(r'[t](/u "say \") ok")') == '<a href="/u" title="say &quot;) ok">t</a>'
+
+
+def test_markdown_escaped_scheme_colon_is_still_rejected() -> None:
+    assert _inline(r"[x](javascript\:alert(1))") == "x"
+
+
+def test_markdown_blockquote_renders_inner_blocks() -> None:
+    assert _render("> Zitat mit *em*", "> zweite Zeile", ">", "> - Punkt", "Danach") == (
+        "<blockquote>\n<p>Zitat mit <em>em</em> zweite Zeile</p>\n<ul>\n<li>Punkt</li>\n</ul>\n</blockquote>\n"
+        "<p>Danach</p>\n"
+    )
+
+
+def test_markdown_blockquote_nests_and_ends_at_blank_line() -> None:
+    assert _render(">Eins", ">> Zwei", "", "> Drei") == (
+        "<blockquote>\n<p>Eins</p>\n<blockquote>\n<p>Zwei</p>\n</blockquote>\n</blockquote>\n"
+        "<blockquote>\n<p>Drei</p>\n</blockquote>\n"
+    )
+    assert _render(">") == "<blockquote></blockquote>\n"
+
+
+def test_markdown_blockquote_interrupts_paragraph_and_list() -> None:
+    assert _render("Text", "> Zitat", "- Punkt", "> Zitat") == (
+        "<p>Text</p>\n<blockquote>\n<p>Zitat</p>\n</blockquote>\n<ul>\n<li>Punkt</li>\n</ul>\n"
+        "<blockquote>\n<p>Zitat</p>\n</blockquote>\n"
+    )
+    assert _render("- Punkt", "  > weiter") == "<ul>\n<li>Punkt &gt; weiter</li>\n</ul>\n"
+
+
+def test_markdown_blockquote_depth_is_bounded() -> None:
+    rendered = _render(">" * 5000 + " tief")
+    assert rendered.count("<blockquote>") == 8
+    assert rendered.count("</blockquote>") == 8
+    assert "&gt;" * 4992 + " tief" in rendered
+
+
+def test_markdown_underscore_emphasis() -> None:
+    assert _inline("__fett__ und _kursiv_ und ___beides___") == (
+        "<strong>fett</strong> und <em>kursiv</em> und <em><strong>beides</strong></em>"
+    )
+    assert _inline("___a__ b_ ___a_ b__") == "<em><strong>a</strong> b</em> <strong><em>a</em> b</strong>"
+    assert _inline("**_x_** _**y**_ (_z_).") == "<strong><em>x</em></strong> <em><strong>y</strong></em> (<em>z</em>)."
+
+
+def test_markdown_intraword_underscores_stay_literal() -> None:
+    assert _inline("snake_case_name foo_bar_ 1_000_000 _ a _") == "snake_case_name foo_bar_ 1_000_000 _ a _"
+    assert _inline("_foo_bar_") == "<em>foo_bar</em>"
+    assert _inline("https://x.example/a_b_c") == "https://x.example/a_b_c"
+
+
+def test_markdown_underscore_emphasis_skips_links_and_code() -> None:
+    assert _inline("_a [x](/p_q_) `r_` b_") == '<em>a <a href="/p_q_">x</a> <code>r_</code> b</em>'
+
+
+def test_markdown_underscore_closer_checks_the_whole_run() -> None:
+    assert _inline("__Chapter___2__") == "<strong>Chapter___2</strong>"
+    assert _inline("_a___b_") == "<em>a___b</em>"
+    assert _inline("__a ___") == "__a ___"
+
+
+def test_markdown_escaped_marker_before_triple_opener_stays_literal() -> None:
+    assert _inline(r"\****x***") == "*<em><strong>x</strong></em>"
+    assert _inline(r"\____x___") == "_<em><strong>x</strong></em>"
+
+
+def test_markdown_url_with_underscores_stays_whole_as_autolink() -> None:
+    assert _inline("<https://x.example/_pfad_>") == ('<a href="https://x.example/_pfad_">https://x.example/_pfad_</a>')
+
+
+@pytest.mark.parametrize(
+    "markdown",
+    [
+        "a" + "_" * 200_000 + "x",
+        "(" + "_" * 200_000 + "x",
+        "[" * 100_000 + "x",
+        "[a\\]" * 50_000,
+        "__a___b " * 50_000,
+        "_a " * 50_000,
+        "*a " * 50_000,
+        "_a" + "_" * 200_000 + " b",
+    ],
+)
+def test_markdown_long_underscore_and_bracket_runs_render_quickly(markdown: str) -> None:
+    started = time.perf_counter()
+    markdown_to_deterministic_html(markdown)
+    assert time.perf_counter() - started < 5
