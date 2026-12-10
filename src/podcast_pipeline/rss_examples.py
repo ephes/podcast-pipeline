@@ -158,8 +158,19 @@ def fetch_rss_examples(
     return parse_rss_examples(xml_payload, feed_url=feed_url, limit=limit)
 
 
+def read_rss_examples(path: Path, *, feed_url: str, limit: int) -> list[RssEpisodeExample]:
+    if not path.is_file():
+        raise RssExamplesError(f"Expected a regular RSS file: {path}")
+    try:
+        with path.open("rb") as stream:
+            payload = stream.read(MAX_RSS_BYTES + 1)
+    except OSError as exc:
+        raise RssExamplesError(f"Cannot read RSS file: {path}") from exc
+    return parse_rss_examples(payload, feed_url=feed_url, limit=limit)
+
+
 def parse_rss_examples(
-    xml_payload: str,
+    xml_payload: str | bytes,
     *,
     feed_url: str,
     limit: int,
@@ -168,14 +179,14 @@ def parse_rss_examples(
         raise ValueError("limit must be >= 1")
     target = _ExampleTarget(feed_url=safe_rss_source(feed_url), limit=limit)
     try:
-        if len(xml_payload.encode("utf-8")) > MAX_RSS_BYTES:
+        if len(xml_payload.encode("utf-8") if isinstance(xml_payload, str) else xml_payload) > MAX_RSS_BYTES:
             raise RssExamplesError("RSS feed exceeds 8 MiB byte limit")
         parser = ElementTree.XMLParser(target=target)
         for offset in range(0, len(xml_payload), 16 * 1024):
             parser.feed(xml_payload[offset : offset + 16 * 1024])
         parser.close()
         return target.examples
-    except (ElementTree.ParseError, UnicodeError) as exc:
+    except (ElementTree.ParseError, LookupError, ValueError) as exc:
         raise RssExamplesError("RSS feed returned invalid XML.") from exc
 
 

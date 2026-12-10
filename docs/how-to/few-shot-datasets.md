@@ -21,6 +21,15 @@ podcast rss-examples \
   --limit 25
 ```
 
+To rebuild a corpus offline, supply the saved XML and its original feed URL:
+
+```bash
+podcast rss-examples --feed-file snapshots/feed.xml --feed-url https://example.com/feed.xml --limit 25
+```
+
+The URL supplies the same source and example IDs as the online import. Both modes use the same
+size and XML limits. Choose an output path distinct from the snapshot.
+
 Notes:
 
 - `--output` defaults to `datasets/rss_examples.jsonl` if you omit it.

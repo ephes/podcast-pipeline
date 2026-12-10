@@ -5,8 +5,10 @@ from xml.etree import ElementTree
 import httpx
 import pytest
 import typer
+from typer.testing import CliRunner
 
 from podcast_pipeline import rss_examples as rss
+from podcast_pipeline.entrypoints.cli import app
 from podcast_pipeline.entrypoints.rss_examples import run_rss_examples
 
 ITEM = "<item><title>One</title><description>Desc</description><guid>episode-1</guid></item>"
@@ -117,3 +119,55 @@ def test_identical_rss_records_are_exported_once(
 
     assert [json.loads(line)["title"] for line in output.read_text().splitlines()] == ["One", "Two"]
     assert "Episodes: 2" in capsys.readouterr().out
+
+
+def test_snapshot_cli_matches_online_export(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    xml = "<rss><channel>" + ITEM.replace("One", "Hörprobe") + ITEM + "</channel></rss>"
+    snapshot = tmp_path / "saved.xml"
+    snapshot.write_bytes(xml.encode())
+    monkeypatch.setattr(rss, "_fetch_rss_xml", lambda **kw: xml)
+    args = ["rss-examples", "--feed-url", "https://feed.test/rss?private=1", "--limit", "1"]
+    online, offline = tmp_path / "online.jsonl", tmp_path / "offline.jsonl"
+    runner = CliRunner()
+    result = runner.invoke(app, [*args, "--output", str(online)])
+    assert result.exit_code == 0, result.output
+    monkeypatch.setattr(rss, "_fetch_rss_xml", lambda **kw: pytest.fail("unexpected network fetch"))
+    result = runner.invoke(app, [*args, "--output", str(offline), "--feed-file", str(snapshot)])
+    assert result.exit_code == 0, result.output
+    assert offline.read_bytes() == online.read_bytes()
+    record = json.loads(offline.read_bytes())
+    assert record["feed_url"] == "https://feed.test/rss"
+    assert record["title"] == "Hörprobe"
+
+
+@pytest.mark.parametrize(("payload", "message"), [(b"<rss", "invalid XML"), (b"x" * 257, "byte limit")])
+def test_bad_snapshot_preserves_export(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, payload: bytes, message: str
+) -> None:
+    snapshot, output = tmp_path / "feed.xml", tmp_path / "out.jsonl"
+    snapshot.write_bytes(payload)
+    output.write_bytes(b"old corpus")
+    monkeypatch.setattr(rss, "MAX_RSS_BYTES", 256)
+    with pytest.raises(typer.BadParameter, match=message):
+        run_rss_examples(
+            feed_file=snapshot, feed_url="https://feed.test/rss", output=output, limit=1, timeout_seconds=2
+        )
+    assert output.read_bytes() == b"old corpus"
+
+
+@pytest.mark.parametrize("alias", ["same", "symlink", "hardlink"])
+def test_snapshot_cannot_be_output(tmp_path: Path, alias: str) -> None:
+    snapshot = tmp_path / "feed.xml"
+    xml = "<rss><channel>" + ITEM + "</channel></rss>"
+    snapshot.write_text(xml)
+    output = snapshot if alias == "same" else tmp_path / "output"
+    if alias == "symlink":
+        output.symlink_to(snapshot)
+    elif alias == "hardlink":
+        output.hardlink_to(snapshot)
+    with pytest.raises(typer.BadParameter, match="different files"):
+        run_rss_examples(
+            feed_file=snapshot, feed_url="https://feed.test/rss", output=output, limit=1, timeout_seconds=2
+        )
+    assert output.samefile(snapshot)
+    assert snapshot.read_text() == xml

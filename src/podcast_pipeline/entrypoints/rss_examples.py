@@ -7,6 +7,7 @@ import typer
 from podcast_pipeline.rss_examples import (
     RssExamplesError,
     fetch_rss_examples,
+    read_rss_examples,
     safe_rss_source,
     write_rss_examples_jsonl,
 )
@@ -15,6 +16,7 @@ from podcast_pipeline.rss_examples import (
 def run_rss_examples(
     *,
     feed_url: str,
+    feed_file: Path | None = None,
     output: Path,
     limit: int,
     timeout_seconds: float,
@@ -27,11 +29,14 @@ def run_rss_examples(
         raise typer.BadParameter("timeout_seconds must be > 0")
 
     try:
-        examples = fetch_rss_examples(
-            feed_url=feed_url,
-            limit=limit,
-            timeout_seconds=timeout_seconds,
-        )
+        if feed_file is None:
+            examples = fetch_rss_examples(feed_url=feed_url, limit=limit, timeout_seconds=timeout_seconds)
+        else:
+            feed_file = feed_file.expanduser()
+            output = output.expanduser()
+            if output.exists() and feed_file.exists() and feed_file.samefile(output):
+                raise RssExamplesError("RSS input and output must be different files.")
+            examples = read_rss_examples(feed_file, feed_url=feed_url, limit=limit)
         written = write_rss_examples_jsonl(examples=examples, output_path=output)
     except RssExamplesError as exc:
         raise typer.BadParameter(str(exc)) from exc

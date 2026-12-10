@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Export a saved RSS snapshot offline with `podcast rss-examples --feed-file feed.xml --feed-url URL`. The original feed URL keeps example IDs stable.
+
 - In the terminal, `podcast pick` accepts `v N` to read candidate N a page at a time before choosing.
 
 - Re-importing Reaper media preserves existing track IDs when a newly added filename generates the same ID. Ingest lists a file once when the tracks glob matches its path more than once (for example `**/set/**/*.flac` on Python 3.14).
