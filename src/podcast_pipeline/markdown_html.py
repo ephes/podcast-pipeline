@@ -20,10 +20,11 @@ _ESCAPABLE = frozenset("!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~")
 # A code fence: three or more backticks or tildes; a backtick fence's info string has no backtick.
 _FENCE_OPEN_RE = re.compile(r"^(?P<indent>[ \t]*)(?P<fence>`{3,}|~{3,})(?P<info>.*)$")
 _FENCE_CLOSE_RE = re.compile(r"^[ \t]*(?P<fence>`{3,}|~{3,})[ \t]*$")
-# Marks a hard line break inside joined paragraph or list item text; lines from
-# `str.splitlines()` never contain it. A backslash break keeps its backslash in
-# front, so a code span that runs across it keeps the backslash as text.
-_HARD_BREAK = "\n"
+# Mark hard line breaks inside joined paragraph or list item text; lines from
+# `str.splitlines()` contain neither. A backslash break keeps its backslash in
+# front of `_BACKSLASH_BREAK`, so a code span that runs across it keeps the text.
+_SPACES_BREAK = "\r"
+_BACKSLASH_BREAK = "\n"
 
 
 def markdown_to_deterministic_html(markdown_text: str) -> str:
@@ -117,8 +118,9 @@ class _OpenList:
 class _Line:
     """A stripped source line of a paragraph or list item.
 
-    `broken` is the text to use when a hard line break follows the line (two
-    trailing spaces, or a trailing backslash, which it keeps); None without one.
+    `broken` is the text to use when a hard line break follows the line: the
+    text and `_SPACES_BREAK` after two trailing spaces, the text (with its
+    backslash) and `_BACKSLASH_BREAK` after a trailing backslash; None without one.
     """
 
     text: str
@@ -128,7 +130,7 @@ class _Line:
 @dataclass
 class _OpenFence:
     fence: str  # the opening backtick or tilde run
-    indent: int  # leading whitespace characters of the opening line
+    column: int  # where the fence starts, tabs to four columns
     lines: list[str] = field(default_factory=list)
 
 
@@ -153,20 +155,21 @@ class _BlockRenderer:
             self.out.append(f"<p>{_render_inline(text)}</p>")
         self.paragraph_lines = []
 
-    def open_fence(self, fence: str, indent: int, *, width: int = 0) -> None:
-        """Open a code fence whose lines lose up to `indent` leading whitespace characters.
+    def open_fence(self, fence: str, column: int) -> None:
+        """Open a code fence that starts `column` columns in (tabs to four); its lines
+        lose leading whitespace up to that column.
 
-        A fence `width` columns in (tabs to four) inside an open list item becomes part
-        of the innermost item it is indented under, as a nested list would; any other
-        fence ends the open paragraph, lists and blockquote first.
+        An indented fence inside an open list item becomes part of the innermost item
+        it is indented under, as a nested list would; any other fence ends the open
+        paragraph, lists and blockquote first.
         """
-        if self.lists and width > 0 and self.lists[-1].item_open:
-            while len(self.lists) > 1 and width < self.lists[-1].indent + _NESTED_LIST_MIN_EXTRA_INDENT:
+        if self.lists and column > 0 and self.lists[-1].item_open:
+            while len(self.lists) > 1 and column < self.lists[-1].indent + _NESTED_LIST_MIN_EXTRA_INDENT:
                 self._pop_list()
             self._write_item_head(self.lists[-1])
         else:
             self.flush_blocks()
-        self.fence = _OpenFence(fence=fence, indent=indent)
+        self.fence = _OpenFence(fence=fence, column=column)
 
     def add_fence_line(self, raw: str) -> None:
         """Add a line inside an open code fence, or close the fence with it."""
@@ -177,7 +180,7 @@ class _BlockRenderer:
         if closing[:1] == fence.fence[0] and len(closing) >= len(fence.fence):
             self.flush_fence()
             return
-        fence.lines.append(_strip_fence_indent(raw, fence.indent))
+        fence.lines.append(_strip_fence_indent(raw, fence.column))
 
     def flush_fence(self) -> None:
         """Render the open code fence as `<pre><code>`; the end of the text closes it too."""
@@ -202,11 +205,12 @@ class _BlockRenderer:
         self.quote_lines = []
 
     def flush_blocks(self) -> None:
-        """End the open paragraph, lists, blockquote and code fence."""
+        """End the open code fence, paragraph, lists and blockquote."""
+        # The fence first, so a fence left open in a list item ends inside its `<li>`.
+        self.flush_fence()
         self.flush_paragraph()
         self.close_list()
         self.flush_quote()
-        self.flush_fence()
 
     def add_quote_line(self, text: str) -> None:
         self.flush_paragraph()
@@ -257,11 +261,14 @@ class _BlockRenderer:
         self.out.append(f"</{current.kind}>")
 
     def _write_item_head(self, current: _OpenList) -> None:
-        if current.item_head_written:
-            return
-        self.out.append(f"<li>{_render_item_text(current.item_lines)}")
+        """Write the item's pending text before a child block: with `<li>` the first time."""
+        text = _render_item_text(current.item_lines)
+        if not current.item_head_written:
+            self.out.append(f"<li>{text}")
+            current.item_head_written = True
+        elif text:
+            self.out.append(text)
         current.item_lines = []
-        current.item_head_written = True
 
     def _close_item(self, current: _OpenList) -> None:
         if not current.item_open:
@@ -287,37 +294,33 @@ def _render_item_text(lines: list[_Line]) -> str:
 
 
 def _join_lines(lines: list[_Line]) -> str:
-    """Join lines with spaces, or with `_HARD_BREAK` after a line that ends in a hard
-    break. As in CommonMark, a hard break after the last line is ignored, so a
+    """Join lines with spaces, or with the break marker after a line that ends in a
+    hard break. As in CommonMark, a hard break after the last line is ignored, so a
     trailing backslash there stays literal."""
     kept = [line for line in lines if line.text]
     parts: list[str] = []
     for line in kept[:-1]:
-        parts.append(line.text + " " if line.broken is None else line.broken + _HARD_BREAK)
+        parts.append(line.text + " " if line.broken is None else line.broken)
     if kept:
         parts.append(kept[-1].text)
     return "".join(parts)
 
 
 def _source_line(text: str, raw: str) -> _Line:
-    """Strip `text`, a part of the source line `raw`, and note a hard break at the end of `raw`.
-
-    A backslash break keeps its backslash right before `_HARD_BREAK`. Before a
-    break made of spaces, a backslash that ends the text gets a space after it, so
-    it stays a literal backslash and is not read as a backslash break.
-    """
+    """Strip `text`, a part of the source line `raw`, and note a hard break at the end of `raw`."""
     text = text.strip()
     if raw.endswith("  "):
-        return _Line(text, text + " " if _is_escaped(text, len(text)) else text)
+        return _Line(text, text + _SPACES_BREAK)
     if text.endswith("\\") and raw == raw.rstrip() and _is_escaped(raw, len(raw)):
-        return _Line(text, text[:-1].rstrip() + "\\")
+        return _Line(text, text + _BACKSLASH_BREAK)
     return _Line(text)
 
 
-def _strip_fence_indent(raw: str, indent: int) -> str:
-    """Drop up to `indent` leading spaces or tabs from a code line, as far as the fence was indented."""
-    pos = 0
-    while pos < min(indent, len(raw)) and raw[pos] in " \t":
+def _strip_fence_indent(raw: str, column: int) -> str:
+    """Drop leading spaces and tabs (tabs to four columns) from a code line up to the fence's column."""
+    pos = width = 0
+    while pos < len(raw) and raw[pos] in " \t" and width < column:
+        width += _TAB_WIDTH - width % _TAB_WIDTH if raw[pos] == "\t" else 1
         pos += 1
     return raw[pos:]
 
@@ -347,8 +350,7 @@ def _consume_markdown_line(renderer: _BlockRenderer, raw: str) -> None:
 
     # An indented fence in a list belongs to an item; any other fence ends the open blocks.
     if (match := _fence_opener(line)) is not None:
-        indent = match.group("indent")
-        renderer.open_fence(match.group("fence"), len(indent), width=len(indent.expandtabs(_TAB_WIDTH)))
+        renderer.open_fence(match.group("fence"), len(match.group("indent").expandtabs(_TAB_WIDTH)))
         return
 
     _consume_content_line(renderer, line, raw)
@@ -410,8 +412,8 @@ def _add_list_item(renderer: _BlockRenderer, body: str, indent: int, raw: str) -
         renderer.add_list_item("ul", indent, text)
     if fence is not None:
         # `body` is `raw` without its leading whitespace; the fence sits in the new item.
-        lead = len(raw) - len(raw.lstrip(" \t")) + match.start("text")
-        renderer.open_fence(fence.group("fence"), lead, width=indent + _NESTED_LIST_MIN_EXTRA_INDENT)
+        prefix = raw[: len(raw) - len(body) + match.start("text")]
+        renderer.open_fence(fence.group("fence"), len(prefix.expandtabs(_TAB_WIDTH)))
     return True
 
 
@@ -432,8 +434,10 @@ class _InlineScan:
     closer cost one scan of the text instead of one each.
     """
 
-    def __init__(self, text: str) -> None:
+    def __init__(self, text: str, *, allow_links: bool = True) -> None:
         self.text = text
+        # False in link labels: bare URLs are no tokens there, also for closer scans.
+        self.allow_links = allow_links
         self._close_brackets: list[int] | None = None
         self._failed_from: dict[tuple[str, str], int] = {}
         # `_link_span` results by start index, so an image's `!` and its `[` scan once.
@@ -459,7 +463,7 @@ class _InlineScan:
 def _render_inline(text: str, *, allow_links: bool = True) -> str:
     """Render inline Markdown; `allow_links=False` keeps link labels free of nested anchors."""
     out: list[str] = []
-    scan = _InlineScan(text)
+    scan = _InlineScan(text, allow_links=allow_links)
     idx = 0
     while idx < len(text):
         if (break_end := _hard_break_end(text, idx)) is not None:
@@ -480,10 +484,10 @@ def _render_inline(text: str, *, allow_links: bool = True) -> str:
 
 
 def _hard_break_end(text: str, idx: int) -> int | None:
-    """Return the index after a hard line break (`_HARD_BREAK`, optionally after its backslash) at `idx`."""
-    if text.startswith(_HARD_BREAK, idx):
+    """Return the index after a hard line break marker (a backslash break with its backslash) at `idx`."""
+    if text.startswith(_SPACES_BREAK, idx) or text.startswith(_BACKSLASH_BREAK, idx):
         return idx + 1
-    if text.startswith("\\" + _HARD_BREAK, idx):
+    if text.startswith("\\" + _BACKSLASH_BREAK, idx):
         return idx + 2
     return None
 
@@ -551,7 +555,7 @@ def _try_render_code(text: str, idx: int) -> tuple[str, int] | None:
         return None
     # A hard break inside a code span is a plain line ending, which renders as a
     # space; a backslash before it stays.
-    code = text[idx + 1 : end - 1].replace(_HARD_BREAK, " ")
+    code = text[idx + 1 : end - 1].replace(_SPACES_BREAK, " ").replace(_BACKSLASH_BREAK, " ")
     return f"<code>{html.escape(code)}</code>", end
 
 
@@ -570,7 +574,7 @@ def _inline_token_end(scan: _InlineScan, idx: int) -> int | None:
         end = idx + len(target) + 2
     if end is None and (span := _link_span(scan, idx)) is not None:
         end = span[1] + 1
-    if end is None:
+    if end is None and scan.allow_links:
         end = _bare_url_end(text, idx)
     return end
 
@@ -778,6 +782,9 @@ def _bare_url_end(text: str, idx: int) -> int | None:
     if match is None:
         return None
     end = match.end()
+    if _is_escaped(text, end):
+        # The URL stopped at an escaped character or a backslash break: leave the backslash to it.
+        end -= 1
     unmatched = {
         closer: text.count(closer, idx, end) - text.count(opener, idx, end)
         for closer, opener in _BARE_URL_BRACKETS.items()
