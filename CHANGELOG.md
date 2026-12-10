@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `podcast status` lists chunk IDs with missing text or metadata, orphan summaries and pairs ready for summarization.
+
 - `podcast transcribe` counts aliases of the same track file once, including hardlinks. A mix role on any alias gives that file priority.
 
 - Resume an interrupted terminal selection with `podcast pick --workspace <ep> --resume`. Verified selections and manual edits are preserved. Inconsistent selections are reported by asset ID.

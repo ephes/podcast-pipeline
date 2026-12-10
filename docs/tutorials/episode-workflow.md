@@ -927,6 +927,10 @@ An inspection admits at most 10,000 directory entries (including ignored names a
 and 32 MiB of file contents. Exceeding an aggregate limit reports **inspection incomplete** with
 exit code 1 and omits the checklist; split or clean up the workspace before retrying.
 Chunk, chunk-summary and candidate inventory counts use regular files in workspace directories.
+Status matches chunk text, metadata and summaries by their canonical filenames
+(e.g. `chunk_0002.txt`, `chunk_0002.json` and `chunk_0002.summary.json`). It lists IDs missing
+text or metadata and summaries without a complete source pair. A pair awaiting its summary
+appears under **Ready for summary**. This filename check does not validate file contents.
 Directories, symlinks and special files matching an artifact name leave that evidence missing
 unless a regular file also matches.
 Invalid state blocks selection readiness; invalid review evidence stops status with a concise error.
