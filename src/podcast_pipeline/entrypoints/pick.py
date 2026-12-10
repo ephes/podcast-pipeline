@@ -3,6 +3,7 @@ from __future__ import annotations
 import shlex
 import shutil
 import unicodedata
+from difflib import SequenceMatcher
 from pathlib import Path
 from uuid import UUID
 
@@ -128,20 +129,69 @@ def _choose_candidate(
             preview = _candidate_preview(candidate)
             typer.echo(f"{marker} [{idx}] {preview} ({candidate.format.value}) {candidate.candidate_id}")
 
-        answer = typer.prompt("Select candidate (or v N to view)", default=str(default_index or 1))
-        number = str(answer).strip()
-        view = number.startswith("v ")
+        answer = typer.prompt("Select candidate (v N to view, d N M to compare)", default=str(default_index or 1))
         try:
-            index = int(number.removeprefix("v "))
+            choice = _handle_choice(str(answer), candidates)
         except ValueError:
-            index = 0
-        if not 1 <= index <= len(candidates):
-            typer.echo(f"Enter a number between 1 and {len(candidates)}, or v N to view.", err=True)
+            typer.echo(f"Enter a number between 1 and {len(candidates)}, v N to view, or d N M to compare.", err=True)
             continue
-        if not view:
-            return candidates[index - 1]
-        typer.echo(f"Viewing candidate {index}")
-        _view_text(candidates[index - 1].content)
+        if choice is not None:
+            return choice
+
+
+def _handle_choice(answer: str, candidates: list[Candidate]) -> Candidate | None:
+    def index(number: str) -> int:
+        value = int(number)
+        if not 1 <= value <= len(candidates):
+            raise ValueError
+        return value
+
+    match answer.split():
+        case [number]:
+            return candidates[index(number) - 1]
+        case ["v", number]:
+            selected = index(number)
+            typer.echo(f"Viewing candidate {selected}")
+            _view_text(candidates[selected - 1].content)
+        case ["d", left, right]:
+            first, second = index(left), index(right)
+            _compare_text(candidates[first - 1].content, candidates[second - 1].content, first, second)
+        case _:
+            raise ValueError
+    return None
+
+
+_COMPARE_CHARACTERS = 65_536
+_COMPARE_LINES = 500
+
+
+def _compare_text(left: str, right: str, left_index: int, right_index: int) -> None:
+    for text in (left, right):
+        # Count lines as the pager shows them: a final newline does not start another line.
+        if len(text) > _COMPARE_CHARACTERS or text.count("\n") + (not text.endswith("\n")) > _COMPARE_LINES:
+            typer.echo(
+                f"Comparison limit is {_COMPARE_CHARACTERS:,} characters and {_COMPARE_LINES} lines per candidate. "
+                "Use v N to view each candidate."
+            )
+            return
+    if left == right:
+        typer.echo("Candidate texts are identical.")
+        return
+
+    # Split on LF so controls stay visible in the pager and a final newline differs from its absence.
+    before, after = left.split("\n"), right.split("\n")
+    matcher = SequenceMatcher(None, before, after, autojunk=False)
+    rows = [f"--- Candidate {left_index}", f"+++ Candidate {right_index}"]
+    for group in matcher.get_grouped_opcodes(n=2):
+        rows.append(f"@@ line {group[0][1] + 1} -> line {group[0][3] + 1} @@")
+        for tag, i, j, k, end in group:
+            if tag == "equal":
+                rows.extend(" " + line for line in before[i:j])
+            if tag in {"delete", "replace"}:
+                rows.extend("-" + line for line in before[i:j])
+            if tag in {"insert", "replace"}:
+                rows.extend("+" + line for line in after[k:end])
+    _view_text("\n".join(rows))
 
 
 _VIEW_COLUMNS = 80
