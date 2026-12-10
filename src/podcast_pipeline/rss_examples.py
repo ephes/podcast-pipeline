@@ -443,18 +443,37 @@ def normalize_text(value: str) -> str:
     return text.strip()
 
 
-def _implicit_pre_end(node: Node, eof: int) -> int:
-    """An omitted end tag ends before the next sibling, the enclosing end tag, or EOF."""
-    while True:
-        sibling = node.next
-        if sibling is not None and sibling.source_range is not None:
-            return sibling.source_range[0]
-        parent = node.parent
-        if parent is None:
-            return eof
-        if parent.end_tag_range is not None:
-            return parent.end_tag_range[0]
-        node = parent
+def _implicit_pre_end(node: Node, text: str, opening_end: int) -> int:
+    # HTML tree construction can place a pre *before* an earlier table. Use
+    # only source belonging to the block, independent of DOM sibling order.
+    newline = re.match(r"\r\n?|\n", text[opening_end : opening_end + 2])
+    end = opening_end + (newline.end() if newline else 0)
+    for child in node.traverse(include_text=True):
+        for span in (child.source_range, child.end_tag_range):
+            if span:
+                end = max(end, span[1])
+    return end
+
+
+def _html_pre_spans(text: str) -> Iterator[tuple[int, int]]:
+    document = HTMLParser(text, is_fragment=True, positions=True)
+    elements = document.tags("pre")
+    # Template contents belong to a separate, inert document fragment. Expose
+    # them in a parser-only copy using a neutral element name of equal length.
+    # This includes nested templates in one pass and keeps all source offsets.
+    if document.tags("template"):
+        visible = re.sub(r"(<\/?)template(?=[\t\n\f\r />])", r"\1x-templt", text, flags=re.IGNORECASE | re.ASCII)
+        elements.extend(HTMLParser(visible, is_fragment=True, positions=True).tags("pre"))
+    candidates = sorted((node.source_range[0], i, node) for i, node in enumerate(elements) if node.source_range)
+    covered = 0
+    for start, _, node in candidates:
+        if start < covered:
+            continue
+        opening = node.source_range
+        assert opening is not None
+        closing = node.end_tag_range
+        covered = closing[1] if closing else _implicit_pre_end(node, text, opening[1])
+        yield start, covered
 
 
 def _preformatted_spans(text: str, *, xml_elements: bool) -> Iterator[tuple[int, int]]:
@@ -472,19 +491,7 @@ def _preformatted_spans(text: str, *, xml_elements: bool) -> Iterator[tuple[int,
                 stack.extend(reversed(child.children))
         return
 
-    document = HTMLParser(text, is_fragment=True, positions=True)
-    # HTML tree construction can move nodes (for example text around tables).
-    # Process ranges in source order and copy nested spans only once.
-    candidates = sorted(
-        (node.source_range[0], i, node) for i, node in enumerate(document.tags("pre")) if node.source_range
-    )
-    covered = 0
-    for start, _, node in candidates:
-        if start < covered:
-            continue
-        closing = node.end_tag_range
-        covered = closing[1] if closing else _implicit_pre_end(node, len(text))
-        yield start, covered
+    yield from _html_pre_spans(text)
 
 
 def _normalize_html_space(text: str) -> str:
