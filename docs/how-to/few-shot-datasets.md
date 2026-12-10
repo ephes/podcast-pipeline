@@ -85,8 +85,17 @@ Notes:
 - Field names support dot-notation for nested payloads (for example, `meta.html_url`).
 - The CLI preserves filters in `--api-url` and sets the `limit` query param to `--limit`
   (default `25`), replacing any existing `limit` values in the URL. Repeated filters are preserved.
-  It caps usable exported episodes locally even if the server ignores the requested count.
-- CMS responses are streamed with an 8 MiB body limit, independent of `--limit`.
+  With Wagtail's nonnegative integer `meta.total_count`, the CLI reads further pages until it
+  has enough usable episodes. Each offset advances by the number of raw items received, even
+  when the server caps the page size. After a redirect, pagination continues at the URL that
+  served the page, keeping its filters and page size. Host-only cookies stay on their original host. Domain cookies
+  can accompany redirects between matching fully qualified hosts.
+  An explicit starting offset is respected, using the last value if repeated.
+  Reaching the reported total, an empty page or a repeated page exports the usable episodes
+  found so far in source order. If none qualify, the command fails and keeps the previous file.
+  A bare list or a response without a valid total is read as one page.
+- The fetch allows up to 100 pages and 8 MiB of response bodies combined, independent of
+  `--limit`. Exceeding either budget fails the export and preserves the previous file.
   JSON decoding follows the bounded read. Duplicate members at any object level and nesting
   beyond 64 containers are refused before selecting episodes. Decoder recursion/resource errors
   use the same content-free invalid-JSON diagnostic and preserve the previous export.
@@ -95,7 +104,7 @@ Notes:
   for the whole request. A server that keeps sending slowly is stopped by the body limit,
   not by a wall-clock limit, so such an export can take much longer than the timeout;
   interrupt it by hand if needed.
-- At most 5 redirects are followed, and redirect bodies are never read, so they cannot
+- At most 5 redirects per page are followed, and redirect bodies are never read, so they cannot
   bypass the body limit.
 - The request asks for uncompressed JSON (`Accept-Encoding: identity`); unsolicited
   compressed responses are rejected to prevent unbounded decompression.

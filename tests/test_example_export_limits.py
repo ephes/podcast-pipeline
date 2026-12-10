@@ -38,7 +38,9 @@ def test_export_cli_enforces_reader_limits(
             body = json.dumps(
                 [{"title": "A", "description": "Notes", "slug": key, "id": i} for i, key in enumerate(keys, 1)]
             ).encode()
-            monkeypatch.setattr(cms_examples, "_read_cms_response", lambda **kwargs: body)
+            monkeypatch.setattr(
+                cms_examples, "_read_cms_response", lambda client, request, byte_limit, cookie_jars: (body, request)
+            )
 
     runner = CliRunner()
     supply("")
