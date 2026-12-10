@@ -60,8 +60,10 @@ Notes:
 - If records with the same example ID disagree before the selection reaches its limit, the import
   stops before replacing an existing file. The error shows the hashed example ID.
 - The JSONL `output` field contains normalized episode description HTML.
-- `<itunes:keywords>` are exported as `keywords`. Point `tags.examples` at the file to show past episodes'
-  keywords to the tag-asset prompts (see `reference/configuration.md`, "Tag assets").
+- The exporter adds each RSS item category or Atom entry category term to that episode's `keywords`.
+  Re-export an existing corpus to use its categories for topic matching. If the serialized data exceeds
+  the reader limits (256 KiB per line, 8 MiB total, 10,000 lines), the existing file is preserved.
+  Point `tags.examples` at the file to show past episodes' keywords to the tag-asset prompts.
 
 ## Wagtail/CMS API examples
 

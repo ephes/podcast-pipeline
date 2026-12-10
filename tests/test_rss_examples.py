@@ -6,7 +6,7 @@ from typing import SupportsIndex
 
 import pytest
 
-from podcast_pipeline.few_shot_selector import FewShotExampleRecord
+from podcast_pipeline.few_shot_selector import FewShotExampleRecord, load_few_shot_records, select_few_shot_records
 from podcast_pipeline.rss_examples import (
     RssEpisodeExample,
     RssExamplesError,
@@ -585,3 +585,55 @@ def test_rss_xml_escaped_ampersand_remains_literal() -> None:
     )
     example = parse_rss_examples(xml, feed_url="https://feed.example/", limit=1)[0]
     assert example.description_html == "<p>&amp;copy;</p>"
+
+
+@pytest.mark.parametrize(
+    ("feed", "expected"),
+    [
+        (
+            """<rss xmlns:i="http://www.itunes.com/dtds/podcast-1.0.dtd" xmlns:x="urn:other"><channel>
+              <category>Feed topic</category>
+              <item><guid>first</guid><title>Episode</title><description>Notes</description></item>
+              <item><guid>second</guid><title>Episode</title><description>Notes</description>
+                <category> Shared </category><category> Data Science </category>
+                <i:keywords>Original, Shared,Original</i:keywords>
+                <category>Data Science</category><category> </category><category>Art, Design</category>
+                <x:category>Foreign</x:category><x:group><category>Nested</category></x:group>
+              </item></channel></rss>""",
+            ("Original", "Shared", "Data Science", "Art, Design"),
+        ),
+        (
+            """<feed xmlns="http://www.w3.org/2005/Atom" xmlns:x="urn:other"><category term="Feed topic"/>
+              <entry><id>first</id><title>Episode</title><content>Notes</content></entry>
+              <entry><id>second</id><title>Episode</title><content>Notes</content>
+                <category term=" Data Science " label="Display name"/><category term="Data Science"/>
+                <category term="Art, Design"/><category term=" "/><category label="No term"/>
+                <x:category term="Foreign"/><source><category term="Nested"/></source>
+              </entry></feed>""",
+            ("Data Science", "Art, Design"),
+        ),
+    ],
+    ids=["rss", "atom"],
+)
+def test_episode_categories_rank_exported_examples(feed: str, expected: tuple[str, ...], tmp_path: Path) -> None:
+    first, second = parse_rss_examples(feed, feed_url="https://feed.example/", limit=2)
+    output = tmp_path / "examples.jsonl"
+    write_rss_examples_jsonl(examples=(first, second), output_path=output)
+    records = load_few_shot_records(output)
+    assert [record.keywords for record in records] == [(), expected]
+    (selected,) = select_few_shot_records(examples=records, topics=["Data Science"], limit=1)
+    assert selected.example_id == second.example_id()
+
+
+def test_oversized_episode_category_preserves_previous_corpus(tmp_path: Path) -> None:
+    category = "ü" * (128 * 1024)
+    feed = (
+        "<rss><channel><item><title>A</title><description>B</description>"
+        f"<category>{category}</category></item></channel></rss>"
+    )
+    episodes = parse_rss_examples(feed, feed_url="https://feed.example/", limit=1)
+    output = tmp_path / "examples.jsonl"
+    output.write_bytes(b"previous corpus\n")
+    with pytest.raises(RssExamplesError, match="line limit"):
+        write_rss_examples_jsonl(examples=episodes, output_path=output)
+    assert output.read_bytes() == b"previous corpus\n"

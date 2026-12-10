@@ -22,7 +22,7 @@ from podcast_pipeline.agent_cli_config import global_config_path
 from podcast_pipeline.domain.models import AssetKind
 from podcast_pipeline.few_shot_selector import FewShotExampleRecord, load_few_shot_records, select_few_shot_records
 from podcast_pipeline.prompting import FewShotExample
-from podcast_pipeline.tag_parsing import parse_tag_list
+from podcast_pipeline.tag_parsing import fits_comma_separated_example, parse_tag_list
 from podcast_pipeline.workspace_store import WorkspaceStoreError, read_optional_yaml_mapping
 
 TAG_ASSET_IDS: frozenset[str] = frozenset(
@@ -180,6 +180,7 @@ def filter_tags(
     settings: TagSettings,
     hosts: Sequence[str] | None = None,
     cap: bool = True,
+    itunes_example: bool = False,
 ) -> list[str]:
     """Drop excluded, host-name and prose-like tags, then cap the count at ``settings.max_tags``.
 
@@ -198,6 +199,8 @@ def filter_tags(
         if key in excluded or key in host_keys or host_tokens.intersection(tokens):
             continue
         if len(tokens) > MAX_TAG_WORDS:
+            continue
+        if itunes_example and not fits_comma_separated_example(tag):
             continue
         seen.add(key)
         kept.append(tag)
@@ -238,7 +241,12 @@ def tag_few_shots(
         return ()
     usable: list[tuple[FewShotExampleRecord, list[str]]] = []
     for record in settings.examples:
-        tags = filter_tags(_record_tags(record, asset_id), settings=settings, hosts=hosts)
+        tags = filter_tags(
+            _record_tags(record, asset_id),
+            settings=settings,
+            hosts=hosts,
+            itunes_example=asset_id == AssetKind.itunes_keywords.value,
+        )
         if tags:
             usable.append((record, tags))
     if not usable:
@@ -268,11 +276,13 @@ def tag_cap_error(asset_id: str, count: int, max_tags: int) -> str | None:
     return None
 
 
-def _record_tags(record: FewShotExampleRecord, asset_id: str) -> tuple[str, ...]:
-    # CMS exports carry Wagtail tags; RSS exports carry itunes:keywords.
+def _record_tags(record: FewShotExampleRecord, asset_id: str) -> Iterable[str]:
     if asset_id == AssetKind.cms_tags.value:
-        return record.tags or record.keywords
-    return record.keywords or record.tags
+        tags = record.tags or record.keywords
+    else:
+        tags = record.keywords or record.tags
+    for tag in tags:
+        yield " ".join(tag.splitlines())
 
 
 def _tag_key(value: str) -> str:

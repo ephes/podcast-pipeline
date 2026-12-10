@@ -201,7 +201,7 @@ tags:
   examples_limit: 5   # past episodes shown per tag prompt (positive integer)
 ```
 
-`examples` points to a few-shot JSONL dataset from `podcast rss-examples` (uses `itunes:keywords`) or
+`examples` points to a few-shot JSONL dataset from `podcast rss-examples` (episode keywords and categories) or
 `podcast cms-examples` (uses `tags`; `cms_tags` prefers CMS tags, the other tag assets prefer keywords). A relative path
 resolves against the directory of the file that sets it. For each tag asset the pipeline picks up to `examples_limit`
 past episodes whose tags best match the episode topics, applies the same filter to their tags and appends them to the
@@ -568,6 +568,9 @@ normalization, so the importer tries the next description or skips the item.
 | Summary | `itunes:summary`, `atom:summary`, `summary`, `itunes:subtitle`, `subtitle` |
 | Publication date | `pubDate`, `atom:published`, `published`, `atom:updated`, `updated`, `dc:date`, `date` |
 | Keywords | `itunes:keywords`, `keywords` |
+
+The importer appends direct, unnamespaced RSS item categories to the keyword list in document order.
+Atom entries use direct Atom category terms. Feed-level categories are ignored.
 
 Prefixes can vary. The recognized module URIs are `http://purl.org/rss/1.0/modules/content/`
 (Content), `http://www.itunes.com/dtds/podcast-1.0.dtd` (iTunes),

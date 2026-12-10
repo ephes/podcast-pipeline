@@ -8,7 +8,7 @@ import math
 import os
 import re
 import stat
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass
 from hashlib import sha256
 from pathlib import Path
@@ -370,6 +370,7 @@ def _parse_atom_entry(entry: ElementTree.Element, *, feed_url: str) -> RssEpisod
         guid=entry.findtext(f"{_ATOM}id", "").strip() or None,
         published=_extract_first_text(entry, (f"{_ATOM}published", f"{_ATOM}updated")),
         feed_url=feed_url,
+        keywords=_episode_keywords(el.get("term", "") for el in entry.iterfind(f"{_ATOM}category")),
     )
 
 
@@ -395,14 +396,14 @@ def _parse_item(item: ElementTree.Element, *, feed_url: str) -> RssEpisodeExampl
         guid=_extract_first_text(item, ("guid",)),
         published=normalize_text(published) if published else None,
         feed_url=feed_url,
-        keywords=_split_keywords(keywords),
+        keywords=_episode_keywords((el.text or "" for el in item.iterfind("category")), keywords),
     )
 
 
-def _split_keywords(value: str | None) -> tuple[str, ...]:
-    if not value:
-        return ()
-    return tuple(item for item in (normalize_text(part) for part in value.split(",")) if item)
+def _episode_keywords(categories: Iterable[str], keyword_list: str | None = None) -> tuple[str, ...]:
+    terms = [normalize_text(part) for part in keyword_list.split(",")] if keyword_list else []
+    terms.extend(category.strip() for category in categories)
+    return tuple(dict.fromkeys(term for term in terms if term))
 
 
 def _extract_first_text(item: ElementTree.Element, tags: Sequence[str]) -> str | None:
