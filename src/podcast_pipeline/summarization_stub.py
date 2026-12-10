@@ -258,10 +258,14 @@ class _BoundedReader(Protocol[_T_co]):
 def load_complete_episode_summary(
     layout: EpisodeWorkspaceLayout,
     *,
-    read_bytes: _BoundedReader[bytes] = read_regular_bytes,
-    digest_file: _BoundedReader[str] = sha256_regular_file,
+    read_bytes: _BoundedReader[bytes] | None = None,
+    digest_file: _BoundedReader[str] | None = None,
 ) -> EpisodeSummary | None:
     """Return the model from the exact JSON bytes bound by a complete receipt."""
+    if read_bytes is None:
+        read_bytes = read_regular_bytes
+    if digest_file is None:
+        digest_file = sha256_regular_file
     try:
         marker = load_control_json(
             read_bytes(layout.episode_summary_dir / "complete.json", max_bytes=_SUMMARY_MARKER_BYTES)
