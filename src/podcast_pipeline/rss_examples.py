@@ -158,7 +158,7 @@ def fetch_rss_examples(
     return parse_rss_examples(xml_payload, feed_url=feed_url, limit=limit)
 
 
-def read_rss_examples(path: Path, *, feed_url: str, limit: int) -> list[RssEpisodeExample]:
+def read_rss_examples(path: Path, *, feed_url: str, limit: int, charset: str | None = None) -> list[RssEpisodeExample]:
     if not path.is_file():
         raise RssExamplesError(f"Expected a regular RSS file: {path}")
     try:
@@ -166,7 +166,18 @@ def read_rss_examples(path: Path, *, feed_url: str, limit: int) -> list[RssEpiso
             payload = stream.read(MAX_RSS_BYTES + 1)
     except OSError as exc:
         raise RssExamplesError(f"Cannot read RSS file: {path}") from exc
-    return parse_rss_examples(payload, feed_url=feed_url, limit=limit)
+    return parse_rss_examples(_rss_xml_payload(payload, charset), feed_url=feed_url, limit=limit)
+
+
+def _rss_xml_payload(body: bytes, charset: str | None) -> str | bytes:
+    if len(body) > MAX_RSS_BYTES:
+        raise RssExamplesError("RSS feed exceeds 8 MiB byte limit")
+    if not charset:
+        return body
+    try:
+        return body.decode(charset)
+    except (LookupError, UnicodeError) as exc:
+        raise RssExamplesError("Invalid RSS feed charset or encoding.") from exc
 
 
 def parse_rss_examples(
@@ -212,7 +223,7 @@ MAX_RSS_BYTES = 8 * 1024 * 1024
 MAX_RSS_REDIRECTS = 5
 
 
-def _fetch_rss_xml(*, feed_url: str, timeout_seconds: float) -> str:
+def _fetch_rss_xml(*, feed_url: str, timeout_seconds: float) -> str | bytes:
     if not math.isfinite(timeout_seconds) or timeout_seconds <= 0:
         raise RssExamplesError("RSS timeout must be finite and positive")
     try:
@@ -223,7 +234,7 @@ def _fetch_rss_xml(*, feed_url: str, timeout_seconds: float) -> str:
         raise RssExamplesError(f"Failed to fetch RSS feed ({type(exc).__name__})") from exc
 
 
-async def _read_rss_xml(*, feed_url: str, timeout_seconds: float) -> str:
+async def _read_rss_xml(*, feed_url: str, timeout_seconds: float) -> str | bytes:
     # Manual streamed redirects avoid reading unbounded intermediate bodies.
     deadline = monotonic() + timeout_seconds
     async with asyncio.timeout(timeout_seconds):
@@ -243,7 +254,7 @@ async def _read_rss_xml(*, feed_url: str, timeout_seconds: float) -> str:
     raise RssExamplesError("RSS feed exceeded redirect limit")
 
 
-async def _read_rss_body(response: httpx.Response, *, deadline: float) -> str:
+async def _read_rss_body(response: httpx.Response, *, deadline: float) -> str | bytes:
     if response.status_code >= 400:
         raise RssExamplesError(f"RSS feed request failed with HTTP {response.status_code}.")
     if response.headers.get("content-encoding", "identity").strip().lower() != "identity":
@@ -257,8 +268,7 @@ async def _read_rss_body(response: httpx.Response, *, deadline: float) -> str:
         body.extend(chunk)
     if monotonic() >= deadline:
         raise TimeoutError
-    # Match HTTPX's text decoding while keeping the allocation bounded.
-    return bytes(body).decode(response.encoding or "utf-8", errors="replace")
+    return _rss_xml_payload(bytes(body), response.charset_encoding)
 
 
 def _parse_item(item: ElementTree.Element, *, feed_url: str) -> RssEpisodeExample | None:

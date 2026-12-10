@@ -17,6 +17,7 @@ def run_rss_examples(
     *,
     feed_url: str,
     feed_file: Path | None = None,
+    feed_charset: str | None = None,
     output: Path,
     limit: int,
     timeout_seconds: float,
@@ -30,13 +31,15 @@ def run_rss_examples(
 
     try:
         if feed_file is None:
+            if feed_charset is not None:
+                raise typer.BadParameter("--feed-charset requires --feed-file")
             examples = fetch_rss_examples(feed_url=feed_url, limit=limit, timeout_seconds=timeout_seconds)
         else:
             feed_file = feed_file.expanduser()
             output = output.expanduser()
             if output.exists() and feed_file.exists() and feed_file.samefile(output):
                 raise RssExamplesError("RSS input and output must be different files.")
-            examples = read_rss_examples(feed_file, feed_url=feed_url, limit=limit)
+            examples = read_rss_examples(feed_file, feed_url=feed_url, limit=limit, charset=feed_charset)
         written = write_rss_examples_jsonl(examples=examples, output_path=output)
     except RssExamplesError as exc:
         raise typer.BadParameter(str(exc)) from exc

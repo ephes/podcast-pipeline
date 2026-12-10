@@ -121,17 +121,32 @@ def test_identical_rss_records_are_exported_once(
     assert "Episodes: 2" in capsys.readouterr().out
 
 
-def test_snapshot_cli_matches_online_export(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    xml = "<rss><channel>" + ITEM.replace("One", "Hörprobe") + ITEM + "</channel></rss>"
+@pytest.mark.parametrize("charset", [None, "iso-8859-1"], ids=["xml-declaration", "http-charset"])
+def test_snapshot_cli_matches_online_export(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, charset: str | None
+) -> None:
+    first = ITEM.replace("One", "Hörprobe").replace("<guid>episode-1</guid>", "")
+    xml = "<rss><channel>" + first + ITEM + "</channel></rss>"
     snapshot = tmp_path / "saved.xml"
-    snapshot.write_bytes(xml.encode())
-    monkeypatch.setattr(rss, "_fetch_rss_xml", lambda **kw: xml)
+    if charset is None:
+        xml = '<?xml version="1.0" encoding="ISO-8859-1"?>' + xml
+    payload = xml.encode("latin-1")
+    snapshot.write_bytes(payload)
+    content_type = "application/rss+xml" + (f"; charset={charset}" if charset else "")
+
+    def serve(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, headers={"Content-Type": content_type}, stream=httpx.ByteStream(payload))
+
+    client = httpx.AsyncClient
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kw: client(transport=httpx.MockTransport(serve), **kw))
     args = ["rss-examples", "--feed-url", "https://feed.test/rss?private=1", "--limit", "1"]
     online, offline = tmp_path / "online.jsonl", tmp_path / "offline.jsonl"
     runner = CliRunner()
     result = runner.invoke(app, [*args, "--output", str(online)])
     assert result.exit_code == 0, result.output
     monkeypatch.setattr(rss, "_fetch_rss_xml", lambda **kw: pytest.fail("unexpected network fetch"))
+    if charset:
+        args.extend(["--feed-charset", charset])
     result = runner.invoke(app, [*args, "--output", str(offline), "--feed-file", str(snapshot)])
     assert result.exit_code == 0, result.output
     assert offline.read_bytes() == online.read_bytes()

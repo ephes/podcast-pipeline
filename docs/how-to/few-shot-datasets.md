@@ -28,7 +28,9 @@ podcast rss-examples --feed-file snapshots/feed.xml --feed-url https://example.c
 ```
 
 The URL supplies the same source and example IDs as the online import. Both modes use the same
-size and XML limits. Choose an output path distinct from the snapshot.
+size and XML limits. Without an HTTP charset, both read the encoding from the XML itself
+(UTF-8 by default). If the server specified a charset in its Content-Type header, pass that
+value when importing the snapshot, for example `--feed-charset iso-8859-1`. Choose an output path distinct from the snapshot.
 
 Notes:
 

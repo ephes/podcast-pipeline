@@ -544,6 +544,7 @@ def rss_examples(
         typer.Option(help="Output JSONL path (few-shot dataset)."),
     ] = Path("datasets/rss_examples.jsonl"),
     feed_file: Annotated[Path | None, typer.Option(help="Read a saved RSS XML file offline.")] = None,
+    feed_charset: Annotated[str | None, typer.Option(help="Original HTTP charset for a saved feed.")] = None,
     limit: Annotated[
         int,
         typer.Option(min=1, help="Number of recent episodes to fetch."),
@@ -558,6 +559,7 @@ def rss_examples(
 
     run_rss_examples(
         feed_file=feed_file,
+        feed_charset=feed_charset,
         feed_url=feed_url,
         output=output,
         limit=limit,
