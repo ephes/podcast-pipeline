@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- In the terminal, `podcast pick` accepts `v N` to read candidate N a page at a time before choosing.
+
 - Re-importing Reaper media preserves existing track IDs when a newly added filename generates the same ID. Ingest lists a file once when the tracks glob matches its path more than once (for example `**/set/**/*.flac` on Python 3.14).
 
 - `podcast status` guides transcription, drafting and selection, then shows the recorded Auphonic production and CMS draft with their next commands. The CLI help identifies `draft-candidates` as a stub.

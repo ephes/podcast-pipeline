@@ -188,3 +188,50 @@ def test_pick_success_receipts_name_exactly_published_choices(tmp_path: Path, mo
     assert str(candidates[1].candidate_id) in result.output
     assert "incomplete" not in result.output
     assert store.read_state().assets[0].selected_candidate_id == candidates[1].candidate_id
+
+
+def test_view_candidates_keeps_previous_default(tmp_path: Path) -> None:
+    store = EpisodeWorkspaceStore(tmp_path)
+    candidates = [Candidate(asset_id="description", content=f"# Same heading\n{body}") for body in ("First", "Second")]
+    for candidate in candidates:
+        store.write_candidate(candidate)
+    chosen = candidates[1]
+    args = ["pick", "--workspace", str(tmp_path), "--asset-id", "description"]
+    runner = CliRunner()
+    direct = runner.invoke(app, [*args, "--candidate-id", str(chosen.candidate_id)])
+    assert direct.exit_code == 0, direct.output
+    assert "Select candidate" not in direct.output
+    result = runner.invoke(app, args, input="v 2\nv 1\n\n")
+    assert result.exit_code == 0, result.output
+    assert "# Same heading\nFirst" in result.output
+    assert "# Same heading\nSecond" in result.output
+    assert result.output.count("Selected description:") == 1
+    assert store.read_state().assets[0].selected_candidate_id == chosen.candidate_id
+
+
+@pytest.mark.parametrize("commands", ["v 1\ny\n", "v 1\n\n"])
+def test_view_pages_are_bounded_and_abort_without_saving(tmp_path: Path, commands: str) -> None:
+    store = EpisodeWorkspaceStore(tmp_path)
+    # A long physical line with terminal controls spans multiple pages.
+    store.write_candidate(Candidate(asset_id="description", content="\x1b" * 640 + "Second page" + "x" * 900))
+    store.write_candidate(Candidate(asset_id="description", content="Other candidate"))
+    result = CliRunner().invoke(app, ["pick", "--workspace", str(tmp_path)], input=commands)
+    assert result.exit_code == 1, result.output
+    assert "Pick incomplete: 0/1" in result.output
+    assert "\x1b" not in result.output
+    page = result.output.split("Viewing candidate 1\n")[1].split("Show next page?")[0]
+    assert page.splitlines() == [r"\x1b" * 80] * 8
+    assert ("Second page" in result.output) == ("y" in commands)
+    assert "Selected description:" not in result.output
+    assert not store.layout.state_json.exists()
+    assert not store.layout.selected_text_path("description", TextFormat.markdown).exists()
+
+
+def test_single_candidate_still_selects_without_prompt(tmp_path: Path) -> None:
+    store = EpisodeWorkspaceStore(tmp_path)
+    candidate = Candidate(asset_id="description", content="Only copy")
+    store.write_candidate(candidate)
+    result = CliRunner().invoke(app, ["pick", "--workspace", str(tmp_path)])
+    assert result.exit_code == 0, result.output
+    assert "Select candidate" not in result.output
+    assert store.read_state().assets[0].selected_candidate_id == candidate.candidate_id

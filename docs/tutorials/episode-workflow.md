@@ -171,7 +171,7 @@ Notes:
 # Web UI (recommended) — opens a browser for full-text side-by-side comparison
 podcast pick --workspace ./workspaces/ep_001 --web
 
-# CLI — interactive prompt with truncated previews
+# CLI — numbered previews with an option to read each candidate
 podcast pick --workspace ./workspaces/ep_001
 ```
 
@@ -189,7 +189,10 @@ Notes:
   selected tags is simply left empty. The dashboard keeps the raw candidates in a collapsed "Raw candidates" section, where
   they can be deleted but not selected as a whole. Selecting a whole tag candidate through the API is rejected when it
   has more than `tags.max` entries.
-- Without `--web`, the CLI prompts when multiple candidates exist and writes the selection to `copy/selected/`.
+- In the terminal, enter `v 2` to read candidate 2. At “Show next page?”, enter `y` to read on or
+  press Enter to return to the numbered list. The last page returns automatically. Viewing keeps
+  the current default. Enter a number to save that candidate to `copy/selected/`, or press Enter
+  at the list to save the default. A single candidate is selected automatically.
 - Use `--asset-id` and `--candidate-id` to pick a specific candidate non-interactively (CLI only).
 - A selection has one canonical file: `.md` (with a derived `.html`), `.txt` or `.html`. Selecting a candidate in
   another format removes the files of the previous format after the new ones are written, so `copy/selected/` never
