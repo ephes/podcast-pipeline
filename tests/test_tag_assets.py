@@ -225,9 +225,15 @@ def test_regeneration_uses_configured_tag_settings(
     monkeypatch: pytest.MonkeyPatch,
     isolated_config: Path,
 ) -> None:
+    first = {"input": "a\nb", "output": "c", "keywords": ["python", "asyncio"]}
     _write_jsonl(
         isolated_config.parent / "rss_examples.jsonl",
-        [{"input": "Title: Past", "output": "<p>x</p>", "keywords": ["python", "asyncio"]}],
+        [
+            first,
+            {"input": "a", "output": "b\nc", "keywords": ["trio"]},
+            first,
+            {**first, "id": "named", "keywords": ["anyio"]},
+        ],
     )
     isolated_config.write_text(
         "tags:\n  exclude: [Programmierung]\n  examples: rss_examples.jsonl\n",
@@ -249,8 +255,10 @@ def test_regeneration_uses_configured_tag_settings(
 
     assert candidates[0].content == "- asyncio\n- trio"
     prompt = runner.return_value.run.call_args.args[0]
-    assert "Title: Past" in prompt
-    assert "- python\n- asyncio" in prompt
+    assert "Example 1:\nUser:\na\nb\nAssistant:\n- python\n- asyncio" in prompt
+    assert "Example 2:\nUser:\na\nAssistant:\n- trio" in prompt
+    assert "Example 3:\nUser:\na\nb\nAssistant:\n- anyio" in prompt
+    assert "Example 4:" not in prompt
 
 
 def test_build_tag_pool_orders_by_agreement_and_filters() -> None:

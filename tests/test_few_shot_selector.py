@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import heapq
+import json
 from collections.abc import Iterable
+from pathlib import Path
 
 import pytest
 
@@ -45,6 +47,25 @@ def test_select_few_shot_examples_deduplicates_ids() -> None:
     selected = select_few_shot_examples(examples=examples, topics={"ai"}, limit=2)
 
     assert [example.input_text for example in selected] == ["Input A", "Input C"]
+
+
+def test_multiline_pairs_keep_distinct_stable_ids_and_selection(tmp_path: Path) -> None:
+    first = {"input": "a\nb", "output": "c"}
+    second = {"input": "a", "output": "b\nc"}
+    named = {**first, "example_id": "named"}
+    path = tmp_path / "examples.jsonl"
+    path.write_text("".join(json.dumps(row) + "\n" for row in [first, second, first, named]), encoding="utf-8")
+
+    records = selector.load_few_shot_records(path)
+    first_id, second_id, duplicate_id, named_id = (record.example_id for record in records)
+    assert first_id != second_id
+    assert duplicate_id == first_id
+    assert named_id == "named"
+    expected = (records[0], records[1], records[3])
+    for topics in ([], ["a"]):
+        assert selector.select_few_shot_records(examples=records, topics=topics) == expected
+        reloaded = selector.load_few_shot_records(path)
+        assert selector.select_few_shot_records(examples=reloaded, topics=topics) == expected
 
 
 def test_empty_topics_fill_limit_with_unique_ids() -> None:

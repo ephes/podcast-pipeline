@@ -46,6 +46,12 @@
 Examples are unique by a non-blank string `example_id`/`id` (compared exactly, including whitespace),
 or by the generated input/output hash. A truthy `example_id` takes precedence over `id`;
 if that chosen value is not a non-blank string, the input/output hash is used.
+The generated ID hashes a UTF-8 JSON array containing the two strings in order. This preserves
+the field boundary even when either string contains newlines. Identical pairs get the same ID.
+Older runs hashed the strings joined by a newline. Their saved selection IDs remain readable as
+historical provenance, but newly generated IDs for the same corpus differ. To carry an old ID
+forward for a known example, set its `example_id` explicitly.
+
 With empty or blank topics, the first record for each id wins in dataset order; later unique
 records fill the limit. With topics, each ID contributes its highest positive score. Ties use
 dataset order, including ties between records for the same ID. Ranking selects up to the requested
