@@ -158,7 +158,8 @@ def fetch_rss_examples(
         raise ValueError("limit must be >= 1")
     safe_rss_source(feed_url)
     xml_payload = _fetch_rss_xml(feed_url=feed_url, timeout_seconds=timeout_seconds)
-    return parse_rss_examples(xml_payload, feed_url=feed_url, limit=limit)
+    # The transport already bounded the raw bytes (decoding may change the size).
+    return _parse_rss_payload(xml_payload, feed_url=feed_url, limit=limit)
 
 
 def read_rss_examples(path: Path, *, feed_url: str, limit: int, charset: str | None = None) -> list[RssEpisodeExample]:
@@ -168,20 +169,25 @@ def read_rss_examples(path: Path, *, feed_url: str, limit: int, charset: str | N
     except OSError as exc:
         raise RssExamplesError(f"Cannot read RSS file: {path}") from exc
     try:
-        with os.fdopen(fd, "rb") as stream:
-            if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
-                raise RssExamplesError(f"Expected a regular RSS file: {path}")
-            payload = stream.read(MAX_RSS_BYTES + 1)
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise RssExamplesError(f"Expected a regular RSS file: {path}")
+        chunks: list[bytes] = []
+        remaining = MAX_RSS_BYTES + 1
+        while remaining > 0 and (chunk := os.read(fd, min(remaining, 1024 * 1024))):
+            chunks.append(chunk)
+            remaining -= len(chunk)
     except OSError as exc:
         raise RssExamplesError(f"Cannot read RSS file: {path}") from exc
-    return parse_rss_examples(_rss_xml_payload(payload, charset), feed_url=feed_url, limit=limit)
+    finally:
+        os.close(fd)
+    return _parse_rss_payload(_rss_xml_payload(b"".join(chunks), charset), feed_url=feed_url, limit=limit)
 
 
 # Expat decodes these itself; other declared encodings (multi-byte ones such as
 # Shift_JIS or GB18030 in particular) are decoded by Python before parsing.
 _EXPAT_ENCODINGS = frozenset({"utf-8", "ascii", "iso8859-1", "utf-16", "utf-16-le", "utf-16-be"})
 _XML_DECLARED_ENCODING_RE = re.compile(
-    rb"""\A(?:\xef\xbb\xbf)?<\?xml\s[^>]{0,200}?\bencoding\s*=\s*["']([A-Za-z][A-Za-z0-9._-]{0,63})["']"""
+    rb"""\A(?:\xef\xbb\xbf)?<\?xml\s[^>]*?\bencoding\s*=\s*["']([A-Za-z][A-Za-z0-9._-]*)["']"""
 )
 
 
@@ -189,7 +195,9 @@ def _rss_xml_payload(body: bytes, charset: str | None) -> str | bytes:
     if len(body) > MAX_RSS_BYTES:
         raise RssExamplesError("RSS feed exceeds 8 MiB byte limit")
     if not charset:
-        declared = _XML_DECLARED_ENCODING_RE.match(body)
+        # Only the XML declaration itself is searched, however much whitespace it holds.
+        declaration_end = body.find(b"?>")
+        declared = _XML_DECLARED_ENCODING_RE.match(body, 0, declaration_end) if declaration_end != -1 else None
         if declared is None:
             return body
         charset = declared.group(1).decode("ascii")
@@ -212,10 +220,20 @@ def parse_rss_examples(
 ) -> list[RssEpisodeExample]:
     if limit < 1:
         raise ValueError("limit must be >= 1")
+    safe_rss_source(feed_url)
+    try:
+        size = len(xml_payload.encode("utf-8")) if isinstance(xml_payload, str) else len(xml_payload)
+    except UnicodeError as exc:
+        raise RssExamplesError("RSS feed returned invalid XML.") from exc
+    if size > MAX_RSS_BYTES:
+        raise RssExamplesError("RSS feed exceeds 8 MiB byte limit")
+    return _parse_rss_payload(xml_payload, feed_url=feed_url, limit=limit)
+
+
+def _parse_rss_payload(xml_payload: str | bytes, *, feed_url: str, limit: int) -> list[RssEpisodeExample]:
+    """Parse a payload whose raw size the caller has already bounded."""
     target = _ExampleTarget(feed_url=safe_rss_source(feed_url), limit=limit)
     try:
-        if len(xml_payload.encode("utf-8") if isinstance(xml_payload, str) else xml_payload) > MAX_RSS_BYTES:
-            raise RssExamplesError("RSS feed exceeds 8 MiB byte limit")
         parser = ElementTree.XMLParser(target=target)
         for offset in range(0, len(xml_payload), 16 * 1024):
             parser.feed(xml_payload[offset : offset + 16 * 1024])

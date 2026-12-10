@@ -101,13 +101,16 @@ def test_reingest_repairs_duplicate_id_without_taking_an_existing_suffix(tmp_pat
         ]
 
 
-def test_reingest_keeps_saved_id_when_a_new_symlink_resolves_to_the_track(tmp_path: Path) -> None:
+@pytest.mark.parametrize("saved_path", ["B.flac", "./B.flac", "sub/../B.flac", "absolute"])
+def test_reingest_keeps_saved_id_when_a_new_symlink_resolves_to_the_track(tmp_path: Path, saved_path: str) -> None:
     store = EpisodeWorkspaceStore(tmp_path / "workspace")
     media = tmp_path / "media"
-    media.mkdir()
+    (media / "sub").mkdir(parents=True)
     (media / "B.flac").touch()
     (media / "A.flac").symlink_to(media / "B.flac")
-    store.write_episode_yaml({"episode_id": "ep_001", "tracks": [{"path": "B.flac", "track_id": "host"}]})
+    if saved_path == "absolute":
+        saved_path = (media.resolve() / "B.flac").as_posix()
+    store.write_episode_yaml({"episode_id": "ep_001", "tracks": [{"path": saved_path, "track_id": "host"}]})
 
     run_ingest(workspace=store.layout.root, reaper_media_dir=media, tracks_glob="*.flac")
 

@@ -261,3 +261,32 @@ def test_fifo_snapshot_is_refused_without_blocking(tmp_path: Path) -> None:
     with pytest.raises(typer.BadParameter, match="regular RSS file"):
         run_rss_examples(feed_file=fifo, feed_url="https://feed.test/rss", output=output, limit=1, timeout_seconds=2)
     assert not output.exists()
+
+
+def test_snapshot_declaration_may_hold_long_whitespace(tmp_path: Path) -> None:
+    xml = '<?xml version="1.0"' + " " * 205 + 'encoding="Shift_JIS"?><rss><channel>' + ITEM.replace("One", "日本語")
+    snapshot, output = tmp_path / "feed.xml", tmp_path / "out.jsonl"
+    snapshot.write_bytes((xml + "</channel></rss>").encode("shift_jis"))
+    run_rss_examples(feed_file=snapshot, feed_url="https://feed.test/rss", output=output, limit=1, timeout_seconds=2)
+    assert json.loads(output.read_bytes())["title"] == "日本語"
+
+
+def test_size_limit_counts_raw_bytes_not_decoded_utf8(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    head = '<?xml version="1.0" encoding="windows-1252"?><rss><channel>' + ITEM + "<!--"
+    payload = head.encode("cp1252") + b"\x80" * (1024 - len(head) - 3) + b"-->" + b"</channel></rss>"
+    monkeypatch.setattr(rss, "MAX_RSS_BYTES", len(payload))
+    snapshot, output = tmp_path / "feed.xml", tmp_path / "out.jsonl"
+    snapshot.write_bytes(payload)
+    run_rss_examples(feed_file=snapshot, feed_url="https://feed.test/rss", output=output, limit=1, timeout_seconds=2)
+    assert json.loads(output.read_bytes())["title"] == "One"
+
+
+def test_directory_snapshot_is_refused(tmp_path: Path) -> None:
+    with pytest.raises(typer.BadParameter, match="regular RSS file"):
+        run_rss_examples(
+            feed_file=tmp_path,
+            feed_url="https://feed.test/rss",
+            output=tmp_path / "out.jsonl",
+            limit=1,
+            timeout_seconds=2,
+        )

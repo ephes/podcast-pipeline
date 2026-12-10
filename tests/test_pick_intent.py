@@ -210,7 +210,10 @@ def test_view_candidates_keeps_previous_default(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize("commands", ["v 1\ny\n", "v 1\n\n"])
-def test_view_pages_are_bounded_and_abort_without_saving(tmp_path: Path, commands: str) -> None:
+def test_view_pages_are_bounded_and_abort_without_saving(
+    tmp_path: Path, commands: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("COLUMNS", "120")
     store = EpisodeWorkspaceStore(tmp_path)
     # A long physical line with terminal controls spans multiple pages.
     store.write_candidate(Candidate(asset_id="description", content="\x1b" * 160 + "Second page" + "x" * 900))
@@ -238,11 +241,25 @@ def test_single_candidate_still_selects_without_prompt(tmp_path: Path) -> None:
     assert store.read_state().assets[0].selected_candidate_id == candidate.candidate_id
 
 
-def test_view_rows_count_wide_characters_as_two_columns(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    ("content", "columns", "rows"),
+    [
+        ("日" * 400, "80", ["日" * 40] * 8),
+        ("a" * 400, "40", ["a" * 40] * 8),
+        ("日" + "a" * 77 + "e\u0301" + "b" * 10, "80", ["日" + "a" * 77 + "e\u0301", "b" * 10]),
+    ],
+    ids=["wide", "narrow-terminal", "combining-mark"],
+)
+def test_view_rows_fit_the_terminal_width(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content: str, columns: str, rows: list[str]
+) -> None:
+    monkeypatch.setenv("COLUMNS", columns)
     store = EpisodeWorkspaceStore(tmp_path)
-    store.write_candidate(Candidate(asset_id="description", content="日" * 400))
+    store.write_candidate(Candidate(asset_id="description", content=content))
     store.write_candidate(Candidate(asset_id="description", content="Other candidate"))
-    result = CliRunner().invoke(app, ["pick", "--workspace", str(tmp_path)], input="v 1\n\n")
+    # A full page asks to continue (answered "no"); both then end at the list prompt.
+    commands = "v 1\n\n" if len(rows) == 8 else "v 1\n"
+    result = CliRunner().invoke(app, ["pick", "--workspace", str(tmp_path)], input=commands)
     assert result.exit_code == 1, result.output
     page = result.output.split("Viewing candidate 1\n")[1].split("Show next page?")[0]
-    assert page.splitlines() == ["日" * 40] * 8
+    assert page.splitlines()[: len(rows)] == rows

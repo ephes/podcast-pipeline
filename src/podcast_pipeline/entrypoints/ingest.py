@@ -1,7 +1,8 @@
 from __future__ import annotations
 
+import posixpath
 import re
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any
 
 import typer
@@ -119,7 +120,7 @@ def _build_tracks(
         abs_key = path.resolve().as_posix()
         existing = _find_existing_track(existing_tracks, rel_path, abs_key)
         matches.append((path, rel_path, existing))
-        if any(key in existing_tracks for key in (rel_path, _path_key(rel_path))):
+        if existing is not None and _lexical_track_path(existing.get("path"), media_dir) == rel_path:
             exact.add(path)
 
     used_ids: set[str] = set()
@@ -142,6 +143,19 @@ def _build_tracks(
                 track.setdefault(key, value)
         tracks.append(track)
     return tracks
+
+
+def _lexical_track_path(raw_path: object, media_dir: Path) -> str | None:
+    """Return a saved track path relative to the media dir without following symlinks."""
+    if not isinstance(raw_path, str) or not raw_path.strip():
+        return None
+    normalized = posixpath.normpath(_path_key(raw_path.strip()))
+    if not posixpath.isabs(normalized):
+        return normalized
+    try:
+        return PurePosixPath(normalized).relative_to(media_dir.as_posix()).as_posix()
+    except ValueError:
+        return None
 
 
 def _reserve_existing_track_ids(

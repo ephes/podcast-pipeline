@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import shutil
 import unicodedata
 from pathlib import Path
 from uuid import UUID
@@ -127,7 +128,15 @@ _VIEW_COLUMNS = 80
 _VIEW_ROWS = 8
 
 
+def _cell_width(shown: str) -> int:
+    # Combining marks join the previous character; wide East Asian characters take two cells.
+    return sum(
+        0 if unicodedata.combining(char) else 2 if unicodedata.east_asian_width(char) in "WF" else 1 for char in shown
+    )
+
+
 def _view_text(text: str) -> None:
+    columns = max(20, min(_VIEW_COLUMNS, shutil.get_terminal_size((_VIEW_COLUMNS, 24)).columns))
     offset = 0
     rows = 0
     while offset < len(text):
@@ -141,8 +150,8 @@ def _view_text(text: str) -> None:
                 offset += 1
                 break
             shown = terminal_text(char)
-            shown_width = sum(2 if unicodedata.east_asian_width(c) in "WF" else 1 for c in shown)
-            if row and width + shown_width > _VIEW_COLUMNS:
+            shown_width = _cell_width(shown)
+            if row and shown_width and width + shown_width > columns:
                 break
             row.append(shown)
             width += shown_width
