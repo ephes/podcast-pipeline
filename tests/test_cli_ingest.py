@@ -101,12 +101,22 @@ def test_reingest_repairs_duplicate_id_without_taking_an_existing_suffix(tmp_pat
         ]
 
 
-def test_reingest_lists_a_file_once_when_the_glob_matches_it_twice(tmp_path: Path) -> None:
+def test_reingest_lists_a_file_once_when_the_glob_matches_it_twice(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     store = EpisodeWorkspaceStore(tmp_path / "workspace")
     media = tmp_path / "media"
     (media / "set" / "set").mkdir(parents=True)
     (media / "set" / "set" / "Ada.flac").touch()
     store.write_episode_yaml({"episode_id": "ep_001", "tracks": [{"path": "set/set/Ada.flac", "track_id": "ada"}]})
+    # Python 3.14 yields this file twice for the pattern; older versions deduplicate it.
+    real_glob = Path.glob
+
+    def glob_twice(self: Path, pattern: str) -> list[Path]:
+        matches = list(real_glob(self, pattern))
+        return matches + matches if self == media.resolve() else matches
+
+    monkeypatch.setattr(Path, "glob", glob_twice)
 
     run_ingest(workspace=store.layout.root, reaper_media_dir=media, tracks_glob="**/set/**/*.flac")
 
