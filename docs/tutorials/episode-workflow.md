@@ -907,8 +907,9 @@ a new paid production; run it only when you want that. The CMS line shows the
 episode ID, audio attachment flag and pending transcript flag from `cms/draft.json`.
 Use `podcast cms-draft` to create or finish the draft. Status suggests `podcast cms-publish`
 only when the checkpoint belongs to the CMS site that `episode.yaml` and the global config name;
-otherwise the line ends with `configured site: no`. A checkpoint stored for another `cms.parent_id`
-ends with `configured podcast: no` and status explains the reset. Without a configured
+otherwise the line ends with `configured site: no`. A checkpoint that stores an episode or Audio ID
+for another `cms.parent_id` ends with `configured podcast: no` and status explains the reset; one
+without such IDs gets the normal `podcast cms-draft` hint. Without a configured
 `parent_id` the podcast cannot be checked offline (`configured podcast: unverified`);
 `cms-publish` confirms it before publishing.
 Check the preview and any manual steps in Wagtail before publishing. These lines describe local records.
