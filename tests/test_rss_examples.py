@@ -290,6 +290,16 @@ def test_pre_inside_nested_templates_keeps_whitespace() -> None:
     assert normalize_html(f"before   code {block}   after") == f"before code {block} after"
 
 
+def test_open_pre_with_unclosed_template_retains_content_through_eof() -> None:
+    source = "<pre><template><b>    code   </b>"
+    assert normalize_html(source) == source
+
+
+def test_template_boundary_separates_code_from_visible_prose() -> None:
+    source = "<template><pre>    code</template><p>two   words</p>"
+    assert normalize_html(source) == "<template><pre>    code</template><p>two words</p>"
+
+
 def test_unclosed_pre_preserves_trailing_whitespace() -> None:
     assert normalize_html("  Code   follows <pre>    x\n\n\n") == "Code follows <pre>    x\n\n\n"
 

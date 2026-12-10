@@ -449,6 +449,8 @@ def _implicit_pre_end(node: Node, text: str, opening_end: int) -> int:
     newline = re.match(r"\r\n?|\n", text[opening_end : opening_end + 2])
     end = opening_end + (newline.end() if newline else 0)
     for child in node.traverse(include_text=True):
+        if child.tag == "template" and child.end_tag_range is None:
+            return len(text)
         for span in (child.source_range, child.end_tag_range):
             if span:
                 end = max(end, span[1])
@@ -457,13 +459,9 @@ def _implicit_pre_end(node: Node, text: str, opening_end: int) -> int:
 
 def _html_pre_spans(text: str) -> Iterator[tuple[int, int]]:
     document = HTMLParser(text, is_fragment=True, positions=True)
-    elements = document.tags("pre")
-    # Template contents belong to a separate, inert document fragment. Expose
-    # them in a parser-only copy using a neutral element name of equal length.
-    # This includes nested templates in one pass and keeps all source offsets.
-    if document.tags("template"):
-        visible = re.sub(r"(<\/?)template(?=[\t\n\f\r />])", r"\1x-templt", text, flags=re.IGNORECASE | re.ASCII)
-        elements.extend(HTMLParser(visible, is_fragment=True, positions=True).tags("pre"))
+    # Template bodies are inert source markup, separate from rendered prose.
+    # Preserve the complete template when it contains preformatted examples.
+    elements = document.tags("pre") + document.tags("template")
     candidates = sorted((node.source_range[0], i, node) for i, node in enumerate(elements) if node.source_range)
     covered = 0
     for start, _, node in candidates:
@@ -472,7 +470,13 @@ def _html_pre_spans(text: str) -> Iterator[tuple[int, int]]:
         opening = node.source_range
         assert opening is not None
         closing = node.end_tag_range
-        covered = closing[1] if closing else _implicit_pre_end(node, text, opening[1])
+        if node.tag == "template":
+            end = closing[1] if closing else len(text)
+            if "<pre" not in text[opening[1] : end].lower():
+                continue
+        else:
+            end = closing[1] if closing else _implicit_pre_end(node, text, opening[1])
+        covered = end
         yield start, covered
 
 
