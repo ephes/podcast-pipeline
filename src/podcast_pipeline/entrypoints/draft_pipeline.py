@@ -7,6 +7,7 @@ from pathlib import Path
 
 import typer
 
+from podcast_pipeline.asset_candidates_stub import validate_candidate_count
 from podcast_pipeline.entrypoints.draft_candidates import run_draft_candidates
 from podcast_pipeline.entrypoints.summarize_demo import run_summarize_demo
 from podcast_pipeline.summarization_stub import StubSummarizerConfig, load_complete_episode_summary
@@ -246,6 +247,7 @@ def run_draft_pipeline(
     timeout_seconds: float | None = None,
     hosts: list[str] | None = None,
 ) -> None:
+    validate_candidate_count(candidates_per_asset)
     if dry_run:
         if transcript is None:
             typer.echo("--transcript is required for --dry-run", err=True)
