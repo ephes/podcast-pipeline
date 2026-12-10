@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import shlex
@@ -25,7 +26,7 @@ from podcast_pipeline.domain.models import (
     TextFormat,
 )
 from podcast_pipeline.entrypoints.cms_draft import CMS_RECOVERY_MAX_BYTES, parse_cms_draft_state
-from podcast_pipeline.file_inputs import read_workspace_utf8
+from podcast_pipeline.file_inputs import FileByteLimitExceeded, read_workspace_bytes
 from podcast_pipeline.pick_core import (
     custom_selection_format,
     has_conflicting_selection_format,
@@ -34,6 +35,7 @@ from podcast_pipeline.pick_core import (
 )
 from podcast_pipeline.review_loop_engine import LoopOutcome, parse_loop_protocol_state, unique_json_members
 from podcast_pipeline.review_loop_engine import LoopProtocolState as _ProtocolState
+from podcast_pipeline.summarization_stub import load_complete_episode_summary
 from podcast_pipeline.tag_assets import TAG_ASSET_IDS
 from podcast_pipeline.terminal_text import terminal_text
 from podcast_pipeline.workspace_store import EpisodeWorkspaceLayout, WorkspaceStoreError, _parse_yaml_mapping
@@ -43,7 +45,7 @@ MAX_STATUS_TOTAL_BYTES = 32 * 1024 * 1024
 MAX_STATUS_ENTRIES = 10_000
 
 
-class _IncompleteInspection(ValueError):
+class _IncompleteInspection(Exception):
     pass
 
 
@@ -81,6 +83,9 @@ class _Inspection:
         return True
 
     def read_text(self, path: Path, *, max_bytes: int | None = None) -> str:
+        return self.read_bytes(path, max_bytes=max_bytes).decode("utf-8")
+
+    def read_bytes(self, path: Path, *, max_bytes: int | None = None) -> bytes:
         remaining = MAX_STATUS_TOTAL_BYTES - self.bytes_read
         size = path.lstat().st_size
         if max_bytes is not None and size > max_bytes:
@@ -92,17 +97,30 @@ class _Inspection:
         if max_bytes is not None:
             limit = min(limit, max_bytes)
         try:
-            text = read_workspace_utf8(self.layout.root, path.relative_to(self.layout.root), max_bytes=limit)
-        except (OSError, ValueError):
+            data = read_workspace_bytes(self.layout.root, path.relative_to(self.layout.root), max_bytes=limit)
+        except (OSError, ValueError) as exc:
             # Charge the observed size of a refused file, not the whole per-file allowance (best effort under races).
             try:
                 size = max(size, path.lstat().st_size)
             except OSError:
                 pass
             self.bytes_read += min(size, limit)
+            if isinstance(exc, FileByteLimitExceeded) and remaining == limit:
+                raise _IncompleteInspection("cumulative byte limit exceeded") from exc
             raise
-        self.bytes_read += len(text.encode("utf-8"))
-        return text
+        self.bytes_read += len(data)
+        return data
+
+    def summary_bytes(self, path: Path, *, max_bytes: int) -> bytes:
+        try:
+            return self.read_bytes(path, max_bytes=max_bytes)
+        except FileByteLimitExceeded as exc:
+            if MAX_STATUS_FILE_BYTES < max_bytes:
+                raise _IncompleteInspection("per-file byte limit exceeded") from exc
+            raise
+
+    def summary_digest(self, path: Path, *, max_bytes: int) -> str:
+        return hashlib.sha256(self.summary_bytes(path, max_bytes=max_bytes)).hexdigest()
 
     def read_json(self, path: Path, *, control_limit: int | None = None) -> Any:
         text = self.read_text(path, max_bytes=control_limit)
@@ -216,23 +234,20 @@ def _build_checklist(
         ],
     )
 
+    # Generating commands follow redirected directories that status refuses, so repairing them comes first.
+    redirects = _redirected_components(layout)
     transcript_path = layout.transcript_dir / "transcript.txt"
-    transcript_ok = transcript_path.exists()
-    checklist.append(_format_check("transcript/transcript.txt", "ok" if transcript_ok else "missing"))
+    transcript_ok = layout.transcript_dir not in redirects and transcript_path.exists()
+    if layout.transcript_dir in redirects:
+        transcript_status = _redirect_status(layout, redirects[layout.transcript_dir])
+    else:
+        transcript_status = "ok" if transcript_ok else "missing"
+    checklist.append(_format_check("transcript/transcript.txt", transcript_status))
 
     checklist.extend(_chunk_checks(layout, inspection))
 
-    summary_json = layout.episode_summary_json_path()
-    summary_md = layout.episode_summary_markdown_path()
-    summary_html = layout.episode_summary_html_path()
-    summary_ok = summary_json.exists()
-    checklist.extend(
-        [
-            _format_check("summaries/episode/episode_summary.json", "ok" if summary_ok else "missing"),
-            _format_check("summaries/episode/episode_summary.md", "ok" if summary_md.exists() else "missing"),
-            _format_check("summaries/episode/episode_summary.html", "ok" if summary_html.exists() else "missing"),
-        ],
-    )
+    summary_status = _episode_summary_check(layout, inspection, redirects)
+    checklist.append(_format_check("summaries/episode", summary_status))
 
     required_assets = _required_asset_ids()
     candidate_assets = _candidate_assets(layout, inspection)
@@ -265,10 +280,19 @@ def _build_checklist(
         next_steps.append("Fix invalid state.json before updating selections.")
 
     workspace_arg = shlex.quote(str(layout.root))
-    if not transcript_ok:
-        next_steps.append(f"Run `podcast transcribe --workspace {workspace_arg}` to generate the transcript.")
-    if missing_candidates:
-        next_steps.append(f"Run `podcast draft --workspace {workspace_arg}` to generate copy candidates.")
+    if redirects:
+        labels = ", ".join(sorted({f"`{_workspace_label(layout, path)}`" for path in redirects.values()}))
+        next_steps.append(
+            f"Replace {labels} with regular directories inside the workspace (restore the transcript if needed),"
+            f" then run `podcast status --workspace {workspace_arg}` again."
+        )
+    else:
+        if not transcript_ok:
+            next_steps.append(f"Run `podcast transcribe --workspace {workspace_arg}` to generate the transcript.")
+        if summary_status != "ok":
+            next_steps.append(f"Run `podcast draft --workspace {workspace_arg}` to regenerate the episode summary.")
+        elif missing_candidates:
+            next_steps.append(f"Run `podcast draft --workspace {workspace_arg}` to generate copy candidates.")
     if pending_selections:
         next_steps.append(f"Run `podcast pick --workspace {workspace_arg}` to select final copy.")
 
@@ -400,6 +424,56 @@ def _chunk_ids(directory: Path, suffix: str, inspection: _Inspection) -> set[int
             if chunk_id > 0 and digits == f"{chunk_id:04d}":
                 ids.add(chunk_id)
     return ids
+
+
+def _redirected_components(layout: EpisodeWorkspaceLayout) -> dict[Path, Path]:
+    """Map each generated directory to its first existing component that is not a real directory, root-first."""
+    redirects: dict[Path, Path] = {}
+    for directory in (layout.transcript_dir, layout.transcript_chunks_dir, layout.episode_summary_dir):
+        current = layout.root
+        for part in directory.relative_to(layout.root).parts:
+            current /= part
+            try:
+                mode = current.lstat().st_mode
+            except FileNotFoundError:
+                break
+            if not stat.S_ISDIR(mode):
+                redirects[directory] = current
+                break
+    return redirects
+
+
+def _workspace_label(layout: EpisodeWorkspaceLayout, path: Path) -> str:
+    return path.relative_to(layout.root).as_posix()
+
+
+def _redirect_status(layout: EpisodeWorkspaceLayout, component: Path) -> str:
+    return f"inconsistent ({_workspace_label(layout, component)} is not a regular workspace directory)"
+
+
+def _episode_summary_check(
+    layout: EpisodeWorkspaceLayout, inspection: _Inspection, redirects: dict[Path, Path]
+) -> str:
+    """Verify the summary like `podcast draft` does, without probing below a redirected directory."""
+    for directory in (layout.episode_summary_dir, layout.transcript_chunks_dir):
+        if directory in redirects:
+            return _redirect_status(layout, redirects[directory])
+    summary = load_complete_episode_summary(
+        layout, read_bytes=inspection.summary_bytes, digest_file=inspection.summary_digest
+    )
+    if summary is not None:
+        return "ok"
+    if any(
+        os.path.lexists(path)
+        for path in (
+            layout.episode_summary_dir / "complete.json",
+            layout.episode_summary_json_path(),
+            layout.episode_summary_markdown_path(),
+            layout.episode_summary_html_path(),
+        )
+    ):
+        return "inconsistent (completion receipt missing or artifacts do not match)"
+    return "missing"
 
 
 def _chunk_checks(layout: EpisodeWorkspaceLayout, inspection: _Inspection) -> list[str]:

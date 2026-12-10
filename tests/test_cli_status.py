@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import shlex
 from pathlib import Path
 
 import pytest
@@ -230,3 +231,94 @@ def test_status_lists_every_chunk_id_as_wrapped_ranges(tmp_path: Path) -> None:
         f"chunk_{10**18}-chunk_{10**18 + 1}",
     ]
     assert " ".join(line.strip() for line in listed).split(", ") == expected
+
+
+def test_status_verifies_episode_summary_and_guides_repair(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from podcast_pipeline.domain.intermediate_formats import EpisodeSummary
+    from podcast_pipeline.entrypoints import status
+    from podcast_pipeline.summarization_stub import write_episode_summary_artifacts
+    from podcast_pipeline.workspace_store import EpisodeWorkspaceLayout
+
+    layout = EpisodeWorkspaceLayout(root=tmp_path)
+    runner = CliRunner()
+    args = ["status", "--workspace", str(tmp_path)]
+    hint = f"Run `podcast draft --workspace {shlex.quote(str(tmp_path))}` to regenerate the episode summary."
+    assert "summaries/episode: missing" in runner.invoke(app, args).output
+
+    layout.transcript_chunks_dir.mkdir(parents=True)
+    chunks = layout.transcript_chunks_dir / "complete.json"
+    chunks.write_text('{"generation": 1}')
+    summary = EpisodeSummary(summary_markdown="Episode notes")
+    write_episode_summary_artifacts(layout=layout, episode_summary=summary)
+    marker = layout.episode_summary_dir / "complete.json"
+    for artifact in (marker, layout.episode_summary_html_path(), chunks):
+        if artifact == marker:
+            marker.unlink()
+        else:
+            artifact.write_text("changed")
+        result = runner.invoke(app, args)
+        assert result.exit_code == 0, result.output
+        assert "summaries/episode: inconsistent" in result.output
+        assert hint in result.output
+        if artifact == marker:
+            assert not marker.exists()
+        else:
+            assert artifact.read_text() == "changed"
+        write_episode_summary_artifacts(layout=layout, episode_summary=summary)
+        result = runner.invoke(app, args)
+        assert result.exit_code == 0, result.output
+        assert "summaries/episode: ok" in result.output
+        assert hint not in result.output
+
+    total = chunks.stat().st_size + sum(path.stat().st_size for path in layout.episode_summary_dir.iterdir())
+    monkeypatch.setattr(status, "MAX_STATUS_TOTAL_BYTES", total - 1)
+    result = runner.invoke(app, args)
+    assert result.exit_code == 1
+    assert "Status inspection incomplete" in result.output
+    assert "Checklist:" not in result.output
+
+
+def test_status_refuses_redirected_summary_directory(tmp_path: Path) -> None:
+    from podcast_pipeline.domain.intermediate_formats import EpisodeSummary
+    from podcast_pipeline.summarization_stub import write_episode_summary_artifacts
+    from podcast_pipeline.workspace_store import EpisodeWorkspaceLayout
+
+    workspace = tmp_path / "episode"
+    outside = EpisodeWorkspaceLayout(root=tmp_path / "outside")
+    outside.transcript_chunks_dir.mkdir(parents=True)
+    (outside.transcript_chunks_dir / "complete.json").write_text('{"generation": 1}')
+    write_episode_summary_artifacts(layout=outside, episode_summary=EpisodeSummary(summary_markdown="Notes"))
+    layout = EpisodeWorkspaceLayout(root=workspace)
+    layout.transcript_chunks_dir.mkdir(parents=True)
+    (layout.transcript_chunks_dir / "complete.json").write_text('{"generation": 1}')
+    layout.episode_summary_dir.parent.mkdir(parents=True)
+    layout.episode_summary_dir.symlink_to(outside.episode_summary_dir, target_is_directory=True)
+
+    result = CliRunner().invoke(app, ["status", "--workspace", str(workspace)])
+    assert result.exit_code == 0, result.output
+    assert "summaries/episode: inconsistent (summaries/episode is not a regular workspace directory)" in result.output
+    assert "Replace `summaries/episode` with regular directories inside the workspace" in result.output
+    assert "podcast draft" not in result.output
+
+
+@pytest.mark.parametrize("redirected", [("summaries",), ("transcript",), ("summaries", "transcript")])
+def test_status_names_redirected_parents_before_probing_children(tmp_path: Path, redirected: tuple[str, ...]) -> None:
+    workspace = tmp_path / "episode"
+    workspace.mkdir()
+    for name in redirected:
+        (tmp_path / f"outside-{name}").mkdir()
+        (workspace / name).symlink_to(tmp_path / f"outside-{name}", target_is_directory=True)
+
+    result = CliRunner().invoke(app, ["status", "--workspace", str(workspace)])
+    assert result.exit_code == 0, result.output
+    labels = ", ".join(f"`{name}`" for name in sorted(redirected))
+    assert f"Replace {labels} with regular directories inside the workspace" in result.output
+    assert f"podcast status --workspace {shlex.quote(str(workspace))}` again." in result.output
+    assert "podcast draft" not in result.output
+    assert "podcast transcribe" not in result.output
+    if "transcript" in redirected:
+        expected = "transcript/transcript.txt: inconsistent (transcript is not a regular workspace directory)"
+        assert expected in result.output
+    first = "summaries" if "summaries" in redirected else "transcript"
+    assert f"summaries/episode: inconsistent ({first} is not a regular workspace directory)" in result.output
+    assert not any(list((tmp_path / f"outside-{name}").iterdir()) for name in redirected)
