@@ -404,7 +404,7 @@ def test_itunes_few_shot_preserves_keyword_boundaries_before_cap() -> None:
         example_id="rss_1",
         input_text="A",
         output_text="B",
-        keywords=("#-O2", "CI | CD", "Art; Design", "*args", "C++", "Compilers"),
+        keywords=("*", "#-O2", "CI | CD", "Art; Design", "*args", "C++", "Compilers"),
     )
     settings = TagSettings(examples=(record,), max_tags=2)
     (shot,) = tag_few_shots("itunes_keywords", settings=settings, topics=[])

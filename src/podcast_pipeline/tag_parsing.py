@@ -44,6 +44,11 @@ def itunes_keyword_delimiter_error(keywords: Sequence[str]) -> str | None:
 _TAG_SEPARATORS = (",", ";", "|")
 
 
+def fits_comma_separated_example(tag: str) -> bool:
+    """A single-line term must parse as one keyword even at the start of the list."""
+    return not tag.startswith(("-", "*", "#")) and not any(separator in tag for separator in _TAG_SEPARATORS)
+
+
 def _extract_bullet_items(text: str) -> list[str]:
     """Collect list items in source order.
 

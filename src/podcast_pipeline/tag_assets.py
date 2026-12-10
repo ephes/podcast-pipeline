@@ -22,7 +22,7 @@ from podcast_pipeline.agent_cli_config import global_config_path
 from podcast_pipeline.domain.models import AssetKind
 from podcast_pipeline.few_shot_selector import FewShotExampleRecord, load_few_shot_records, select_few_shot_records
 from podcast_pipeline.prompting import FewShotExample
-from podcast_pipeline.tag_parsing import parse_tag_list
+from podcast_pipeline.tag_parsing import fits_comma_separated_example, parse_tag_list
 from podcast_pipeline.workspace_store import WorkspaceStoreError, read_optional_yaml_mapping
 
 TAG_ASSET_IDS: frozenset[str] = frozenset(
@@ -200,7 +200,7 @@ def filter_tags(
             continue
         if len(tokens) > MAX_TAG_WORDS:
             continue
-        if itunes_example and _parse_generated(tag) != [tag]:
+        if itunes_example and not fits_comma_separated_example(tag):
             continue
         seen.add(key)
         kept.append(tag)
