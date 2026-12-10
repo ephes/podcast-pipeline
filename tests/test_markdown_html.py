@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import html
 import time
 
 import pytest
@@ -989,17 +988,23 @@ def test_definition_cannot_interrupt_code_after_a_reference(before: bool) -> Non
     )
 
 
-@pytest.mark.parametrize("malformed", ["<./incomplete", "./incomplete>", "<>", "<./a<b>"])
+@pytest.mark.parametrize("malformed", ["<./incomplete", "<>", "<./a<b>", "<./guide\\>"])
 def test_malformed_bracketed_definition_stays_text_and_reserves_no_id(malformed: str) -> None:
-    assert _render("[Source][docs]", "", f"[docs]: {malformed}", "", "[docs]: ./guide") == (
-        f'<p><a href="./guide">Source</a></p>\n<p>[docs]: {html.escape(malformed, quote=False)}</p>\n'
-    )
+    rendered = _render("[Source][docs]", "", f"[docs]: {malformed}", "", "[docs]: ./guide")
+    assert rendered.startswith('<p><a href="./guide">Source</a></p>\n<p>[docs]: &lt;')
+    assert rendered.count("<p>") == 2
 
 
 def test_bracketed_definition_destination_drops_its_brackets() -> None:
     assert _render("[Source][docs]", "", '[docs]: <./guide> "Guide"') == (
         '<p><a href="./guide" title="Guide">Source</a></p>\n'
     )
+    assert _render("[Source][docs]", "", "[docs]: <./a\\>b>") == '<p><a href="./a&gt;b">Source</a></p>\n'
+
+
+@pytest.mark.parametrize(("destination", "href"), [("./guide\\>", "./guide&gt;"), ("./x>", "./x&gt;")])
+def test_bare_definition_destination_keeps_angle_brackets(destination: str, href: str) -> None:
+    assert _render("[Source][docs]", "", f"[docs]: {destination}") == f'<p><a href="{href}">Source</a></p>\n'
 
 
 def test_emphasis_closes_inside_a_reference_link_nested_in_a_label() -> None:

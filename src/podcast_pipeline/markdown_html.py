@@ -427,10 +427,12 @@ def _is_definition_destination(destination: str) -> bool:
     if any(c.isspace() for c in destination) and not _LINK_TITLE_RE.fullmatch(destination):
         return False
     url, _ = _split_link_title(destination)
-    if url.startswith("<") or url.endswith(">"):
-        # A malformed bracketed URL stays text and reserves no ID.
-        return len(url) > 2 and url.startswith("<") and url.endswith(">") and not any(c in "<>" for c in url[1:-1])
-    return True
+    if not url.startswith("<"):
+        return True
+    # A bracketed URL needs its own unescaped `>` and no other unescaped angle
+    # bracket; a malformed one stays text and reserves no ID.
+    brackets = [pos for pos, char in enumerate(url) if char in "<>" and not _is_escaped(url, pos)]
+    return len(url) > 2 and brackets == [0, len(url) - 1] and url.endswith(">")
 
 
 def _add_list_item(renderer: _BlockRenderer, body: str, indent: int, raw: str) -> bool:
