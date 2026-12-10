@@ -8,8 +8,8 @@ Use these commands to fetch recent episodes and write JSONL files for few-shot s
 - Ensure the `podcast` CLI is available (run `podcast --help`).
 - The RSS importer expects an unnamespaced `<rss>` document root with a direct, unnamespaced
   `<channel>` child. It uses that RSS 2.0 structure even when the root omits `version`.
-  Items need a title and `<description>` or `<content:encoded>` to become examples.
-  Namespaced extension fields such as `<itunes:keywords>` are supported.
+  Only direct, unnamespaced `<item>` children of the first such channel count toward the limit.
+  Each needs an RSS title and a description from `<content:encoded>`, `<encoded>` or `<description>`.
 - Wagtail/CMS endpoints must return a list under `items`, `results`, or `pages`.
 
 ## RSS feed examples

@@ -93,6 +93,34 @@ def test_parse_rss_examples_ignores_foreign_channel_before_real_channel() -> Non
     assert [example.title for example in examples] == ["Episode"]
 
 
+def test_only_direct_rss_items_count_toward_limit() -> None:
+    xml = """<rss xmlns:f="urn:foreign"><channel>
+      <f:item><title>Extension</title><description>Desc</description></f:item>
+      <f:list><item><title>Nested</title><description>Desc</description></item></f:list>
+      <item><f:title>Extension only</f:title><description>Desc</description></item>
+      <item><title>Extension content only</title><f:description>Desc</f:description></item>
+      <item><title>Episode</title><description>Desc</description><guid>first</guid></item>
+    </channel></rss>"""
+    examples = parse_rss_examples(xml, feed_url="https://feed.example/", limit=1)
+    assert [(example.title, example.guid) for example in examples] == [("Episode", "first")]
+
+
+def test_fields_match_module_uris_and_ignore_foreign_names() -> None:
+    xml = """<rss xmlns:f="urn:foreign" xmlns:long="http://purl.org/rss/1.0/modules/content/"
+      xmlns:pod="http://www.itunes.com/dtds/podcast-1.0.dtd" xmlns:a="http://www.w3.org/2005/Atom">
+      <channel><item>
+        <f:title>Other</f:title><title>Episode</title><f:guid>wrong</f:guid><guid>first</guid>
+        <f:link>wrong</f:link><f:pubDate>wrong</f:pubDate><a:published>2026-12-10</a:published>
+        <f:encoded>Other</f:encoded><description>Short</description><long:encoded>Full</long:encoded>
+        <f:summary>Other</f:summary><pod:summary>Summary</pod:summary>
+        <f:keywords>other</f:keywords><pod:keywords>python</pod:keywords>
+      </item></channel></rss>"""
+    example = parse_rss_examples(xml, feed_url="https://feed.example/", limit=1)[0]
+    assert (example.title, example.guid, example.link) == ("Episode", "first", None)
+    assert (example.description_html, example.summary, example.keywords) == ("Full", "Summary", ("python",))
+    assert example.published == "2026-12-10"
+
+
 def test_parse_rss_examples_invalid_xml_raises() -> None:
     with pytest.raises(RssExamplesError, match="invalid XML"):
         parse_rss_examples("<rss", feed_url="https://example.com/feed", limit=5)
@@ -221,7 +249,8 @@ def test_rss_declared_content_preferences_override_document_order(reverse: bool)
     if reverse:
         fields.reverse()
     xml = (
-        '<rss xmlns:content="urn:content" xmlns:itunes="urn:itunes"><channel><item><title>Episode</title>'
+        '<rss xmlns:content="http://purl.org/rss/1.0/modules/content/"'
+        ' xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd"><channel><item><title>Episode</title>'
         + "".join(fields)
         + "</item></channel></rss>"
     )

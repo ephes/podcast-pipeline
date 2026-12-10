@@ -556,10 +556,21 @@ Descriptions may contain plain HTML text/CDATA or mixed XML content. Mixed-conte
 serialization retains the leading text, child order and each child's trailing text
 exactly once, including namespaced children.
 
-Content tag preference takes precedence over document order: `encoded` before
-`description`, `summary` before `subtitle`, and `pubDate`, `published`, `updated`,
-then `date`. Empty values fall back; repeated elements of the same tag retain
-document order. Namespaces continue to match by local name.
+Only direct item children supply fields. The RSS fields `title`, `guid`, `link`,
+`description` and `pubDate` have no namespace. The importer takes the first
+nonempty value in the following preference order. Repeated elements of the same
+qualified name retain document order.
+
+| Output | Elements in preference order |
+| --- | --- |
+| Description HTML | `content:encoded`, `encoded`, `description` |
+| Summary | `itunes:summary`, `atom:summary`, `summary`, `itunes:subtitle`, `subtitle` |
+| Publication date | `pubDate`, `atom:published`, `published`, `atom:updated`, `updated`, `dc:date`, `date` |
+| Keywords | `itunes:keywords`, `keywords` |
+
+Prefixes can vary. The recognized module URIs are `http://purl.org/rss/1.0/modules/content/`
+(Content), `http://www.itunes.com/dtds/podcast-1.0.dtd` (iTunes),
+`http://www.w3.org/2005/Atom` (Atom) and `http://purl.org/dc/elements/1.1/` (Dublin Core).
 
 XML decoding happens once. Childless RSS content is interpreted as the HTML string
 carried by XML escaping or CDATA; mixed-content XML escapes its leading text just
