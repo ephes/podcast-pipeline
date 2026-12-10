@@ -82,12 +82,14 @@ With the `transcribe` or `podcast-transcript` command, set either or both string
 
 ```yaml
 transcription:
-  language: de
+  language: "de"
   prompt: "Jochen, Dominik, django-cast, Voxhelm"
 ```
 
 These flags require podcast-transcript commit `f3a57a7` or later (after 0.2.0).
-Omitted fields use the transcriber's defaults. Language must be nonblank. An empty prompt
+Omitted fields use the transcriber's defaults. Language must be nonblank. Quote the language code:
+episode.yaml is read as YAML 1.1, where an unquoted `no` (Norwegian) becomes the boolean `false` and makes the
+whole file invalid. An empty prompt
 explicitly clears the transcriber's configured prompt. Explicit `--arg` values override each field
 independently. When episode transcription settings are present, the effective flags appear in `transcript/<mode>/provenance.json` under
 `transcription`. Changing the language or prompt invalidates podcast-transcript's cached chunk transcriptions.

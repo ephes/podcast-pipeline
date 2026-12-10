@@ -78,7 +78,7 @@ Notes:
 - The pipeline needs podcast-transcript 0.2.0 or later to find the transcript in its `<name>-<12 hex>/<name>.txt` output
   directory; the `<name>/<name>.txt` layout of earlier releases is still read.
 - With podcast-transcript commit `f3a57a7` or later (after 0.2.0), add
-  `transcription: {language: de, prompt: "Jochen, Dominik, Voxhelm"}` at the top level of
+  `transcription: {language: "de", prompt: "Jochen, Dominik, Voxhelm"}` (quote the language code) at the top level of
   `episode.yaml`. For one run, `--arg=--language --arg=en` overrides the language and keeps the prompt.
 
 ## 3. Draft text assets (draft)
