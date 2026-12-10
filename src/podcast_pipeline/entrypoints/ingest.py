@@ -70,10 +70,15 @@ def _print_track_changes(
     retained_paths = set(retained.values())
     for track in tracks:
         status = "Retained" if track["path"] in retained_paths else "Added"
-        typer.echo(f"{status}: {track['track_id']}  {track['path']}")
+        typer.echo(f"{status}: {_printable(track['track_id'])}  {_printable(track['path'])}")
     for index, track in enumerate(saved_tracks):
         if index not in retained:
-            typer.echo(f"Removed: {track['track_id']}  {track['path']}")
+            typer.echo(f"Removed: {_printable(track['track_id'])}  {_printable(track['path'])}")
+
+
+def _printable(value: object) -> str:
+    # Escape control characters so one track always prints as one line.
+    return "".join(char if char.isprintable() else repr(char)[1:-1] for char in str(value))
 
 
 def _collect_track_paths(media_dir: Path, tracks_glob: str) -> list[Path]:

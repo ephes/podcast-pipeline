@@ -266,3 +266,16 @@ def test_ingest_preview_matches_narrower_reimport(tmp_path: Path) -> None:
     ]
     assert tracks[-1]["role"] == "guest"
     assert (media / "Host.flac").exists()
+
+
+def test_ingest_preview_prints_one_line_per_track(tmp_path: Path) -> None:
+    store = EpisodeWorkspaceStore(tmp_path / "workspace")
+    store.write_episode_yaml({"episode_id": "ep_001"})
+    media = tmp_path / "media"
+    media.mkdir()
+    (media / "Host\nRemoved: x  y.flac").touch()
+
+    args = ["ingest", "--workspace", str(store.layout.root), "--reaper-media-dir", str(media), "--dry-run"]
+    preview = CliRunner().invoke(app, args)
+    assert preview.exit_code == 0, preview.output
+    assert preview.output.splitlines()[1:] == ["Added: host_removed_x_y  Host\\nRemoved: x  y.flac"]
