@@ -152,6 +152,30 @@ def test_normalize_html_collapses_noise() -> None:
     assert normalize_html(raw) == "One&nbsp;two\n\nThree"
 
 
+def test_preformatted_shownotes_survive_rss_to_jsonl(tmp_path: Path) -> None:
+    block = '<PRE class="python" data-label="a > b"><code>if x &lt; &#49;:\n    a()\n\n\n\tb()&nbsp;</code></PRE>'
+    xml = (
+        "<rss><channel><item><title>Code</title><description><![CDATA["
+        f"  Before   code <!--skip-->{block}  between   blocks <pre>    end\t</pre>   after   code  "
+        "]]></description></item></channel></rss>"
+    )
+    examples = parse_rss_examples(xml, feed_url="https://feed.example/", limit=1)
+    output = tmp_path / "rss.jsonl"
+    write_rss_examples_jsonl(examples=examples, output_path=output)
+    assert (
+        json.loads(output.read_text())["output"]
+        == f"Before code {block} between blocks <pre>    end\t</pre> after code"
+    )
+
+
+def test_pre_tag_in_attribute_does_not_change_prose_handling() -> None:
+    assert normalize_html('<p title="<pre>">two   words</p>') == '<p title="<pre>">two words</p>'
+
+
+def test_unclosed_pre_preserves_trailing_whitespace() -> None:
+    assert normalize_html("  Code   follows <pre>    x\n\n\n") == "Code follows <pre>    x\n\n\n"
+
+
 def test_write_rss_examples_jsonl_writes_records(tmp_path: Path) -> None:
     examples = [
         RssEpisodeExample(

@@ -11,6 +11,7 @@ import stat
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from hashlib import sha256
+from html.parser import HTMLParser
 from pathlib import Path
 from time import monotonic
 from typing import Any
@@ -441,15 +442,66 @@ def normalize_text(value: str) -> str:
     return text.strip()
 
 
+class _PreformattedBlocks(HTMLParser):
+    """Locate pre elements in the original HTML without reserializing tags or entities."""
+
+    def __init__(self, source: str) -> None:
+        super().__init__(convert_charrefs=False)
+        self.newlines = re.finditer("\n", source)
+        self.line = 1
+        self.line_start = 0
+        self.depth = 0
+        self.start: int | None = None
+        self.spans: list[tuple[int, int]] = []
+
+    def _offset(self) -> int:
+        line, column = self.getpos()
+        while self.line < line:
+            self.line_start = next(self.newlines).end()
+            self.line += 1
+        return self.line_start + column
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if tag == "pre":
+            if self.depth == 0:
+                self.start = self._offset()
+            self.depth += 1
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag == "pre" and self.start is not None:
+            self.depth -= 1
+            if self.depth == 0:
+                self.spans.append((self.start, self._offset()))
+                self.start = None
+
+
+def _normalize_html_space(text: str) -> str:
+    text = text.replace("\r\n", "\n").replace("\r", "\n").replace("\xa0", " ")
+    return _BLANK_LINES_RE.sub("\n\n", _INLINE_SPACE_RE.sub(" ", text))
+
+
 def normalize_html(value: str) -> str:
-    # XML decoding is already complete. HTML entities must remain text/attribute
-    # syntax; decoding them here could turn quoted examples into active markup.
-    text = value.replace("\r\n", "\n").replace("\r", "\n")
-    text = text.replace("\xa0", " ")
-    text = _remove_html_comments(text)
-    text = _INLINE_SPACE_RE.sub(" ", text)
-    text = _BLANK_LINES_RE.sub("\n\n", text)
-    return text.strip()
+    # XML decoding is complete. Copy HTML entity syntax from the source.
+    text = _remove_html_comments(value)
+    if "<pre" not in text.lower():
+        return _normalize_html_space(text).strip()
+
+    blocks = _PreformattedBlocks(text)
+    try:
+        blocks.feed(text)
+    except (ValueError, AssertionError):
+        # HTMLParser can reject malformed declarations and numeric attribute references.
+        return text
+    parts: list[str] = []
+    pos = 0
+    for start, end in blocks.spans:
+        parts.extend((_normalize_html_space(text[pos:start]), text[start:end]))
+        pos = end
+    if blocks.start is not None:
+        parts.extend((_normalize_html_space(text[pos : blocks.start]), text[blocks.start :]))
+        return "".join(parts).lstrip()
+    parts.append(_normalize_html_space(text[pos:]))
+    return "".join(parts).strip()
 
 
 def _remove_html_comments(text: str) -> str:
