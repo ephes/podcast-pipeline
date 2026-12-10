@@ -240,23 +240,7 @@ def _build_checklist(
 
     checklist.extend(_chunk_checks(layout, inspection))
 
-    summary = load_complete_episode_summary(
-        layout, read_bytes=inspection.summary_bytes, digest_file=inspection.summary_digest
-    )
-    if summary is not None:
-        summary_status = "ok"
-    elif any(
-        os.path.lexists(path)
-        for path in (
-            layout.episode_summary_dir / "complete.json",
-            layout.episode_summary_json_path(),
-            layout.episode_summary_markdown_path(),
-            layout.episode_summary_html_path(),
-        )
-    ):
-        summary_status = "inconsistent (completion receipt missing or artifacts do not match)"
-    else:
-        summary_status = "missing"
+    summary_status, summary_step = _episode_summary_check(layout, inspection)
     checklist.append(_format_check("summaries/episode", summary_status))
 
     required_assets = _required_asset_ids()
@@ -292,8 +276,8 @@ def _build_checklist(
     workspace_arg = shlex.quote(str(layout.root))
     if not transcript_ok:
         next_steps.append(f"Run `podcast transcribe --workspace {workspace_arg}` to generate the transcript.")
-    if summary_status != "ok":
-        next_steps.append(f"Run `podcast draft --workspace {workspace_arg}` to regenerate the episode summary.")
+    if summary_step is not None:
+        next_steps.append(summary_step.format(workspace=workspace_arg))
     elif missing_candidates:
         next_steps.append(f"Run `podcast draft --workspace {workspace_arg}` to generate copy candidates.")
     if pending_selections:
@@ -427,6 +411,36 @@ def _chunk_ids(directory: Path, suffix: str, inspection: _Inspection) -> set[int
             if chunk_id > 0 and digits == f"{chunk_id:04d}":
                 ids.add(chunk_id)
     return ids
+
+
+def _episode_summary_check(layout: EpisodeWorkspaceLayout, inspection: _Inspection) -> tuple[str, str | None]:
+    """Verify the summary like `podcast draft` does, returning the status and its next step (if any)."""
+    regenerate = "Run `podcast draft --workspace {workspace}` to regenerate the episode summary."
+    for directory in (layout.episode_summary_dir, layout.transcript_chunks_dir):
+        # The draft loader follows a redirected directory that status refuses, so regenerating would not help.
+        if os.path.lexists(directory) and not inspection._is_real_directory(directory):
+            label = directory.relative_to(layout.root).as_posix()
+            return (
+                f"inconsistent ({label} is not a regular workspace directory)",
+                f"Replace `{label}` with a regular directory inside the workspace, then run"
+                " `podcast draft --workspace {workspace}` to regenerate the episode summary.",
+            )
+    summary = load_complete_episode_summary(
+        layout, read_bytes=inspection.summary_bytes, digest_file=inspection.summary_digest
+    )
+    if summary is not None:
+        return "ok", None
+    if any(
+        os.path.lexists(path)
+        for path in (
+            layout.episode_summary_dir / "complete.json",
+            layout.episode_summary_json_path(),
+            layout.episode_summary_markdown_path(),
+            layout.episode_summary_html_path(),
+        )
+    ):
+        return "inconsistent (completion receipt missing or artifacts do not match)", regenerate
+    return "missing", regenerate
 
 
 def _chunk_checks(layout: EpisodeWorkspaceLayout, inspection: _Inspection) -> list[str]:
