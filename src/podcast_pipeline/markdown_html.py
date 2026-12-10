@@ -434,7 +434,7 @@ _BACKTICK_RUN_RE = re.compile(r"`+")
 class _InlineScan:
     """Scan state for one `_render_inline` call; it is dropped when the call returns.
 
-    It indexes the unescaped `]` positions once and remembers the earliest start
+    It caches link-label ends and remembers the earliest start
     from which a closer search failed, so many `[` or emphasis openers without a
     closer cost one scan of the text instead of one each.
     """
@@ -444,7 +444,7 @@ class _InlineScan:
         # False in link labels: bare URLs are no tokens there, also for closer scans.
         self.allow_links = allow_links
         self._backticks_by_length: dict[int, list[int]] | None = None
-        self._close_brackets: list[int] | None = None
+        self._label_ends: dict[int, int | None] = {}
         self._failed_from: dict[tuple[str, str], int] = {}
         # `_link_span` results by start index, so an image's `!` and its `[` scan once.
         self.link_spans: dict[int, tuple[int, int] | None] = {}
@@ -465,11 +465,29 @@ class _InlineScan:
         return width, starts[pos] + width if pos < len(starts) else opener.end()
 
     def label_end(self, start: int) -> int | None:
-        """Return the index of the first `]` at or after `start` that is not escaped."""
-        if self._close_brackets is None:
-            self._close_brackets = [m.end() - 1 for m in _UNESCAPED_CLOSE_BRACKET_RE.finditer(self.text)]
-        pos = bisect.bisect_left(self._close_brackets, start)
-        return self._close_brackets[pos] if pos < len(self._close_brackets) else None
+        """Find the first closing bracket outside escapes and inline code."""
+        pos = start
+        pending = [start]
+        while pos < len(self.text):
+            if pos in self._label_ends:
+                end = self._label_ends[pos]
+                break
+            if self.text[pos] == "]":
+                end = pos
+                break
+            if self.text[pos] == "[":
+                # A label starting here will see the same closing bracket.
+                pending.append(pos + 1)
+            if (escaped := _escape_end(self.text, pos)) is not None:
+                pos = escaped
+            elif (token := self.backtick_token(pos)) is not None:
+                pos = token[1]
+            else:
+                pos += 1
+        else:
+            end = None
+        self._label_ends.update(dict.fromkeys(pending, end))
+        return end
 
     def search_failed(self, kind: str, marker: str, start: int) -> bool:
         """Whether a `kind` closer search for `marker` already failed from `start` or earlier."""
@@ -681,10 +699,6 @@ def _link_span(scan: _InlineScan, idx: int) -> tuple[int, int] | None:
         span = None if end is None else (close, end)
     scan.link_spans[idx] = span
     return span
-
-
-# A `]` after an even number of backslashes (none counts), so it is not escaped.
-_UNESCAPED_CLOSE_BRACKET_RE = re.compile(r"(?<!\\)(?:\\\\)*\]")
 
 
 def _is_escaped(text: str, pos: int) -> bool:

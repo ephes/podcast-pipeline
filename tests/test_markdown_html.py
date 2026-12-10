@@ -776,6 +776,10 @@ def test_inline_code_pairs_equal_backtick_runs(markdown: str, expected: str) -> 
     assert _inline(markdown) == expected
 
 
+def test_code_in_link_label_preserves_inner_link_syntax() -> None:
+    assert _inline("[``a`b [docs](/inside)``](/outside)") == '<a href="/outside"><code>a`b [docs](/inside)</code></a>'
+
+
 def test_markdown_hard_break_in_code_span_is_a_space() -> None:
     assert _inline("a `x  \ny` b") == "a <code>x y</code> b"
     assert _inline("a `x\\\ny` b") == "a <code>x\\ y</code> b"
