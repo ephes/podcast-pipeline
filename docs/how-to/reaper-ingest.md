@@ -27,6 +27,17 @@ Notes:
 - `--reaper-media-dir` must exist and point at the Reaper media folder.
 - `--tracks-glob` defaults to `*.flac`.
 
+Before changing the glob, preview the track list with the same media directory and the proposed pattern:
+
+```bash
+podcast ingest --workspace ./workspaces/ep_001 --reaper-media-dir /path/to/ReaperMedia --tracks-glob 'Ada*.flac' --dry-run
+```
+
+The preview lists added and retained tracks in import order with their resulting IDs and relative paths,
+then lists removed tracks with their saved IDs and paths. It leaves the workspace untouched. A removed
+track drops out of the episode configuration when you apply the import. Its audio stays on disk.
+Repeat the command without `--dry-run` to apply it using the files and configuration present at that time.
+
 ## 3. Review `episode.yaml`
 
 `podcast ingest` updates `episode.yaml` with the source directory and discovered tracks:

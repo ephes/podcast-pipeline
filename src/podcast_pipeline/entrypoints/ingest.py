@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import re
+from contextlib import nullcontext
 from pathlib import Path, PurePosixPath
 from typing import Any
 
@@ -19,6 +20,7 @@ def run_ingest(
     workspace: Path,
     reaper_media_dir: Path,
     tracks_glob: str,
+    dry_run: bool = False,
 ) -> None:
     if not tracks_glob.strip():
         raise typer.BadParameter("tracks_glob must be non-empty")
@@ -36,7 +38,15 @@ def run_ingest(
 
     store = EpisodeWorkspaceStore(workspace)
     try:
-        with store.update_episode_yaml() as episode_yaml:
+        context = nullcontext(store.read_episode_yaml()) if dry_run else store.update_episode_yaml()
+        with context as episode_yaml:
+            saved_tracks = episode_yaml.get("tracks", [])
+            tracks, retained = _build_tracks(track_paths, saved_tracks, media_dir)
+            if dry_run:
+                typer.echo(f"Workspace: {workspace}")
+                _print_track_changes(saved_tracks, tracks, retained)
+                return
+
             sources = episode_yaml.get("sources")
             if not isinstance(sources, dict):
                 sources = {}
@@ -44,8 +54,7 @@ def run_ingest(
             sources["reaper_media_dir"] = str(media_dir)
             sources["tracks_glob"] = tracks_glob
             episode_yaml["sources"] = sources
-            existing_tracks = _index_existing_tracks(episode_yaml.get("tracks"), media_dir)
-            episode_yaml["tracks"] = _build_tracks(track_paths, existing_tracks, media_dir)
+            episode_yaml["tracks"] = tracks
     except FileNotFoundError as exc:
         raise typer.BadParameter(f"episode.yaml not found in {workspace}") from exc
     except WorkspaceStoreError as exc:
@@ -55,31 +64,44 @@ def run_ingest(
     typer.echo(f"Tracks: {len(episode_yaml['tracks'])}")
 
 
+def _print_track_changes(
+    saved_tracks: list[dict[str, Any]], tracks: list[dict[str, Any]], retained: dict[int, str]
+) -> None:
+    retained_paths = set(retained.values())
+    for track in tracks:
+        status = "Retained" if track["path"] in retained_paths else "Added"
+        typer.echo(f"{status}: {_printable(track['track_id'])}  {_printable(track['path'])}")
+    for index, track in enumerate(saved_tracks):
+        if index not in retained:
+            typer.echo(f"Removed: {_printable(track['track_id'])}  {_printable(track['path'])}")
+
+
+def _printable(value: object) -> str:
+    # Escape control characters so one track always prints as one line.
+    return "".join(char if char.isprintable() else repr(char)[1:-1] for char in str(value))
+
+
 def _collect_track_paths(media_dir: Path, tracks_glob: str) -> list[Path]:
     # Patterns with several ``**`` segments can yield the same file more than once.
     candidates = {path for path in media_dir.glob(tracks_glob) if path.is_file()}
     return sorted(candidates, key=lambda path: path.as_posix())
 
 
-def _index_existing_tracks(raw_tracks: object, media_dir: Path) -> dict[str, dict[str, Any]]:
-    if not isinstance(raw_tracks, list):
-        return {}
-
+def _index_existing_tracks(entries: list[dict[str, Any]], media_dir: Path) -> dict[str, int]:
     media_dir = media_dir.resolve()
-    entries = [entry for entry in raw_tracks if isinstance(entry, dict)]
-    mapping: dict[str, dict[str, Any]] = {}
+    mapping: dict[str, int] = {}
     # Saved paths (also lexically normalized) win over resolved-path keys, so a saved
     # symlink cannot hide the entry of the file it points to.
-    for entry in entries:
+    for index, entry in enumerate(entries):
         lexical = _lexical_track_path(entry.get("path"), media_dir)
         if lexical is not None:
-            mapping.setdefault(lexical, entry)
-    for entry in entries:
+            mapping.setdefault(lexical, index)
+    for index, entry in enumerate(entries):
         raw_path = entry.get("path")
         if not isinstance(raw_path, str) or not raw_path.strip():
             continue
         for key in _track_path_keys(raw_path.strip(), media_dir):
-            mapping.setdefault(key, entry)
+            mapping.setdefault(key, index)
     return mapping
 
 
@@ -113,17 +135,20 @@ def _safe_resolve_path(path: Path) -> Path | None:
 
 def _build_tracks(
     track_paths: list[Path],
-    existing_tracks: dict[str, dict[str, Any]],
+    saved_tracks: list[dict[str, Any]],
     media_dir: Path,
-) -> list[dict[str, Any]]:
+) -> tuple[list[dict[str, Any]], dict[int, str]]:
+    existing_tracks = _index_existing_tracks(saved_tracks, media_dir)
+    retained: dict[int, Path] = {}
     matches: list[tuple[Path, str, dict[str, Any] | None]] = []
     priority: dict[Path, int] = {}
     for path in track_paths:
         rel_path = path.relative_to(media_dir).as_posix()
         abs_key = path.resolve().as_posix()
-        existing = _find_existing_track(existing_tracks, rel_path, abs_key)
+        index = _find_existing_track(existing_tracks, rel_path, abs_key)
+        existing = saved_tracks[index] if index is not None else None
         matches.append((path, rel_path, existing))
-        if existing is None:
+        if existing is None or index is None:
             continue
         # 0: saved under this very path; 1: reached without a symlink (media_dir is
         # resolved); 2: a symlink alias that only resolves to the saved file.
@@ -132,26 +157,31 @@ def _build_tracks(
         else:
             priority[path] = 1 if abs_key == path.as_posix() else 2
 
+        if index not in retained or priority[path] < priority[retained[index]]:
+            retained[index] = path
+
     used_ids: set[str] = set()
     reserved = _reserve_existing_track_ids(matches, priority, used_ids)
 
     tracks: list[dict[str, Any]] = []
     for path, rel_path, existing in matches:
         track_id = reserved.get(path) or _choose_track_id(existing, path, used_ids)
-        label = _choose_label(existing, path)
-        role = _choose_role(existing)
-        track: dict[str, Any] = {"track_id": track_id, "path": rel_path}
-        if label:
-            track["label"] = label
-        if role:
-            track["role"] = role
-        if existing:
-            for key, value in existing.items():
-                if key in {"track_id", "path", "label", "role"}:
-                    continue
-                track.setdefault(key, value)
-        tracks.append(track)
-    return tracks
+        tracks.append(_track_entry(existing, track_id, rel_path, path))
+    return tracks, {index: path.relative_to(media_dir).as_posix() for index, path in retained.items()}
+
+
+def _track_entry(existing: dict[str, Any] | None, track_id: str, rel_path: str, path: Path) -> dict[str, Any]:
+    track: dict[str, Any] = {"track_id": track_id, "path": rel_path}
+    if label := _choose_label(existing, path):
+        track["label"] = label
+    if role := _choose_role(existing):
+        track["role"] = role
+    if existing:
+        for key, value in existing.items():
+            if key in {"track_id", "path", "label", "role"}:
+                continue
+            track.setdefault(key, value)
+    return track
 
 
 def _lexical_track_path(raw_path: object, media_dir: Path) -> str | None:
@@ -190,10 +220,10 @@ def _reserve_existing_track_ids(
 
 
 def _find_existing_track(
-    existing_tracks: dict[str, dict[str, Any]],
+    existing_tracks: dict[str, int],
     rel_key: str,
     abs_key: str,
-) -> dict[str, Any] | None:
+) -> int | None:
     for key in (rel_key, abs_key, _path_key(rel_key), _path_key(abs_key)):
         existing = existing_tracks.get(key)
         if existing is not None:

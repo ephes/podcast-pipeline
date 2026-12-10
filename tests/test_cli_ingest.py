@@ -229,3 +229,53 @@ def test_reingest_keeps_saved_symlink_id_when_another_symlink_shares_its_target(
 
     tracks = {track["path"]: track["track_id"] for track in store.read_episode_yaml()["tracks"]}
     assert tracks == {"A.flac": "host_02", "B.flac": "host"}
+
+
+def test_ingest_preview_matches_narrower_reimport(tmp_path: Path) -> None:
+    store = EpisodeWorkspaceStore(tmp_path / "workspace")
+    store.write_episode_yaml({"episode_id": "ep_001"})
+    media = tmp_path / "media"
+    media.mkdir()
+    (media / "Host.flac").touch()
+    (media / "Mic-A.wav").touch()
+
+    runner = CliRunner()
+    args = ["ingest", "--workspace", str(store.layout.root), "--reaper-media-dir", str(media), "--tracks-glob"]
+    assert runner.invoke(app, [*args, "*"]).exit_code == 0
+    with store.update_episode_yaml() as episode:
+        episode["tracks"][1].update(path=str(media / "Mic-A.wav"), track_id="guest", role="guest")
+    (media / "Host.wav").touch()  # The added track will reuse the removed track's ID.
+    (media / "Alias.wav").symlink_to(media / "Mic-A.wav")
+    before = store.layout.episode_yaml.read_bytes()
+
+    preview = runner.invoke(app, [*args, "*.wav", "--dry-run"])
+    assert preview.exit_code == 0, preview.output
+    assert store.layout.episode_yaml.read_bytes() == before
+    assert preview.output.splitlines()[1:] == [
+        "Added: guest_02  Alias.wav",
+        "Added: host  Host.wav",
+        "Retained: guest  Mic-A.wav",
+        "Removed: host  Host.flac",
+    ]
+
+    applied = runner.invoke(app, [*args, "*.wav"])
+    assert applied.exit_code == 0, applied.output
+    tracks = store.read_episode_yaml()["tracks"]
+    assert [f"{t['track_id']}  {t['path']}" for t in tracks] == [
+        line.split(": ", 1)[1] for line in preview.output.splitlines() if line.startswith(("Added:", "Retained:"))
+    ]
+    assert tracks[-1]["role"] == "guest"
+    assert (media / "Host.flac").exists()
+
+
+def test_ingest_preview_prints_one_line_per_track(tmp_path: Path) -> None:
+    store = EpisodeWorkspaceStore(tmp_path / "workspace")
+    store.write_episode_yaml({"episode_id": "ep_001"})
+    media = tmp_path / "media"
+    media.mkdir()
+    (media / "Host\nRemoved: x  y.flac").touch()
+
+    args = ["ingest", "--workspace", str(store.layout.root), "--reaper-media-dir", str(media), "--dry-run"]
+    preview = CliRunner().invoke(app, args)
+    assert preview.exit_code == 0, preview.output
+    assert preview.output.splitlines()[1:] == ["Added: host_removed_x_y  Host\\nRemoved: x  y.flac"]
