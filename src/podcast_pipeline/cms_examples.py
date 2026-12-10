@@ -6,7 +6,7 @@ import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from hashlib import sha256
-from http.cookiejar import CookieJar
+from http.cookiejar import CookieJar, DefaultCookiePolicy
 from pathlib import Path
 from typing import Any
 
@@ -166,11 +166,11 @@ def _fetch_pages(client: httpx.Client, api_url: str, limit: int, mapping: CmsFie
     examples: list[CmsEpisodeExample] = []
     remaining_bytes = _MAX_CMS_RESPONSE_BYTES
     seen_pages: set[bytes] = set()
-    cookies_by_host: dict[str, CookieJar] = {}
+    cookie_jars: dict[str, CookieJar] = {}
     headers = {"Accept-Encoding": "identity"}
     request = client.build_request("GET", httpx.URL(api_url).copy_set_param("limit", limit), headers=headers)
     for _ in range(_MAX_CMS_PAGES):
-        body, effective_request = _read_cms_response(client, request, remaining_bytes, cookies_by_host)
+        body, effective_request = _read_cms_response(client, request, remaining_bytes, cookie_jars)
         remaining_bytes -= len(body)
         payload = _decode_cms_json(body)
         items = _extract_items(payload)
@@ -282,7 +282,7 @@ def _check_cms_depth(payload: Any) -> None:
 
 
 def _read_cms_response(
-    client: httpx.Client, request: httpx.Request, byte_limit: int, cookies_by_host: dict[str, CookieJar]
+    client: httpx.Client, request: httpx.Request, byte_limit: int, cookie_jars: dict[str, CookieJar]
 ) -> tuple[bytes, httpx.Request]:
     # Automatic redirects would read intermediate bodies outside the fetch budget.
     for _ in range(_MAX_CMS_REDIRECTS + 1):
@@ -292,8 +292,13 @@ def _read_cms_response(
         auth = httpx.BasicAuth(url.username, url.password) if url.username or url.password else None
         if url.userinfo:
             request.url = url.copy_with(username="", password="")
-        # Select the actual host's jar even when the redirect request already has cookies.
-        client.cookies = cookies_by_host.setdefault(url.host, CookieJar())
+        # CookieJar aliases a single-label host to <host>.local. Isolate those
+        # hosts, while fully qualified names share standard Domain cookies.
+        scope = url.host if "." not in url.host else ""
+        if scope not in cookie_jars:
+            policy = DefaultCookiePolicy(strict_ns_domain=DefaultCookiePolicy.DomainStrictNonDomain)
+            cookie_jars[scope] = CookieJar(policy)
+        client.cookies = cookie_jars[scope]
         request.headers.pop("Cookie", None)
         client.cookies.set_cookie_header(request)
         response = client.send(request, stream=True, auth=auth)

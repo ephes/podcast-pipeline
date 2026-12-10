@@ -349,6 +349,27 @@ def test_pagination_continues_at_redirect_target_with_effective_offset(
     assert all(example.api_url == f"https://{source}/alias" for example in examples)
 
 
+def test_redirect_shares_explicit_domain_cookie_with_subdomain(monkeypatch: pytest.MonkeyPatch) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.host == "cms.example":
+            return httpx.Response(
+                302,
+                headers={
+                    "Location": "https://cdn.cms.example/pages",
+                    "Set-Cookie": "shared=test; Domain=cms.example; Path=/; Secure",
+                },
+            )
+        assert request.headers.get("cookie") == "shared=test"
+        return httpx.Response(200, stream=httpx.ByteStream(b'[{"title":"Episode","description":"Notes"}]'))
+
+    client_class = httpx.Client
+    monkeypatch.setattr(
+        cms_examples.httpx, "Client", lambda **kw: client_class(**kw, transport=httpx.MockTransport(handler))
+    )
+    examples = cms_examples.fetch_cms_examples(api_url="https://cms.example/alias", limit=1)
+    assert [example.title for example in examples] == ["Episode"]
+
+
 def test_schemeless_cms_url_has_content_free_error(tmp_path: Path) -> None:
     result = CliRunner().invoke(
         app,
