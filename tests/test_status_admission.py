@@ -143,3 +143,21 @@ def test_status_counts_only_regular_workspace_artifacts(
     assert "transcript/chunks/*.txt: ok (1 file(s))" in result.output
     assert "copy/candidates: ok" in result.output
     assert "needs pick: description" in result.output
+
+
+def test_status_invalid_cms_and_shared_budget(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    state = '{"episode_id":"ep","root_dir":"."}'
+    (tmp_path / "state.json").write_text(state)
+    cms = tmp_path / "cms/draft.json"
+    cms.parent.mkdir()
+    cms.write_text('{"base_url":"https://example.org","episode_id":false}')
+    args = ["status", "--workspace", str(tmp_path)]
+    result = CliRunner().invoke(app, args)
+    assert result.exit_code == 0
+    assert "cms/draft.json: invalid" in result.output
+    assert "cms-publish" not in result.output
+    monkeypatch.setattr(status, "MAX_STATUS_TOTAL_BYTES", len(state) + cms.stat().st_size - 1)
+    result = CliRunner().invoke(app, args)
+    assert result.exit_code == 1
+    assert "inspection incomplete" in result.output
+    assert "Checklist:" not in result.output

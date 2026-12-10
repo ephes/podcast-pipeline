@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import shlex
 import stat
 from collections.abc import Iterator
 from dataclasses import dataclass
@@ -12,6 +13,8 @@ from typing import Any
 import typer
 
 from podcast_pipeline.agent_cli_config import collect_agent_cli_issues
+from podcast_pipeline.cms_api import CmsApiError
+from podcast_pipeline.control_json import load_control_json
 from podcast_pipeline.domain.models import (
     AssetKind,
     EpisodeWorkspace,
@@ -19,6 +22,7 @@ from podcast_pipeline.domain.models import (
     ReviewIssue,
     TextFormat,
 )
+from podcast_pipeline.entrypoints.cms_draft import CMS_RECOVERY_MAX_BYTES, parse_cms_draft_state
 from podcast_pipeline.file_inputs import read_workspace_utf8
 from podcast_pipeline.pick_core import (
     custom_selection_format,
@@ -74,12 +78,14 @@ class _Inspection:
                 return False
         return True
 
-    def read_text(self, path: Path) -> str:
+    def read_text(self, path: Path, *, max_bytes: int | None = None) -> str:
         remaining = MAX_STATUS_TOTAL_BYTES - self.bytes_read
         size = path.lstat().st_size
         if size > remaining:
             raise _IncompleteInspection("cumulative byte limit exceeded")
         limit = min(MAX_STATUS_FILE_BYTES, remaining)
+        if max_bytes is not None:
+            limit = min(limit, max_bytes)
         try:
             text = read_workspace_utf8(self.layout.root, path.relative_to(self.layout.root), max_bytes=limit)
         except (OSError, ValueError):
@@ -93,8 +99,13 @@ class _Inspection:
         self.bytes_read += len(text.encode("utf-8"))
         return text
 
-    def read_json(self, path: Path) -> Any:
-        raw = json.loads(self.read_text(path), object_pairs_hook=unique_json_members)
+    def read_json(self, path: Path, *, control_limit: int | None = None) -> Any:
+        text = self.read_text(path, max_bytes=control_limit)
+        raw = (
+            load_control_json(text)
+            if control_limit is not None
+            else json.loads(text, object_pairs_hook=unique_json_members)
+        )
         _check_json_depth(raw)
         return raw
 
@@ -253,27 +264,63 @@ def _build_checklist(
     if state_error is not None:
         next_steps.append("Fix invalid state.json before updating selections.")
 
-    if not transcript_ok:
-        next_steps.append(f"Add a transcript at {transcript_path}.")
-    else:
-        if chunk_text_count == 0 or chunk_meta_count == 0:
-            next_steps.append(f"Generate transcript chunks under {layout.transcript_chunks_dir}.")
-        if summary_json.exists() is False:
-            next_steps.append(f"Generate episode summaries under {layout.episode_summary_dir}.")
-
+    workspace_arg = shlex.quote(str(layout.root))
+    if not transcript_ok and not (chunk_text_count and chunk_meta_count):
+        next_steps.append(f"Run `podcast transcribe --workspace {workspace_arg}` to generate the transcript.")
     if missing_candidates:
-        if summary_ok:
-            next_steps.append(f"Run `podcast draft-candidates --workspace {layout.root}` to create copy candidates.")
-        else:
-            next_steps.append("Create episode summaries before drafting copy candidates.")
-
+        next_steps.append(f"Run `podcast draft --workspace {workspace_arg}` to generate copy candidates.")
     if pending_selections:
-        if missing_candidates:
-            next_steps.append("Select copy once candidate drafts are available.")
-        else:
-            next_steps.append(f"Run `podcast pick --workspace {layout.root}` to select final copy.")
+        next_steps.append(f"Run `podcast pick --workspace {workspace_arg}` to select final copy.")
 
+    production, needs_produce = _production_status(workspace_state, state_error)
+    checklist.append(_format_check("Auphonic", production))
+    if needs_produce:
+        next_steps.append(
+            f"After selecting copy, run `podcast produce --workspace {workspace_arg}` for Auphonic outputs."
+        )
+
+    cms_line, cms_step = _cms_status(inspection, workspace_arg)
+    checklist.append(_format_check("cms/draft.json", cms_line))
+    next_steps.append(cms_step)
     return _dedupe_lines(checklist), _dedupe_lines(next_steps)
+
+
+def _production_status(state: EpisodeWorkspace | None, state_error: str | None) -> tuple[str, bool]:
+    uuid = state.auphonic_production_uuid if state else None
+    record = next((r for r in state.auphonic_productions if r.uuid == uuid), None) if state else None
+    downloaded = record.outputs_downloaded_at if record else None
+    if state_error:
+        production = "unknown (state.json invalid)"
+    elif uuid:
+        last_state = record.last_known_state if record else None
+        production = (
+            f"uuid={uuid}, last_known_state={last_state or 'unknown'}, "
+            f"outputs_downloaded_at={downloaded.isoformat() if downloaded else 'unknown'}"
+        )
+    else:
+        production = "no production recorded"
+    return production, not downloaded and not state_error
+
+
+def _cms_status(inspection: _Inspection, workspace_arg: str) -> tuple[str, str]:
+    draft_step = f"Run `podcast cms-draft --workspace {workspace_arg}` after preparing the audio and copy."
+    try:
+        data = inspection.read_json(inspection.layout.cms_draft_json, control_limit=CMS_RECOVERY_MAX_BYTES)
+        draft = parse_cms_draft_state(data)
+    except _IncompleteInspection:
+        raise
+    except FileNotFoundError:
+        return "missing", draft_step
+    except (OSError, ValueError, RecursionError, CmsApiError):
+        return "invalid", "Check cms/draft.json before continuing the CMS workflow."
+
+    fields = (
+        f"episode_id={draft.episode_id or 'none'}, audio_attached={str(draft.audio_attached).lower()}, "
+        f"transcript_pending={str(draft.transcript_pending).lower()}"
+    )
+    if draft.episode_id and draft.audio_attached and not draft.transcript_pending:
+        return fields, f"After checking the draft in Wagtail, use `podcast cms-publish --workspace {workspace_arg}`."
+    return fields, draft_step
 
 
 def _load_workspace_state(

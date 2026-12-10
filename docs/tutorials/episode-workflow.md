@@ -895,6 +895,19 @@ retrying. Checkpoint recovery instructions omit remote edit URLs too.
 
 ## Inspect workspace status
 
+Follow the commands under **Next steps** for your workspace. Use `podcast transcribe` for
+a missing transcript, `podcast draft` to generate episode copy, and `podcast pick` to select
+it. Each command takes `--workspace <episode>`. The separate `draft-candidates` command
+generates placeholder text for testing.
+
+Status shows the current Auphonic UUID, last known state and recorded download time from
+`state.json`. Use `podcast produce` to start or resume production. The CMS line shows the
+episode ID, audio attachment flag and pending transcript flag from `cms/draft.json`.
+Use `podcast cms-draft` to create or finish the draft. Check the preview and any manual
+steps in Wagtail before running `podcast cms-publish`. These lines describe local records.
+Status never contacts either service. A malformed CMS checkpoint is marked invalid and the
+rest of the checklist is still available. Its 64 KiB limit and the shared inspection budget apply.
+
 `podcast status --workspace <episode>` is read-only. Status JSON must be coherent regular UTF-8
 workspace files (no symlink components), at most 8 MiB each and 64 JSON container levels deep.
 An inspection admits at most 10,000 directory entries (including ignored names and repeated scans)

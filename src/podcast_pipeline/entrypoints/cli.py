@@ -306,7 +306,7 @@ def draft_candidates(
         typer.Option("--candidates", "-n", min=1, max=MAX_CANDIDATES_PER_ASSET, help="Candidates per asset (1–10)."),
     ] = 3,
 ) -> None:
-    """Generate N candidate assets from episode summary + chapters."""
+    """Generate stub candidates for testing. Use podcast draft for episode copy."""
     from podcast_pipeline.entrypoints.draft_candidates import run_draft_candidates
 
     run_draft_candidates(
