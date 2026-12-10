@@ -321,8 +321,9 @@ def test_empty_foreign_templates_do_not_extend_preformatted_spans(source: str, e
     assert normalize_html(source) == expected
 
 
-def test_open_pre_keeps_discarded_source_inside_an_unclosed_template() -> None:
-    source = "<pre><template><!DOCTYPE    html>"
+@pytest.mark.parametrize("parent", ["", "<table>"])
+def test_open_pre_keeps_discarded_source_inside_an_unclosed_template(parent: str) -> None:
+    source = parent + "<pre><template><!DOCTYPE    html>"
     assert normalize_html(source) == source
 
 

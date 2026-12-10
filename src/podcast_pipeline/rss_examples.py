@@ -458,7 +458,21 @@ def _template_contains_pre(body: str) -> bool:
     return bool(HTMLParser(visible, is_fragment=True).tags("pre"))
 
 
-def _implicit_pre_end(node: Node, text: str, opening_end: int) -> int:
+def _templates_closed_at_eof(text: str, templates: list[Node]) -> set[int]:
+    if all(node.end_tag_range is not None for node in templates):
+        return set()
+    # Ask the parser which template would consume a closing tag at EOF. An
+    # empty serialized body cannot distinguish discarded source from an empty
+    # foreign element. Nested HTML templates belong to their own fragment.
+    probe = HTMLParser(text + "</template>", is_fragment=True, positions=True)
+    return {
+        span[0]
+        for node in probe.tags("template")
+        if (span := node.source_range) and node.end_tag_range and node.end_tag_range[0] == len(text)
+    }
+
+
+def _implicit_pre_end(node: Node, text: str, opening_end: int, open_templates: set[int]) -> int:
     ancestor = node
     while True:
         sibling = ancestor.next
@@ -479,7 +493,11 @@ def _implicit_pre_end(node: Node, text: str, opening_end: int) -> int:
     newline = re.match(r"\r\n?|\n", text[opening_end : opening_end + 2])
     end = opening_end + (newline.end() if newline else 0)
     for child in node.traverse(include_text=True):
-        if child.end_tag_range is None and _inert_body(child):
+        if (
+            child.end_tag_range is None
+            and child.source_range
+            and (child.source_range[0] in open_templates or _inert_body(child))
+        ):
             return len(text)
         for span in (child.source_range, child.end_tag_range):
             if span:
@@ -491,7 +509,9 @@ def _html_pre_spans(text: str) -> Iterator[tuple[int, int]]:
     document = HTMLParser(text, is_fragment=True, positions=True)
     # Template bodies are inert source markup, separate from rendered prose.
     # Preserve the complete template when it contains preformatted examples.
-    elements = document.tags("pre") + document.tags("template")
+    templates = document.tags("template")
+    open_templates = _templates_closed_at_eof(text, templates)
+    elements = document.tags("pre") + templates
     candidates = sorted((node.source_range[0], i, node) for i, node in enumerate(elements) if node.source_range)
     covered = 0
     for start, _, node in candidates:
@@ -505,7 +525,7 @@ def _html_pre_spans(text: str) -> Iterator[tuple[int, int]]:
                 continue
             end = closing[1] if closing else len(text)
         else:
-            end = closing[1] if closing else _implicit_pre_end(node, text, opening[1])
+            end = closing[1] if closing else _implicit_pre_end(node, text, opening[1], open_templates)
         covered = end
         yield start, covered
 
