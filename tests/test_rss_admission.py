@@ -186,3 +186,31 @@ def test_snapshot_cannot_be_output(tmp_path: Path, alias: str) -> None:
         )
     assert output.samefile(snapshot)
     assert snapshot.read_text() == xml
+
+
+@pytest.mark.parametrize("charset", [None, "utf-8"])
+def test_misencoded_feed_preserves_export_in_both_modes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, charset: str | None
+) -> None:
+    payload = ("<rss><channel>" + ITEM + "</channel></rss>").encode().replace(b"One", b"caf\xe9")
+    snapshot, output = tmp_path / "feed.xml", tmp_path / "out.jsonl"
+    snapshot.write_bytes(payload)
+    output.write_bytes(b"old corpus")
+    content_type = "application/rss+xml" + (f"; charset={charset}" if charset else "")
+
+    def serve(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, headers={"Content-Type": content_type}, stream=httpx.ByteStream(payload))
+
+    client = httpx.AsyncClient
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kw: client(transport=httpx.MockTransport(serve), **kw))
+    for source in (None, snapshot):
+        with pytest.raises(typer.BadParameter, match="invalid XML|charset or encoding"):
+            run_rss_examples(
+                feed_file=source,
+                feed_charset=charset if source else None,
+                feed_url="https://feed.test/rss",
+                output=output,
+                limit=1,
+                timeout_seconds=2,
+            )
+        assert output.read_bytes() == b"old corpus"

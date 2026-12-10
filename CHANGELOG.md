@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Export a saved RSS snapshot offline with `podcast rss-examples --feed-file feed.xml --feed-url URL`. The original feed URL keeps example IDs stable. Both modes honor the XML encoding when no HTTP charset is supplied. Use `--feed-charset` to reproduce an explicit HTTP charset offline.
+- Export a saved RSS snapshot offline with `podcast rss-examples --feed-file feed.xml --feed-url URL`. The original feed URL keeps example IDs stable. Both modes honor the XML encoding when no HTTP charset is supplied. Use `--feed-charset` to reproduce an explicit HTTP charset offline. Online imports previously replaced undecodable bytes with U+FFFD. Both modes now reject misencoded feeds and preserve the previous corpus.
 
 - In the terminal, `podcast pick` accepts `v N` to read candidate N a page at a time before choosing.
 
