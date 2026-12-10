@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Re-importing Reaper media preserves existing track IDs when a newly added filename generates the same ID. Ingest lists a file once when the tracks glob matches its path more than once (for example `**/set/**/*.flac` on Python 3.14).
+
 - `podcast status` guides transcription, drafting and selection, then shows the recorded Auphonic production and CMS draft with their next commands. The CLI help identifies `draft-candidates` as a stub.
 
 - Find the transcript of podcast-transcript 0.2.0 and later again. Since 0.2.0 it writes `<name>-<12 hex>/<name>.txt`, so `podcast transcribe` with `--command transcribe` (also with Voxhelm) ended with "Missing transcript output" after a complete transcription. The pipeline now reads that layout, including names cut to 200 bytes and umlauts, and reads the `<stem>/<stem>.txt` layout of earlier releases only when the new one has no output. No output, or more than one output in the new layout, now fails with an error naming the cache directory instead of a bare "Missing transcript output". A symlinked `.podcast-transcript` or `<hash>` cache directory, or a symlink directly inside `<hash>`, is refused before podcast-transcript runs; a symlinked `<name>.txt` is never imported. The episode workflow tutorial names podcast-transcript 0.2.0 as the minimum and notes that `--language` needs a later release; with 0.2.0 use `TRANSCRIPT_LANGUAGE`.

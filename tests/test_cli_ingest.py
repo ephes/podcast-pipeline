@@ -49,51 +49,79 @@ def test_cli_ingest_updates_episode_yaml(tmp_path: Path) -> None:
     assert [track["track_id"] for track in tracks] == ["mic_a", "mic_a_02"]
 
 
-def test_cli_ingest_preserves_existing_track_metadata(tmp_path: Path) -> None:
-    runner = CliRunner()
-    workspace = tmp_path / "workspace"
-    workspace.mkdir()
-
-    store = EpisodeWorkspaceStore(workspace)
+@pytest.mark.parametrize("absolute_path", [False, True])
+def test_cli_reingest_reserves_matching_track_ids(tmp_path: Path, absolute_path: bool) -> None:
+    store = EpisodeWorkspaceStore(tmp_path / "workspace")
+    media = tmp_path / "media"
+    media.mkdir()
+    original = media / "Mic-A.flac"
+    original.touch()
+    (media / "Mic A.flac").touch()
+    saved = {"track_id": "mic_a", "label": "Host", "role": "host", "channel": 1}
     store.write_episode_yaml(
         {
             "episode_id": "ep_001",
             "tracks": [
-                {
-                    "track_id": "host_main",
-                    "path": "Mic A.flac",
-                    "label": "Host",
-                    "role": "host",
-                    "channel": 1,
-                },
+                {**saved, "path": str(original) if absolute_path else original.name},
+                {"path": "missing.flac", "track_id": "mic_a_02"},
             ],
-        },
+        }
     )
 
-    reaper_dir = tmp_path / "reaper"
-    reaper_dir.mkdir()
-    (reaper_dir / "Mic A.flac").write_text("a", encoding="utf-8")
+    expected = [
+        {"path": "Mic A.flac", "track_id": "mic_a_02", "label": "Mic A"},
+        {**saved, "path": original.name},
+    ]
+    for _ in range(2):
+        result = CliRunner().invoke(
+            app, ["ingest", "--workspace", str(store.layout.root), "--reaper-media-dir", str(media)]
+        )
+        assert result.exit_code == 0, result.output
+        assert store.read_episode_yaml()["tracks"] == expected
 
-    result = runner.invoke(
-        app,
-        [
-            "ingest",
-            "--workspace",
-            str(workspace),
-            "--reaper-media-dir",
-            str(reaper_dir),
-        ],
-    )
 
-    assert result.exit_code == 0, result.stdout
+def test_reingest_repairs_duplicate_id_without_taking_an_existing_suffix(tmp_path: Path) -> None:
+    store = EpisodeWorkspaceStore(tmp_path / "workspace")
+    media = tmp_path / "media"
+    media.mkdir()
+    tracks = [
+        {"path": "C.flac", "track_id": "host__mic_02"},
+        {"path": "B.flac", "track_id": "host__mic"},
+        {"path": "A.flac", "track_id": "host__mic"},
+    ]
+    for track in tracks:
+        (media / track["path"]).touch()
+    store.write_episode_yaml({"episode_id": "ep_001", "tracks": tracks})
+    for _ in range(2):
+        run_ingest(workspace=store.layout.root, reaper_media_dir=media, tracks_glob="*.flac")
+        assert [track["track_id"] for track in store.read_episode_yaml()["tracks"]] == [
+            "host__mic",
+            "host__mic_03",
+            "host__mic_02",
+        ]
 
-    updated = store.read_episode_yaml()
-    track = updated["tracks"][0]
-    assert track["track_id"] == "host_main"
-    assert track["path"] == "Mic A.flac"
-    assert track["label"] == "Host"
-    assert track["role"] == "host"
-    assert track["channel"] == 1
+
+def test_reingest_lists_a_file_once_when_the_glob_matches_it_twice(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = EpisodeWorkspaceStore(tmp_path / "workspace")
+    media = tmp_path / "media"
+    (media / "set" / "set").mkdir(parents=True)
+    (media / "set" / "set" / "Ada.flac").touch()
+    store.write_episode_yaml({"episode_id": "ep_001", "tracks": [{"path": "set/set/Ada.flac", "track_id": "ada"}]})
+    # Python 3.14 yields this file twice for the pattern; older versions deduplicate it.
+    real_glob = Path.glob
+
+    def glob_twice(self: Path, pattern: str) -> list[Path]:
+        matches = list(real_glob(self, pattern))
+        return matches + matches if self == media.resolve() else matches
+
+    monkeypatch.setattr(Path, "glob", glob_twice)
+
+    run_ingest(workspace=store.layout.root, reaper_media_dir=media, tracks_glob="**/set/**/*.flac")
+
+    tracks = store.read_episode_yaml()["tracks"]
+    assert [(track["track_id"], track["path"]) for track in tracks] == [("ada", "set/set/Ada.flac")]
 
 
 def test_cli_ingest_no_matches_preserves_yaml_bytes(tmp_path: Path) -> None:

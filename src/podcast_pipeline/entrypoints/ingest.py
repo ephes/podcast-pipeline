@@ -56,9 +56,9 @@ def run_ingest(
 
 
 def _collect_track_paths(media_dir: Path, tracks_glob: str) -> list[Path]:
-    candidates = [path for path in media_dir.glob(tracks_glob) if path.is_file()]
-    candidates.sort(key=lambda path: path.as_posix())
-    return candidates
+    # Patterns with several ``**`` segments can yield the same file more than once.
+    candidates = {path for path in media_dir.glob(tracks_glob) if path.is_file()}
+    return sorted(candidates, key=lambda path: path.as_posix())
 
 
 def _index_existing_tracks(raw_tracks: object, media_dir: Path) -> dict[str, dict[str, Any]]:
@@ -112,13 +112,22 @@ def _build_tracks(
     existing_tracks: dict[str, dict[str, Any]],
     media_dir: Path,
 ) -> list[dict[str, Any]]:
-    tracks: list[dict[str, Any]] = []
+    matches = []
+    reserved: dict[Path, str] = {}
     used_ids: set[str] = set()
     for path in track_paths:
         rel_path = path.relative_to(media_dir).as_posix()
         abs_key = path.resolve().as_posix()
         existing = _find_existing_track(existing_tracks, rel_path, abs_key)
-        track_id = _choose_track_id(existing, path, used_ids)
+        matches.append((path, rel_path, existing))
+        raw_id = existing.get("track_id") if existing is not None else None
+        if isinstance(raw_id, str) and _TRACK_ID_RE.fullmatch(raw_id) and raw_id not in used_ids:
+            reserved[path] = raw_id
+            used_ids.add(raw_id)
+
+    tracks: list[dict[str, Any]] = []
+    for path, rel_path, existing in matches:
+        track_id = reserved.get(path) or _choose_track_id(existing, path, used_ids)
         label = _choose_label(existing, path)
         role = _choose_role(existing)
         track: dict[str, Any] = {"track_id": track_id, "path": rel_path}
@@ -156,7 +165,7 @@ def _choose_track_id(
     if existing is not None:
         raw = existing.get("track_id")
         if isinstance(raw, str) and raw.strip():
-            candidate = _sanitize_track_id(raw)
+            candidate = raw if _TRACK_ID_RE.fullmatch(raw) else _sanitize_track_id(raw)
     if candidate is None:
         parsed = _parse_person_number(path.stem)
         if parsed is not None:
