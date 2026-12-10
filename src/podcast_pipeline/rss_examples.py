@@ -443,15 +443,20 @@ def normalize_text(value: str) -> str:
 
 
 # Scan source offsets only. A quoted attribute can contain any apparent tag.
-_TAG_OPEN = re.compile(r"<(!\[CDATA\[|[!?]|/?[a-zA-Z][^\t\n\f\r />]*)")
+_TAG_OPEN = re.compile(
+    r"<!\[CDATA\[.*?(?:\]\]>|\Z)"  # literal section
+    r"|<(?:[!?]|/(?![a-zA-Z]))[^>]*>?"  # declaration or bogus comment
+    r"|<(/?[a-zA-Z][^\t\n\f\r />]*)",
+    re.DOTALL,
+)
 # Consume attribute values as units so a '>' inside quotes cannot end the tag.
 _TAG_END = re.compile(
     r"""
     (?:
-        [^=>]++                          # tag syntax before a value or the end
+        [^=/>]++ | /(?!>)                # tag syntax before a value or the end
         | = [\t\n\f\r ]*+
           (?: "[^"]*+(?:"|\Z) | '[^']*+(?:'|\Z) | [^\t\n\f\r >]*+ )
-    )*+ >
+    )*+ (/?) >
     """,
     re.VERBOSE,
 )
@@ -464,22 +469,20 @@ _LITERAL_END = {
 def _pre_tags(text: str) -> Iterator[tuple[str, int]]:
     pos = 0
     while match := _TAG_OPEN.search(text, pos):
-        tag = match[1].lower()
-        if tag in {"![cdata[", "!", "?"}:
-            delimiter = "]]>" if tag == "![cdata[" else ">"
-            end = text.find(delimiter, match.end())
-            if end < 0:
-                break
-            pos = end + len(delimiter)
+        pos = match.end()
+        if match[1] is None:
             continue
+        tag = match[1].lower()
         tag_end = _TAG_END.match(text, match.end())
         if tag_end is None:
             break
         pos = tag_end.end()
-        if tag == "pre":
-            yield tag, match.start()
-        elif tag == "/pre":
+        if tag == "/pre":
             yield tag, pos
+        elif tag_end[1]:
+            continue  # An empty XML element has no content to scan.
+        elif tag == "pre":
+            yield tag, match.start()
         elif tag == "plaintext":
             break
         elif tag in _LITERAL_END:

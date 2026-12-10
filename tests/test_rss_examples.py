@@ -202,6 +202,20 @@ def test_literal_end_tags_do_not_cut_pre_short(inner: str) -> None:
     assert normalize_html(f"  <![unknown]>  {block}   after") == f"<![unknown]> {block} after"
 
 
+def test_empty_svg_title_in_mixed_rss_leaves_following_pre_visible() -> None:
+    xml = (
+        "<rss><channel><item><title>T</title><description><svg><title/></svg>"
+        "<pre>    code</pre></description></item></channel></rss>"
+    )
+    example = parse_rss_examples(xml, feed_url="https://feed.example/", limit=1)[0]
+    assert example.description_html.endswith("<pre>    code</pre>")
+
+
+def test_apparent_pre_end_inside_bogus_comment_is_literal() -> None:
+    block = "<pre>one</0 </pre>\n    two</pre>"
+    assert normalize_html(block) == block
+
+
 def test_unclosed_pre_preserves_trailing_whitespace() -> None:
     assert normalize_html("  Code   follows <pre>    x\n\n\n") == "Code follows <pre>    x\n\n\n"
 
