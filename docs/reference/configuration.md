@@ -583,7 +583,7 @@ including inside nested `<code>`. In HTML strings (including RSS CDATA), an iner
 In mixed-content RSS XML, only the `<pre>` itself receives this treatment.
 If an unclosed `<pre>` is misplaced inside a malformed HTML table, parser recovery
 can reorder the elements. When that leaves no reliable source boundary, the export
-preserves the rest of the field verbatim, including any prose after the code. Surrounding prose still has redundant whitespace collapsed. Existing example
+keeps the whitespace in the remaining content after comment removal, including any prose after the code. Surrounding prose still has redundant whitespace collapsed. Existing example
 exports with decoded markup should be regenerated from the feed.
 
 CMS example descriptions and shownotes use this same HTML normalizer and retain

@@ -462,11 +462,10 @@ def _implicit_pre_end(node: Node, opening_end: int, eof: int) -> int:
     """Find the following source boundary for a pre without an explicit end tag."""
     while True:
         sibling = node.next
-        if sibling is not None and sibling.source_range:
-            boundary = sibling.source_range[0]
-            # In malformed tables the parser can move pre before the table
-            # that contained it. The DOM then gives no reliable source end.
-            return boundary if boundary >= opening_end else eof
+        # A malformed table can precede this pre in the source but follow it
+        # in the DOM. Look for an enclosing boundary if the sibling is earlier.
+        if sibling is not None and sibling.source_range and sibling.source_range[0] >= opening_end:
+            return sibling.source_range[0]
         parent = node.parent
         if parent is None:
             return eof

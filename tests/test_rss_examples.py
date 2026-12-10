@@ -361,6 +361,11 @@ def test_ambiguous_end_in_malformed_table_keeps_source_through_eof(tail: str) ->
     assert normalize_html(source) == source
 
 
+def test_enclosing_end_bounds_a_pre_reordered_before_its_table() -> None:
+    source = "<div><table><pre>    code</table></div>   two   words"
+    assert normalize_html(source) == "<div><table><pre>    code</table></div> two words"
+
+
 def test_unclosed_pre_preserves_trailing_whitespace() -> None:
     assert normalize_html("  Code   follows <pre>    x\n\n\n") == "Code follows <pre>    x\n\n\n"
 
