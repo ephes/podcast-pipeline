@@ -6,10 +6,15 @@ Use these commands to fetch recent episodes and write JSONL files for few-shot s
 ## Before you start
 
 - Ensure the `podcast` CLI is available (run `podcast --help`).
-- The RSS importer expects an unnamespaced `<rss>` document root with a direct, unnamespaced
+- For RSS 2.0, the importer expects an unnamespaced `<rss>` document root with a direct, unnamespaced
   `<channel>` child. It uses that RSS 2.0 structure even when the root omits `version`.
   Only direct, unnamespaced `<item>` children of the first such channel count toward the limit.
   Each needs an RSS title and a description from `<content:encoded>`, `<encoded>` or `<description>`.
+- For Atom 1.0, the importer reads direct `entry` children of the Atom `feed`. Each needs a title
+  and inline `content`, with `summary` as a fallback. Plain text (the default) is escaped for
+  HTML output. Inline `type="html"` preserves the embedded markup. External `content src`,
+  XHTML and other content types are skipped. The entry ID maps to `guid`. The first alternate
+  link supplies its `href` as written (an omitted `rel` means alternate).
 - Wagtail/CMS endpoints must return a list under `items`, `results`, or `pages`.
 
 ## RSS feed examples

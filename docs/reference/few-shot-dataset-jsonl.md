@@ -17,7 +17,7 @@
 
 ## RSS-only fields
 
-- `guid` (string or null): RSS GUID.
+- `guid` (string or null): RSS GUID or Atom entry ID. Atom imports use the same `rss` source and ID scheme.
 - `feed_url` (string): canonical RSS source without userinfo, query or fragment (HTTPX host/default-port normalization).
 - `keywords` (list of strings): comma-separated `<itunes:keywords>` split into terms; empty when the item has none.
   Tag-asset few-shot prompts use these as the published tags.

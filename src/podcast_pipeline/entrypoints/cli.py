@@ -558,13 +558,13 @@ def rss_examples(
     *,
     feed_url: Annotated[
         str,
-        typer.Option(help="RSS 2.0 source URL used for example IDs."),
+        typer.Option(help="Feed source URL used for example IDs."),
     ],
     output: Annotated[
         Path,
         typer.Option(help="Output JSONL path (few-shot dataset)."),
     ] = Path("datasets/rss_examples.jsonl"),
-    feed_file: Annotated[Path | None, typer.Option(help="Read a saved RSS XML file offline.")] = None,
+    feed_file: Annotated[Path | None, typer.Option(help="Read a saved RSS 2.0 or Atom 1.0 XML file offline.")] = None,
     feed_charset: Annotated[str | None, typer.Option(help="Original HTTP charset for a saved feed.")] = None,
     limit: Annotated[
         int,
@@ -575,7 +575,7 @@ def rss_examples(
         typer.Option(help="HTTP timeout in seconds."),
     ] = 20.0,
 ) -> None:
-    """Export recent RSS episodes to a JSONL few-shot dataset."""
+    """Export recent RSS or Atom episodes to a JSONL few-shot dataset."""
     from podcast_pipeline.entrypoints.rss_examples import run_rss_examples
 
     run_rss_examples(

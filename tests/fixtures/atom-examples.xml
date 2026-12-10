@@ -1,0 +1,19 @@
+<feed xmlns="http://www.w3.org/2005/Atom" xmlns:f="urn:other">
+  <f:entry><title>Foreign entry</title><content>Skip</content></f:entry>
+  <f:group><entry><title>Nested</title><content>Skip</content></entry></f:group>
+  <entry><f:title>Missing title</f:title><content>Skip</content></entry>
+  <entry><title>Missing body</title><f:content>Skip</f:content></entry>
+  <entry>
+    <f:id>wrong</f:id><id>urn:episode:one</id><title>Text &amp;amp; entities</title>
+    <f:link href="wrong"/><link rel="enclosure" href="one.mp3"/>
+    <link rel="alternate" href="https://feed.test/one"/>
+    <content type="text">&lt;code&gt; &amp; &amp;amp;</content>
+    <summary>Editorial summary</summary><published>2026-12-01</published>
+  </entry>
+  <entry>
+    <id>urn:episode:two</id><title>HTML</title>
+    <link href="https://feed.test/two"/>
+    <content src="https://external.invalid/body"/>
+    <summary type="html">&lt;p&gt;A &amp;amp; B&lt;/p&gt;</summary>
+  </entry>
+</feed>
