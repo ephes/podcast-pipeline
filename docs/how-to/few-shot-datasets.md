@@ -14,8 +14,11 @@ Use these commands to fetch recent episodes and write JSONL files for few-shot s
   and inline `content`, with `summary` as a fallback. Plain text (the default) is escaped for
   HTML output. Inline `type="html"` preserves the embedded markup. External `content src`,
   XHTML and other content types are skipped. The entry ID maps to `guid`. The first alternate
-  link supplies its `href` as written (an omitted `rel` means alternate); a relative `href` stays
-  relative because `xml:base` is not resolved.
+  link with a nonempty `href` supplies the episode URL (an omitted `rel` means alternate).
+  Relative links inherit `xml:base` from the feed, entry and link in order, starting at the final
+  feed URL after redirects or the supplied `--feed-url` for snapshots (RFC 3986 resolution, keeping
+  empty path segments). The importer resolves links
+  locally. An unusable HTTP(S) target leaves the link field empty.
 - Wagtail/CMS endpoints must return a list under `items`, `results`, or `pages`.
 
 ## RSS feed examples
@@ -54,6 +57,9 @@ Notes:
 - RSS XML is capped at 8 MiB, 100,000 elements, 64 levels and 4 MiB of UTF-8 text/attribute values.
   DTD/entity declarations are refused. Parsing retains only one requested item subtree at a time;
   it validates the remaining document within the same work limits. Refusals preserve the old export.
+- Atom link resolution has its own 8 MiB budget: every `xml:base` or `href` resolution charges
+  the UTF-8 bytes of its base and reference, including repeated entries and links that turn out
+  unusable. Exceeding it fails the import and preserves the old export.
 - The original source URL is used only for transport. JSONL and CLI diagnostics omit userinfo,
   query and fragment; re-export old corpora to remove previously stored source credentials.
   Episode text is not scanned for secrets.

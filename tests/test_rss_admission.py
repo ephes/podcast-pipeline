@@ -27,7 +27,9 @@ ITEM = "<item><title>One</title><description>Desc</description><guid>episode-1</
 def test_xml_work_refusal_preserves_export(body: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     output = tmp_path / "examples.jsonl"
     output.write_text("old corpus")
-    monkeypatch.setattr(rss, "_fetch_rss_xml", lambda **kw: "<rss><channel>" + ITEM + body + "</channel></rss>")
+    monkeypatch.setattr(
+        rss, "_fetch_rss_xml", lambda **kw: ("<rss><channel>" + ITEM + body + "</channel></rss>", kw["feed_url"])
+    )
     with pytest.raises(typer.BadParameter, match="limit"):
         run_rss_examples(feed_url="https://feed.test/rss", output=output, limit=1, timeout_seconds=2)
     assert output.read_text() == "old corpus"
@@ -64,9 +66,9 @@ def test_source_is_private_in_export_and_cli(
     source = "https://USR_SENTINEL:PWD_SENTINEL@FEED.test:443/rss?token=QUERY_SENTINEL#FRAG_SENTINEL"
     requested = []
 
-    def fetch(**kwargs: object) -> str:
+    def fetch(**kwargs: str) -> tuple[str, str]:
         requested.append(kwargs["feed_url"])
-        return "<rss><channel>" + ITEM + "</channel></rss>"
+        return "<rss><channel>" + ITEM + "</channel></rss>", kwargs["feed_url"]
 
     monkeypatch.setattr(rss, "_fetch_rss_xml", fetch)
     output = tmp_path / "examples.jsonl"
@@ -102,7 +104,9 @@ def test_conflicting_rss_id_preserves_previous_corpus(
     output.write_text("old corpus")
     first = ITEM.replace("episode-1", guid)
     second = first.replace("Desc", "Different")
-    monkeypatch.setattr(rss, "_fetch_rss_xml", lambda **kw: f"<rss><channel>{first}{second}</channel></rss>")
+    monkeypatch.setattr(
+        rss, "_fetch_rss_xml", lambda **kw: (f"<rss><channel>{first}{second}</channel></rss>", kw["feed_url"])
+    )
 
     with pytest.raises(typer.BadParameter, match=r"^Conflicting RSS examples for ID rss_[0-9a-f]{12}\.$"):
         run_rss_examples(feed_url="https://feed.test/rss", output=output, limit=2, timeout_seconds=2)
@@ -115,7 +119,9 @@ def test_identical_rss_records_are_exported_once(
 ) -> None:
     output = tmp_path / "examples.jsonl"
     second = ITEM.replace("episode-1", "episode-2").replace("One", "Two")
-    monkeypatch.setattr(rss, "_fetch_rss_xml", lambda **kw: f"<rss><channel>{ITEM}{second}{ITEM}</channel></rss>")
+    monkeypatch.setattr(
+        rss, "_fetch_rss_xml", lambda **kw: (f"<rss><channel>{ITEM}{second}{ITEM}</channel></rss>", kw["feed_url"])
+    )
 
     run_rss_examples(feed_url="https://feed.test/rss", output=output, limit=3, timeout_seconds=2)
 

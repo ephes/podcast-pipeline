@@ -8,18 +8,19 @@ import math
 import os
 import re
 import stat
-from collections.abc import Iterable, Iterator, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from dataclasses import dataclass
 from hashlib import sha256
 from pathlib import Path
 from time import monotonic
 from typing import Any
+from urllib.parse import urlsplit
 from xml.etree import ElementTree
 
 import httpx
 from parsec_html import HTMLParser, Node, xml
 
-from podcast_pipeline.example_corpus import write_example_corpus
+from podcast_pipeline.example_corpus import MAX_CORPUS_BYTES, write_example_corpus
 
 
 class RssExamplesError(RuntimeError):
@@ -88,7 +89,9 @@ MAX_XML_TEXT_BYTES = 4 * 1024 * 1024
 class _ExampleTarget:
     """Count all XML work, retaining only one requested item subtree at a time."""
 
-    def __init__(self, *, feed_url: str, limit: int) -> None:
+    def __init__(self, *, feed_url: str, document_url: str, limit: int) -> None:
+        self.atom_link_bytes = 0
+        self.atom_base: str | None = document_url
         self.feed_url = feed_url
         self.limit = limit
         self.depth = 0
@@ -108,7 +111,9 @@ class _ExampleTarget:
         self._charge_text(sum(len(k.encode()) + len(v.encode()) for k, v in attrs.items()))
         if self.depth == 1:
             self.atom = tag == f"{_ATOM}feed"
-            if not self.atom and tag != "rss":
+            if self.atom:
+                self.atom_base = _atom_url(self.atom_base, attrs.get(_XML_BASE), self._charge_link)
+            elif tag != "rss":
                 raise RssExamplesError("Unsupported feed root (expected RSS 2.0 or Atom 1.0).")
         if not self.atom and self.depth == 2 and tag == "channel" and not self.found_channel:
             self.in_channel = True
@@ -126,8 +131,12 @@ class _ExampleTarget:
             if self.depth == (2 if self.atom else 3):
                 item = self.builder.close()
                 self.builder = None
-                parse = _parse_atom_entry if self.atom else _parse_item
-                example = parse(item, feed_url=self.feed_url)
+                if self.atom:
+                    example = _parse_atom_entry(
+                        item, feed_url=self.feed_url, feed_base=self.atom_base, charge=self._charge_link
+                    )
+                else:
+                    example = _parse_item(item, feed_url=self.feed_url)
                 if example is not None:
                     example_id = example.example_id()
                     if self.examples_by_id.setdefault(example_id, example) != example:
@@ -135,6 +144,11 @@ class _ExampleTarget:
         if self.depth == 2:
             self.in_channel = False
         self.depth -= 1
+
+    def _charge_link(self, size: int) -> None:
+        self.atom_link_bytes += size
+        if self.atom_link_bytes > MAX_CORPUS_BYTES:
+            raise RssExamplesError("Resolved Atom links exceed the corpus byte limit.")
 
     def _charge_text(self, size: int) -> None:
         self.text_bytes += size
@@ -165,9 +179,9 @@ def fetch_rss_examples(
     if limit < 1:
         raise ValueError("limit must be >= 1")
     safe_rss_source(feed_url)
-    xml_payload = _fetch_rss_xml(feed_url=feed_url, timeout_seconds=timeout_seconds)
+    xml_payload, document_url = _fetch_rss_xml(feed_url=feed_url, timeout_seconds=timeout_seconds)
     # The transport already bounded the raw bytes (decoding may change the size).
-    return _parse_rss_payload(xml_payload, feed_url=feed_url, limit=limit)
+    return _parse_rss_payload(xml_payload, feed_url=feed_url, limit=limit, document_url=document_url)
 
 
 def read_rss_examples(path: Path, *, feed_url: str, limit: int, charset: str | None = None) -> list[RssEpisodeExample]:
@@ -241,9 +255,13 @@ def parse_rss_examples(
     return _parse_rss_payload(xml_payload, feed_url=feed_url, limit=limit)
 
 
-def _parse_rss_payload(xml_payload: str | bytes, *, feed_url: str, limit: int) -> list[RssEpisodeExample]:
+def _parse_rss_payload(
+    xml_payload: str | bytes, *, feed_url: str, limit: int, document_url: str | None = None
+) -> list[RssEpisodeExample]:
     """Parse a payload whose raw size the caller has already bounded."""
-    target = _ExampleTarget(feed_url=safe_rss_source(feed_url), limit=limit)
+    target = _ExampleTarget(
+        feed_url=safe_rss_source(feed_url), document_url=safe_rss_source(document_url or feed_url), limit=limit
+    )
     try:
         parser = ElementTree.XMLParser(target=target)
         for offset in range(0, len(xml_payload), 16 * 1024):
@@ -280,7 +298,7 @@ MAX_RSS_BYTES = 8 * 1024 * 1024
 MAX_RSS_REDIRECTS = 5
 
 
-def _fetch_rss_xml(*, feed_url: str, timeout_seconds: float) -> str | bytes:
+def _fetch_rss_xml(*, feed_url: str, timeout_seconds: float) -> tuple[str | bytes, str]:
     if not math.isfinite(timeout_seconds) or timeout_seconds <= 0:
         raise RssExamplesError("RSS timeout must be finite and positive")
     try:
@@ -291,7 +309,7 @@ def _fetch_rss_xml(*, feed_url: str, timeout_seconds: float) -> str | bytes:
         raise RssExamplesError(f"Failed to fetch RSS feed ({type(exc).__name__})") from exc
 
 
-async def _read_rss_xml(*, feed_url: str, timeout_seconds: float) -> str | bytes:
+async def _read_rss_xml(*, feed_url: str, timeout_seconds: float) -> tuple[str | bytes, str]:
     # Manual streamed redirects avoid reading unbounded intermediate bodies.
     deadline = monotonic() + timeout_seconds
     async with asyncio.timeout(timeout_seconds):
@@ -305,7 +323,7 @@ async def _read_rss_xml(*, feed_url: str, timeout_seconds: float) -> str | bytes
                     if response.next_request is not None:
                         request = response.next_request
                         continue
-                    return await _read_rss_body(response, deadline=deadline)
+                    return await _read_rss_body(response, deadline=deadline), str(response.url)
                 finally:
                     await response.aclose()
     raise RssExamplesError("RSS feed exceeded redirect limit")
@@ -348,14 +366,95 @@ def _atom_inline(entry: ElementTree.Element, name: str, *, as_html: bool = False
     return None
 
 
-def _parse_atom_entry(entry: ElementTree.Element, *, feed_url: str) -> RssEpisodeExample | None:
+_XML_BASE = "{http://www.w3.org/XML/1998/namespace}base"
+
+
+def _atom_url(base: str | None, reference: str | None, charge: Callable[[int], None]) -> str | None:
+    if not reference:
+        return base
+    # Resolution work is linear in base and reference; charge it even when the result is unusable or a duplicate.
+    charge(len(reference.encode()) + (len(base.encode()) if base else 0))
+    try:
+        parts = urlsplit(reference)
+        if reference.startswith("//") and not parts.netloc:
+            return None
+        # Preserve absolute href spelling: entries without an ID hash the link verbatim.
+        if parts.scheme:
+            target = reference
+        elif base is None:
+            return None
+        else:
+            target = _resolve_reference(base, reference)
+        if "\\" in target or any(c.isspace() or ord(c) < 32 for c in reference):
+            return None
+        urlsplit(target).port  # noqa: B018 - refuses port spellings (such as "+443") that HTTPX would normalize
+        url = httpx.URL(target)
+        if url.scheme in {"http", "https"} and url.host and (url.port is None or 0 < url.port <= 65535):
+            return target
+    except (ValueError, httpx.InvalidURL):
+        pass
+    return None
+
+
+def _resolve_reference(base: str, reference: str) -> str:
+    """Resolve a relative reference per RFC 3986 section 5.2 (`urljoin` drops empty path segments)."""
+    ref = urlsplit(reference)
+    head, has_fragment, _ = reference.partition("#")
+    has_query = "?" in head
+    if reference.startswith("//"):
+        authority, path, query = ref.netloc, _remove_dot_segments(ref.path), ref.query
+    else:
+        parent = urlsplit(base)
+        authority = parent.netloc
+        if not ref.path:
+            path = parent.path
+            if not has_query:
+                query, has_query = parent.query, "?" in base.partition("#")[0]
+            else:
+                query = ref.query
+        else:
+            if ref.path.startswith("/"):
+                merged = ref.path
+            elif authority and not parent.path:
+                merged = "/" + ref.path
+            else:
+                merged = parent.path[: parent.path.rfind("/") + 1] + ref.path
+            path, query = _remove_dot_segments(merged), ref.query
+    return (
+        f"{urlsplit(base).scheme}://{authority}{path}"
+        + (f"?{query}" if has_query else "")
+        + (f"#{ref.fragment}" if has_fragment else "")
+    )
+
+
+def _remove_dot_segments(path: str) -> str:
+    """RFC 3986 section 5.2.4 for the absolute (or empty) paths of HTTP(S) references, keeping empty segments."""
+    if not path:
+        return ""
+    segments = path.split("/")[1:]
+    output: list[str] = []
+    for index, segment in enumerate(segments):
+        if segment in {".", ".."}:
+            if segment == ".." and output:
+                output.pop()
+            if index == len(segments) - 1:
+                output.append("")
+        else:
+            output.append(segment)
+    return "/" + "/".join(output)
+
+
+def _parse_atom_entry(
+    entry: ElementTree.Element, *, feed_url: str, feed_base: str | None, charge: Callable[[int], None]
+) -> RssEpisodeExample | None:
     title = _atom_inline(entry, "title")
     description = _atom_inline(entry, "content", as_html=True) or _atom_inline(entry, "summary", as_html=True)
     if not title or not description:
         return None
+    entry_base = _atom_url(feed_base, entry.get(_XML_BASE), charge)
     link = next(
         (
-            href
+            _atom_url(_atom_url(entry_base, el.get(_XML_BASE), charge), href, charge)
             for el in entry.iterfind(f"{_ATOM}link")
             if el.get("rel", "alternate") in {"alternate", "http://www.iana.org/assignments/relation/alternate"}
             and (href := el.get("href", "").strip())
