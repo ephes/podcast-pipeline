@@ -101,6 +101,20 @@ def test_reingest_repairs_duplicate_id_without_taking_an_existing_suffix(tmp_pat
         ]
 
 
+def test_reingest_keeps_saved_id_when_a_new_symlink_resolves_to_the_track(tmp_path: Path) -> None:
+    store = EpisodeWorkspaceStore(tmp_path / "workspace")
+    media = tmp_path / "media"
+    media.mkdir()
+    (media / "B.flac").touch()
+    (media / "A.flac").symlink_to(media / "B.flac")
+    store.write_episode_yaml({"episode_id": "ep_001", "tracks": [{"path": "B.flac", "track_id": "host"}]})
+
+    run_ingest(workspace=store.layout.root, reaper_media_dir=media, tracks_glob="*.flac")
+
+    tracks = store.read_episode_yaml()["tracks"]
+    assert [(track["path"], track["track_id"]) for track in tracks] == [("A.flac", "host_02"), ("B.flac", "host")]
+
+
 def test_reingest_lists_a_file_once_when_the_glob_matches_it_twice(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

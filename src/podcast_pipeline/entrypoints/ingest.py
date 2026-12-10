@@ -113,17 +113,27 @@ def _build_tracks(
     media_dir: Path,
 ) -> list[dict[str, Any]]:
     matches = []
-    reserved: dict[Path, str] = {}
-    used_ids: set[str] = set()
+    exact: set[Path] = set()
     for path in track_paths:
         rel_path = path.relative_to(media_dir).as_posix()
         abs_key = path.resolve().as_posix()
         existing = _find_existing_track(existing_tracks, rel_path, abs_key)
         matches.append((path, rel_path, existing))
-        raw_id = existing.get("track_id") if existing is not None else None
-        if isinstance(raw_id, str) and _TRACK_ID_RE.fullmatch(raw_id) and raw_id not in used_ids:
-            reserved[path] = raw_id
-            used_ids.add(raw_id)
+        if any(key in existing_tracks for key in (rel_path, _path_key(rel_path))):
+            exact.add(path)
+
+    # Tracks saved under their own path reserve their IDs before tracks that only
+    # match through a resolved path, such as a new symlink to an existing file.
+    reserved: dict[Path, str] = {}
+    used_ids: set[str] = set()
+    for exact_pass in (True, False):
+        for path, _rel_path, existing in matches:
+            if (path in exact) != exact_pass:
+                continue
+            raw_id = existing.get("track_id") if existing is not None else None
+            if isinstance(raw_id, str) and _TRACK_ID_RE.fullmatch(raw_id) and raw_id not in used_ids:
+                reserved[path] = raw_id
+                used_ids.add(raw_id)
 
     tracks: list[dict[str, Any]] = []
     for path, rel_path, existing in matches:

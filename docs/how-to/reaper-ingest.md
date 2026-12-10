@@ -51,6 +51,7 @@ Details:
 - On re-import, matching tracks keep their valid IDs, labels, roles and custom fields. If a new
   filename generates an ID already in use, it gets the first free suffix starting at `_02`.
   If two matching tracks already share an ID, the first in path order keeps it.
+  A track saved under its own path keeps its ID even when a new file (such as a symlink) resolves to it.
 - A file that the glob matches more than once (for example with several `**` segments) is listed once.
 - Without an explicit `auphonic.tracks` list, `podcast produce` sends these tracks to Auphonic as the stems of a
   multitrack production (tracks with a `mix`/`master`/`final`/`mixdown` role are skipped). Auphonic needs per-speaker
