@@ -17,6 +17,7 @@ from typing import Any
 from xml.etree import ElementTree
 
 import httpx
+from parsec_html import HTMLParser, Node, xml
 
 from podcast_pipeline.example_corpus import write_example_corpus
 
@@ -338,8 +339,9 @@ def _atom_inline(entry: ElementTree.Element, name: str, *, as_html: bool = False
     if element is None or len(element) or "src" in element.attrib:
         return None
     kind = element.get("type", "text")
-    value = (element.text or "").strip()
+    value = element.text or ""
     if kind == "text":
+        value = value.strip()
         return (normalize_html(html.escape(value, quote=False)) if as_html else value) or None
     if kind == "html":
         return normalize_html(value) or None
@@ -415,7 +417,7 @@ def _extract_first_text(item: ElementTree.Element, tags: Sequence[str]) -> str |
 def _extract_first_html(item: ElementTree.Element, tags: Sequence[str]) -> str | None:
     for tag in tags:
         for child in item.iterfind(tag):
-            html_value = normalize_html(_element_inner_xml(child))
+            html_value = normalize_html(_element_inner_xml(child), xml_elements=bool(len(child)))
             if html_value:
                 return html_value
     return None
@@ -441,15 +443,120 @@ def normalize_text(value: str) -> str:
     return text.strip()
 
 
-def normalize_html(value: str) -> str:
-    # XML decoding is already complete. HTML entities must remain text/attribute
-    # syntax; decoding them here could turn quoted examples into active markup.
-    text = value.replace("\r\n", "\n").replace("\r", "\n")
+def _inert_body(node: Node) -> str:
+    # HTML template contents live in a separate fragment. Foreign elements named
+    # template have ordinary children (or are empty).
+    return node.inner_html if node.tag == "template" and node.first_child is None else ""
+
+
+def _template_contains_pre(body: str) -> bool:
+    if "<pre" not in body.lower():
+        return False
+    # Expose nested inert fragments while identifying elements. Only the
+    # original source is ever copied to the export.
+    visible = re.sub(r"(<\/?)template(?=[\t\n\f\r />])", r"\1section", body, flags=re.IGNORECASE | re.ASCII)
+    return bool(HTMLParser(visible, is_fragment=True).tags("pre"))
+
+
+def _implicit_pre_end(node: Node, opening_end: int, eof: int) -> int:
+    """Find the following source boundary for a pre without an explicit end tag."""
+    while True:
+        sibling = node.next
+        # A malformed table can precede this pre in the source but follow it
+        # in the DOM. Look for an enclosing boundary if the sibling is earlier.
+        if sibling is not None and sibling.source_range and sibling.source_range[0] >= opening_end:
+            return sibling.source_range[0]
+        parent = node.parent
+        if parent is None:
+            return eof
+        closing = parent.end_tag_range
+        if closing and closing[0] >= opening_end:
+            return closing[0]
+        node = parent
+
+
+def _descendant_end(node: Node, eof: int) -> int:
+    end = 0
+    stack = [node.first_child] if node.first_child is not None else []
+    while stack:
+        child = stack.pop()
+        if child.next is not None:
+            stack.append(child.next)
+        for source_range in (child.source_range, child.end_tag_range):
+            if source_range:
+                end = max(end, source_range[1])
+        if not child.end_tag_range and _inert_body(child):
+            # Unclosed HTML template content is outside the tree and runs to EOF.
+            end = eof
+        if child.first_child is not None:
+            stack.append(child.first_child)
+    return end
+
+
+def _html_pre_spans(text: str) -> Iterator[tuple[int, int]]:
+    document = HTMLParser(text, is_fragment=True, positions=True)
+    # Template bodies are inert source markup, separate from rendered prose.
+    # Preserve the complete template when it contains preformatted examples.
+    elements = document.tags("pre") + document.tags("template")
+    candidates = sorted((node.source_range[0], i, node) for i, node in enumerate(elements) if node.source_range)
+    covered = 0
+    for start, _, node in candidates:
+        if start < covered:
+            continue
+        opening = node.source_range
+        assert opening is not None
+        closing = node.end_tag_range
+        if node.tag == "template":
+            if not _template_contains_pre(_inert_body(node)):
+                continue
+            end = closing[1] if closing else len(text)
+        else:
+            end = closing[1] if closing else _implicit_pre_end(node, opening[1], len(text))
+            # Misnested end tags (e.g. </form>) can leave later text inside the
+            # pre; its own content always belongs to the preserved span.
+            end = max(end, _descendant_end(node, len(text)))
+        covered = end
+        yield start, covered
+
+
+def _preformatted_spans(text: str, *, xml_elements: bool) -> Iterator[tuple[int, int]]:
+    if xml_elements:
+        # ElementTree already serialized this mixed XML fragment. XML source
+        # ranges preserve its empty-element semantics as well as its spelling.
+        prefix = "<root>"
+        stack = list(reversed(xml.parse(prefix + text + "</root>").root.children))
+        while stack:
+            child = stack.pop()
+            if (child.local_name or "").lower() == "pre" and child.namespace in {None, "http://www.w3.org/1999/xhtml"}:
+                start, end = child.source_range
+                yield start - len(prefix), end - len(prefix)
+            else:
+                stack.extend(reversed(child.children))
+        return
+
+    yield from _html_pre_spans(text)
+
+
+def _normalize_html_space(text: str) -> str:
     text = text.replace("\xa0", " ")
-    text = _remove_html_comments(text)
-    text = _INLINE_SPACE_RE.sub(" ", text)
-    text = _BLANK_LINES_RE.sub("\n\n", text)
-    return text.strip()
+    return _BLANK_LINES_RE.sub("\n\n", _INLINE_SPACE_RE.sub(" ", text))
+
+
+def normalize_html(value: str, *, xml_elements: bool = False) -> str:
+    # XML decoding is complete. Copy HTML entity syntax from the source.
+    # Line endings are normalized before comments are removed, as before.
+    text = _remove_html_comments(value.replace("\r\n", "\n").replace("\r", "\n"))
+    folded = text.lower()
+    if "<pre" not in folded and not (xml_elements and ":pre" in folded):
+        return _normalize_html_space(text).strip()
+
+    parts: list[str] = []
+    pos = 0
+    for start, end in _preformatted_spans(text, xml_elements=xml_elements):
+        parts.extend((_normalize_html_space(text[pos:start]), text[start:end]))
+        pos = end
+    parts.append(_normalize_html_space(text[pos:]).rstrip())
+    return "".join(parts).lstrip()
 
 
 def _remove_html_comments(text: str) -> str:

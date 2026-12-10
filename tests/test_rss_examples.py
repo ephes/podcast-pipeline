@@ -152,6 +152,235 @@ def test_normalize_html_collapses_noise() -> None:
     assert normalize_html(raw) == "One&nbsp;two\n\nThree"
 
 
+def test_preformatted_shownotes_survive_rss_to_jsonl(tmp_path: Path) -> None:
+    block = '<PRE class="python" data-label="a > b"><code>if x &lt; &#49;:\n    a()\n\n\n\tb()&nbsp;</code></PRE>'
+    xml = (
+        "<rss><channel><item><title>Code</title><description><![CDATA["
+        f"  Before   code <!--skip-->{block}  between   blocks <pre>    end\t</pre>   after   code  "
+        "]]></description></item></channel></rss>"
+    )
+    examples = parse_rss_examples(xml, feed_url="https://feed.example/", limit=1)
+    output = tmp_path / "rss.jsonl"
+    write_rss_examples_jsonl(examples=examples, output_path=output)
+    assert (
+        json.loads(output.read_text())["output"]
+        == f"Before code {block} between blocks <pre>    end\t</pre> after code"
+    )
+
+
+def test_pre_tag_in_attribute_does_not_change_prose_handling() -> None:
+    assert normalize_html('<p title="<pre>">two   words</p>') == '<p title="<pre>">two words</p>'
+
+
+def test_pre_detection_leaves_numeric_attribute_entities_opaque() -> None:
+    paragraph = '<p title="&#' + "9" * 5000 + ';">'
+    assert (
+        normalize_html(f"{paragraph}two   words</p><pre>  code</pre>") == f"{paragraph}two words</p><pre>  code</pre>"
+    )
+
+
+def test_pre_end_tag_in_textarea_is_literal_text() -> None:
+    block = "<pre><textarea>literal </pre></textarea>\n    code</pre>"
+    assert normalize_html(f"{block}   after") == f"{block} after"
+
+
+@pytest.mark.parametrize("block", ["<pre>  code</pre>", "<pre>  code\t\n"])
+def test_unknown_declaration_keeps_prose_cleanup_and_pre_whitespace(block: str) -> None:
+    assert normalize_html(f"  before   <![unknown]>  {block}") == f"before <![unknown]> {block}"
+
+
+@pytest.mark.parametrize(
+    "inner",
+    [
+        "<svg><![CDATA[1 > </pre>]]></svg>",
+        "<textarea>literal </ textarea> </pre></textarea>",
+        "<textarea>literal </pre></textarea/>",
+    ],
+)
+def test_literal_end_tags_do_not_cut_pre_short(inner: str) -> None:
+    block = f"<pre>{inner}\n    code</pre>"
+    assert normalize_html(f"  <![unknown]>  {block}   after") == f"<![unknown]> {block} after"
+
+
+def test_empty_svg_title_in_mixed_rss_leaves_following_pre_visible() -> None:
+    xml = (
+        "<rss><channel><item><title>T</title><description><svg><title/></svg>"
+        "<pre>    code</pre></description></item></channel></rss>"
+    )
+    example = parse_rss_examples(xml, feed_url="https://feed.example/", limit=1)[0]
+    assert example.description_html.endswith("<pre>    code</pre>")
+
+
+def test_apparent_pre_end_inside_bogus_comment_is_literal() -> None:
+    block = "<pre>one</0 </pre>\n    two</pre>"
+    assert normalize_html(block) == block
+
+
+@pytest.mark.parametrize("block", ["<pre/>    code</pre>", "<pre><textarea/>literal </pre></textarea>    code</pre>"])
+def test_html_nonvoid_start_tags_ignore_trailing_slash(block: str) -> None:
+    assert normalize_html(f"{block}   after") == f"{block} after"
+
+
+def test_empty_xml_pre_only_protects_its_own_content() -> None:
+    xml = "<rss><channel><item><title>T</title><description><pre/>    after</description></item></channel></rss>"
+    example = parse_rss_examples(xml, feed_url="https://feed.example/", limit=1)[0]
+    assert example.description_html == "<pre /> after"
+
+
+def test_pre_spans_html_inside_svg_foreign_object() -> None:
+    block = "<pre><svg><foreignObject><textarea>literal </pre></textarea></foreignObject></svg>    code</pre>"
+    assert normalize_html(f"{block}   after") == f"{block} after"
+
+
+def test_nested_svg_keeps_outer_title_in_svg() -> None:
+    source = "<svg><svg></svg><title /></svg><pre>    code</pre>"
+    assert normalize_html(source) == source
+
+
+@pytest.mark.parametrize("encoding", ["text/html", "application/xhtml+xml"])
+def test_math_html_annotation_does_not_close_outer_pre(encoding: str) -> None:
+    annotation = f'<annotation-xml encoding="{encoding}"><textarea>literal </pre></textarea></annotation-xml>'
+    block = f"<pre><math>{annotation}</math>    code</pre>"
+    assert normalize_html(f"{block}   after") == f"{block} after"
+
+
+@pytest.mark.parametrize(
+    "graphic",
+    [
+        "<svg><title><title>literal </pre></title></title></svg>",
+        '<math><annotation-xml encoding="text/plain"><svg><foreignObject><textarea>literal </pre></textarea>'
+        "</foreignObject></svg></annotation-xml></math>",
+        '<math><annotation-xml encoding="text/html" data-note="&#'
+        + "0" * 5000
+        + '65;"><textarea>literal </pre></textarea></annotation-xml></math>',
+    ],
+)
+def test_foreign_content_cannot_close_a_surrounding_pre(graphic: str) -> None:
+    block = f"<pre>{graphic}    code</pre>"
+    assert normalize_html(f"{block}   after") == f"{block} after"
+
+
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        (
+            "<svg><foreignObject><pre/>    code</pre></foreignObject></svg>",
+            "<svg><foreignObject><pre/>    code</pre></foreignObject></svg>",
+        ),
+        (
+            '<math><annotation-xml encoding="application/xml"><plaintext></plaintext>'
+            "</annotation-xml></math>  <pre>    code</pre>",
+            '<math><annotation-xml encoding="application/xml"><plaintext></plaintext>'
+            "</annotation-xml></math> <pre>    code</pre>",
+        ),
+        ("é<div><pre>    code</div>   two   words", "é<div><pre>    code</div> two words"),
+    ],
+)
+def test_html_tree_determines_preformatted_source_ranges(source: str, expected: str) -> None:
+    assert normalize_html(source) == expected
+
+
+def test_pre_before_table_row_preserves_source_order() -> None:
+    source = "<table><pre>    code<tr>"
+    assert normalize_html(source) == source
+
+
+def test_misnested_form_end_keeps_remaining_pre_content() -> None:
+    source = "<form><pre>    first</form>\n\n\n\tsecond\n"
+    assert normalize_html(f"  {source}") == source
+    nested = "<form><pre>    first</form><template><pre>    code\t\n\n\n"
+    assert normalize_html(nested) == nested
+
+
+def test_line_endings_normalize_before_comment_removal() -> None:
+    assert normalize_html("a\r<!-- c -->\nb") == "a\n\nb"
+
+
+def test_pre_inside_nested_templates_keeps_whitespace() -> None:
+    block = "<template><template><pre>    code\t\n\n\n</pre></template></template>"
+    assert normalize_html(f"before   code {block}   after") == f"before code {block} after"
+
+
+@pytest.mark.parametrize("parent", ["", "<table>"])
+def test_open_pre_with_unclosed_template_retains_content_through_eof(parent: str) -> None:
+    source = parent + "<pre><template><b>    code   </b>"
+    assert normalize_html(source) == source
+
+
+def test_template_boundary_separates_code_from_visible_prose() -> None:
+    source = "<template><pre>    code</template><p>two   words</p>"
+    assert normalize_html(source) == "<template><pre>    code</template><p>two words</p>"
+
+
+@pytest.mark.parametrize(
+    "inner",
+    ['<p title="<pre>">two   words</p>', "<script>let s = '<pre>';  </script>", "<prefix>two   words</prefix>"],
+)
+def test_inert_templates_require_an_actual_pre_element(inner: str) -> None:
+    source = f"<template>{inner}</template>"
+    assert normalize_html(source) == f"<template>{normalize_html(inner)}</template>"
+
+
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        ("<svg><template /></svg>   words <pre>    x</pre>", "<svg><template /></svg> words <pre>    x</pre>"),
+        ("<div><pre>    x<svg><template /></svg></div>   words", "<div><pre>    x<svg><template /></svg></div> words"),
+    ],
+)
+def test_empty_foreign_templates_do_not_extend_preformatted_spans(source: str, expected: str) -> None:
+    assert normalize_html(source) == expected
+
+
+@pytest.mark.parametrize("parent", ["", "<table>"])
+def test_open_pre_keeps_discarded_source_inside_an_unclosed_template(parent: str) -> None:
+    source = parent + "<pre><template><!DOCTYPE    html>"
+    assert normalize_html(source) == source
+
+
+def test_mixed_xml_preserves_only_html_pre_elements() -> None:
+    xml = (
+        '<rss xmlns:h="http://www.w3.org/1999/xhtml" xmlns:f="urn:other"><channel><item><title>T</title>'
+        "<description><h:div><h:pre><h:code>    x\n\n\n\ty</h:code></h:pre></h:div>"
+        "<f:pre>two   words</f:pre></description></item></channel></rss>"
+    )
+    example = parse_rss_examples(xml, feed_url="https://feed.example/", limit=1)[0]
+    assert ">    x\n\n\n\ty<" in example.description_html
+    assert ">two words<" in example.description_html
+
+
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        (
+            "<div><pre>    x<svg><template></svg></div>   two   words",
+            "<div><pre>    x<svg><template></svg></div> two words",
+        ),
+        ("<pre><template/><!DOCTYPE    html>", "<pre><template/><!DOCTYPE    html>"),
+    ],
+)
+def test_implicit_pre_end_uses_the_surrounding_fragment(source: str, expected: str) -> None:
+    assert normalize_html(source) == expected
+
+
+@pytest.mark.parametrize(
+    "tail",
+    ["<template><!DOCTYPE    html><p     ", "    code<tr><td>after   code</td></tr></table>   trailing   prose"],
+)
+def test_ambiguous_end_in_malformed_table_keeps_source_through_eof(tail: str) -> None:
+    source = "<table><pre>" + tail
+    assert normalize_html(source) == source
+
+
+def test_enclosing_end_bounds_a_pre_reordered_before_its_table() -> None:
+    source = "<div><table><pre>    code</table></div>   two   words"
+    assert normalize_html(source) == "<div><table><pre>    code</table></div> two words"
+
+
+def test_unclosed_pre_preserves_trailing_whitespace() -> None:
+    assert normalize_html("  Code   follows <pre>    x\n\n\n") == "Code follows <pre>    x\n\n\n"
+
+
 def test_write_rss_examples_jsonl_writes_records(tmp_path: Path) -> None:
     examples = [
         RssEpisodeExample(

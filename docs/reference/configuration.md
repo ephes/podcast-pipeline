@@ -577,7 +577,13 @@ XML decoding happens once. Childless RSS content is interpreted as the HTML stri
 carried by XML escaping or CDATA; mixed-content XML escapes its leading text just
 like its child text/tails. HTML normalization retains named/numeric entities in
 text and attributes (`&lt;script&gt;` remains literal text, `&amp;` remains an entity).
-It normalizes whitespace without a second global entity decode. Existing example
+Inside HTML `<pre>` blocks, indentation, tabs and blank lines survive the JSONL export,
+including inside nested `<code>`. In HTML strings (including RSS CDATA), an inert
+`<template>` containing a preformatted example keeps its source formatting as a unit.
+In mixed-content RSS XML, only the `<pre>` itself receives this treatment.
+If an unclosed `<pre>` is misplaced inside a malformed HTML table, parser recovery
+can reorder the elements. When that leaves no reliable source boundary, the export
+keeps the whitespace in the remaining content after comment removal, including any prose after the code. Surrounding prose still has redundant whitespace collapsed. Existing example
 exports with decoded markup should be regenerated from the feed.
 
 CMS example descriptions and shownotes use this same HTML normalizer and retain

@@ -8,6 +8,8 @@
 
 - `podcast cms-examples` reads subsequent Wagtail pages to fill `--limit` when earlier pages contain unusable episodes.
 
+- RSS and CMS example exports preserve indentation, tabs and blank lines in HTML `<pre>` blocks.
+
 - Shownotes HTML resolves explicit Markdown reference links such as `[Source][docs]` against the first document-level definition, including definitions later in the text.
 
 - `podcast rss-examples --limit` counts distinct usable episodes in feed order. Identical repeats leave room for later episodes.
