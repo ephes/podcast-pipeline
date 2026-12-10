@@ -931,8 +931,9 @@ show `inconsistent`. Run `podcast draft --workspace <episode>` to regenerate the
 If `transcript`, `transcript/chunks`, `summaries/chunks`, `summaries/episode` or one of their
 parents is a symlink or not a directory, status names each such component and asks you to
 replace them with regular directories (restoring the transcript if needed) before it suggests
-`podcast transcribe` or `podcast draft` again. Affected transcript and summary lines show
-`inconsistent`.
+`podcast transcribe` or `podcast draft` again. A redirected `transcript` makes the transcript
+line show `inconsistent`; a redirected `transcript/chunks` or `summaries/episode` does the same for
+the `summaries/episode` line. A redirected `summaries/chunks` appears only in that repair step.
 Status only reads the evidence. These reads count toward its 8 MiB per-file and 32 MiB
 total limits. If either prevents verification, status reports an incomplete inspection.
 
