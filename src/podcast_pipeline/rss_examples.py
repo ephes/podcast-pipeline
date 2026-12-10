@@ -324,8 +324,8 @@ _DC = "{http://purl.org/dc/elements/1.1/}"
 
 def _parse_item(item: ElementTree.Element, *, feed_url: str) -> RssEpisodeExample | None:
     title = _extract_first_text(item, ("title",))
-    raw_html = _extract_first_html(item, (f"{_CONTENT}encoded", "encoded", "description"))
-    if not title or not raw_html:
+    description_html = _extract_first_html(item, (f"{_CONTENT}encoded", "encoded", "description"))
+    if not title or not description_html:
         return None
 
     summary = _extract_first_text(
@@ -340,7 +340,7 @@ def _parse_item(item: ElementTree.Element, *, feed_url: str) -> RssEpisodeExampl
 
     return RssEpisodeExample(
         title=normalize_text(title),
-        description_html=normalize_html(raw_html),
+        description_html=description_html,
         summary=normalize_text(summary) if summary else None,
         link=normalize_text(link) if link else None,
         guid=normalize_text(guid) if guid else None,
@@ -368,7 +368,7 @@ def _extract_first_text(item: ElementTree.Element, tags: Sequence[str]) -> str |
 def _extract_first_html(item: ElementTree.Element, tags: Sequence[str]) -> str | None:
     for tag in tags:
         for child in item.iterfind(tag):
-            html_value = _element_inner_xml(child).strip()
+            html_value = normalize_html(_element_inner_xml(child))
             if html_value:
                 return html_value
     return None

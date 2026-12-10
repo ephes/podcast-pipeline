@@ -121,6 +121,16 @@ def test_fields_match_module_uris_and_ignore_foreign_names() -> None:
     assert example.published == "2026-12-10"
 
 
+def test_comment_only_content_falls_back_before_charging_item_limit() -> None:
+    xml = """<rss xmlns:c="http://purl.org/rss/1.0/modules/content/"><channel>
+      <item><title>Empty</title><description><![CDATA[<!--placeholder-->]]></description></item>
+      <item><title>Episode</title><encoded>Fallback</encoded>
+        <c:encoded><![CDATA[<!--placeholder-->]]></c:encoded></item>
+    </channel></rss>"""
+    examples = parse_rss_examples(xml, feed_url="https://feed.example/", limit=1)
+    assert [(example.title, example.description_html) for example in examples] == [("Episode", "Fallback")]
+
+
 def test_parse_rss_examples_invalid_xml_raises() -> None:
     with pytest.raises(RssExamplesError, match="invalid XML"):
         parse_rss_examples("<rss", feed_url="https://example.com/feed", limit=5)

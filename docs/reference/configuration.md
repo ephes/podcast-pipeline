@@ -559,7 +559,8 @@ exactly once, including namespaced children.
 Only direct item children supply fields. The RSS fields `title`, `guid`, `link`,
 `description` and `pubDate` have no namespace. The importer takes the first
 nonempty value in the following preference order. Repeated elements of the same
-qualified name retain document order.
+qualified name retain document order. A comment-only description is empty after HTML
+normalization, so the importer tries the next description or skips the item.
 
 | Output | Elements in preference order |
 | --- | --- |
