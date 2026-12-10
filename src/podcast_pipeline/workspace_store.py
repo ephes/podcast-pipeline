@@ -663,6 +663,7 @@ class EpisodeWorkspaceStore:
         *,
         default: EpisodeWorkspace,
         artifact_paths: list[Path] | None = None,
+        check: Callable[[EpisodeWorkspace], None] | None = None,
     ) -> EpisodeWorkspace:
         """Reload and update state under its stable lock; callbacks must not reacquire it.
 
@@ -673,6 +674,8 @@ class EpisodeWorkspaceStore:
         """
         with self._state_lock():
             current = self.read_state() if self.layout.state_json.exists() else default
+            if check is not None:
+                check(current)
             # Back up affected outputs under the same lock as the current state.
             with (
                 preserve_files([self.layout.state_json, *artifact_paths])

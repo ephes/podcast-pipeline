@@ -952,4 +952,9 @@ Even replacement with identical bytes requires a fresh choice. Workspace writers
 manual filesystem edits after the final comparison are outside that coordination guarantee.
 Each successful asset prints `Selected <asset>: <path> (candidate=<id>)` immediately after commit.
 Cancellation or a later failure prints `Pick incomplete: <saved>/<total> assets committed` and exits
-unsuccessfully. Earlier receipts remain saved; inspect the current selection before continuing.
+unsuccessfully and prints the command to continue. Run `podcast pick --workspace <ep> --resume`
+to skip verified selections, including custom edits and curated tags. Add `--asset-id <id>` to
+limit the run to one asset. If the saved state, manual receipt or selected file disagree, the
+command stops and names the asset. Inspect its evidence before deliberately replacing it with
+an ordinary pick or saving a corrected edit. A selection made in another window while you
+were choosing is preserved. Run the printed command again to continue.

@@ -16,6 +16,7 @@ from uuid import UUID
 
 from pydantic import ValidationError
 
+from podcast_pipeline.control_json import load_control_json
 from podcast_pipeline.domain.models import (
     Asset,
     AssetKind,
@@ -447,6 +448,88 @@ def save_custom_selection(
     return store.update_state(update, default=workspace, artifact_paths=paths)
 
 
+def selected_content_agrees(asset_id: str, fmt: TextFormat, text: str, expected: str | None) -> bool:
+    if expected is not None:
+        if text == (expected if expected.endswith("\n") else expected + "\n"):
+            return True
+        return (
+            asset_id in TAG_ASSET_IDS
+            and fmt == TextFormat.markdown
+            and text == render_selected_tags_markdown(asset_id, parse_tag_list(expected))
+        )
+    if asset_id in TAG_ASSET_IDS:
+        tags = parse_tag_list(text)
+        if asset_id == AssetKind.itunes_keywords.value and itunes_keyword_delimiter_error(tags) is not None:
+            return False
+        return fmt == TextFormat.markdown and text == render_selected_tags_markdown(asset_id, tags)
+    return text == normalize_custom_selection_text(asset_id, text) + "\n"
+
+
+def has_conflicting_selection_format(layout: EpisodeWorkspaceLayout, asset_id: str, fmt: TextFormat) -> bool:
+    allowed = {fmt, TextFormat.html} if fmt == TextFormat.markdown else {fmt}
+    return any(
+        os.path.lexists(layout.selected_text_path(asset_id, other)) for other in TextFormat if other not in allowed
+    )
+
+
+def _manual_receipt_matches(layout: EpisodeWorkspaceLayout, path: Path, ref: ProvenanceRef, fmt: TextFormat) -> bool:
+    record = load_control_json(read_workspace_utf8(layout.root, path.relative_to(layout.root), max_bytes=65536))
+    return (
+        isinstance(record, dict)
+        and record.get("asset_id") == ref.ref
+        and record.get("format") == fmt.value
+        and ref.created_at is not None
+        and record.get("created_at") == ref.created_at.isoformat()
+    )
+
+
+def selection_complete(layout: EpisodeWorkspaceLayout, state: EpisodeWorkspace, asset_id: str) -> bool:
+    """Check under the publication lock. Partial evidence needs an explicit repair."""
+    asset = next((item for item in state.assets if item.asset_id == asset_id), None)
+    picked = (
+        find_candidate_by_id(asset.candidates, asset.selected_candidate_id)
+        if asset and asset.selected_candidate_id
+        else None
+    )
+    references = [ref for ref in state.provenance if _is_manual_selection_ref(ref, asset_id)]
+    formats = {fmt for fmt in TextFormat if os.path.lexists(layout.selected_text_path(asset_id, fmt))}
+    if not (picked or references or formats):
+        return False
+
+    error = ValueError(
+        f"Inconsistent selection for {asset_id}. Inspect state.json and repair the saved selection before resuming."
+    )
+    expected = None
+    try:
+        if references:
+            if len(references) != 1 or asset is None or picked or asset_id in TAG_ASSET_IDS:
+                raise error
+            fmt = custom_selection_format(asset_id)
+            receipt = layout.provenance_json_path(MANUAL_SELECTION_PROVENANCE_KIND, asset_id)
+            if not _manual_receipt_matches(layout, receipt, references[0], fmt):
+                raise error
+        elif picked:
+            fmt, expected = picked.format, picked.content
+            # The web tag picker publishes normalized Markdown for candidates in any format.
+            if asset_id in TAG_ASSET_IDS and fmt != TextFormat.markdown and TextFormat.markdown in formats:
+                fmt, expected = TextFormat.markdown, render_selected_tags_markdown(asset_id, parse_tag_list(expected))
+        elif asset_id in TAG_ASSET_IDS and layout.state_json.is_file():
+            fmt = TextFormat.markdown
+        else:
+            raise error
+        path = layout.selected_text_path(asset_id, fmt)
+        text = read_workspace_utf8(layout.root, path.relative_to(layout.root), max_bytes=_MAX_SELECTED_ARTIFACT_BYTES)
+        if (
+            not text.strip()
+            or has_conflicting_selection_format(layout, asset_id, fmt)
+            or not selected_content_agrees(asset_id, fmt, text, expected)
+        ):
+            raise error
+    except (OSError, ValueError, RecursionError):
+        raise error from None
+    return True
+
+
 @dataclass(frozen=True)
 class CandidateGeneration:
     identity: tuple[int, int, int, int, int]
@@ -484,6 +567,7 @@ def save_candidate_selection(
     selected_format: TextFormat,
     selected_text: str,
     expected_generation: CandidateGeneration | None = None,
+    require_unselected: bool = False,
 ) -> EpisodeWorkspace:
     """Publish under the state lock, optionally requiring the displayed file generation."""
     asset_id = candidate.asset_id
@@ -511,5 +595,11 @@ def save_candidate_selection(
         store.write_selected_text(asset_id, selected_format, selected_text)
         return updated
 
+    def check_unselected(current: EpisodeWorkspace) -> None:
+        if selection_complete(store.layout, current, asset_id):
+            raise CandidateSelectionChanged(f"Selection for {asset_id} was saved while choosing.")
+
     paths = [store.layout.selected_text_path(asset_id, fmt) for fmt in TextFormat]
-    return store.update_state(update, default=workspace, artifact_paths=paths)
+    return store.update_state(
+        update, default=workspace, artifact_paths=paths, check=check_unselected if require_unselected else None
+    )
