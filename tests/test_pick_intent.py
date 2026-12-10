@@ -250,8 +250,9 @@ def test_single_candidate_still_selects_without_prompt(tmp_path: Path) -> None:
         ("a" * 38 + "\u2764\ufe0f" + "b", "40", ["a" * 38 + "\u2764\ufe0f", "b"]),
         ("a" * 39 + "\u2764\ufe0f" + "b", "40", ["a" * 39, "\u2764\ufe0fb"]),
         ("a" * 40 + "\u302e" + "b", "40", ["a" * 40 + "\u302e", "b"]),
+        ("\ufe0f" + "a" * 40, "40", ["\ufe0f" + "a" * 40]),
     ],
-    ids=["wide", "narrow-terminal", "combining-mark", "emoji-fits", "emoji-wraps", "tone-mark"],
+    ids=["wide", "narrow-terminal", "combining-mark", "emoji-fits", "emoji-wraps", "tone-mark", "leading-mark"],
 )
 def test_view_rows_fit_the_terminal_width(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content: str, columns: str, rows: list[str]

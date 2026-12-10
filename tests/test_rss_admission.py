@@ -313,7 +313,24 @@ def test_read_rss_examples_rejects_nonpositive_limit(tmp_path: Path) -> None:
 def test_snapshot_symlink_loop_is_a_cli_error(tmp_path: Path) -> None:
     loop = tmp_path / "loop.xml"
     loop.symlink_to(loop)
-    with pytest.raises(typer.BadParameter, match="Cannot read RSS file"):
+    with pytest.raises(typer.BadParameter, match="Cannot (read RSS file|resolve path)"):
         run_rss_examples(
             feed_file=loop, feed_url="https://feed.test/rss", output=tmp_path / "out.jsonl", limit=1, timeout_seconds=2
+        )
+
+
+def test_output_resolution_error_names_the_output(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    snapshot, output = tmp_path / "feed.xml", tmp_path / "out.jsonl"
+    snapshot.write_text("<rss/>")
+    real_resolve = Path.resolve
+
+    def resolve(self: Path, strict: bool = False) -> Path:
+        if self == output:
+            raise RuntimeError("Symlink loop")
+        return real_resolve(self, strict)
+
+    monkeypatch.setattr(Path, "resolve", resolve)
+    with pytest.raises(typer.BadParameter, match="Cannot resolve path: .*out.jsonl"):
+        run_rss_examples(
+            feed_file=snapshot, feed_url="https://feed.test/rss", output=output, limit=1, timeout_seconds=2
         )

@@ -123,7 +123,8 @@ def _build_tracks(
         abs_key = path.resolve().as_posix()
         existing = _find_existing_track(existing_tracks, rel_path, abs_key)
         matches.append((path, rel_path, existing))
-        if existing is not None and _lexical_track_path(existing.get("path"), media_dir) == rel_path:
+        # media_dir is resolved, so a path that resolves to itself is no symlink alias.
+        if existing is not None and abs_key == path.as_posix():
             exact.add(path)
 
     used_ids: set[str] = set()
@@ -170,8 +171,8 @@ def _reserve_existing_track_ids(
     exact: set[Path],
     used_ids: set[str],
 ) -> dict[Path, str]:
-    # Tracks saved under their own path reserve their IDs before tracks that only
-    # match through a resolved path, such as a new symlink to an existing file.
+    # Files reached without a symlink reserve their saved IDs before symlink
+    # aliases that resolve to the same file.
     reserved: dict[Path, str] = {}
     for exact_pass in (True, False):
         for path, _rel_path, existing in matches:

@@ -134,6 +134,8 @@ def _is_mark(char: str) -> bool:
 
 def _unit_width(unit: str) -> int:
     """Terminal cells of one character and the marks that follow it, as displayed."""
+    if _is_mark(unit[0]):
+        return 0  # marks without a base character at the start of a line
     shown = terminal_text(unit[0])
     if shown != unit[0]:
         return len(shown)  # an escape is plain ASCII; marks are never escaped

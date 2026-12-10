@@ -101,7 +101,7 @@ def test_reingest_repairs_duplicate_id_without_taking_an_existing_suffix(tmp_pat
         ]
 
 
-@pytest.mark.parametrize("saved_path", ["B.flac", "./B.flac", ".//B.flac", "absolute"])
+@pytest.mark.parametrize("saved_path", ["B.flac", "./B.flac", ".//B.flac", "sub/../B.flac", "absolute"])
 def test_reingest_keeps_saved_id_when_a_new_symlink_resolves_to_the_track(tmp_path: Path, saved_path: str) -> None:
     store = EpisodeWorkspaceStore(tmp_path / "workspace")
     media = tmp_path / "media"
