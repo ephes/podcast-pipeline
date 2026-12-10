@@ -63,10 +63,10 @@ def run_cms_examples(
             timeout_seconds=timeout_seconds,
             fields=fields,
         )
+        write_cms_examples_jsonl(examples=examples, output_path=output)
     except CmsExamplesError as exc:
         raise typer.BadParameter(str(exc)) from exc
 
-    write_cms_examples_jsonl(examples=examples, output_path=output)
     typer.echo(f"CMS API: {safe_cms_url(api_url, source=True)}")
     typer.echo(f"Episodes: {len(examples)}")
     typer.echo(f"Output: {output.expanduser().resolve()}")
