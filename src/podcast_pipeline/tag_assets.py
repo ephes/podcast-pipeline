@@ -180,6 +180,7 @@ def filter_tags(
     settings: TagSettings,
     hosts: Sequence[str] | None = None,
     cap: bool = True,
+    itunes_example: bool = False,
 ) -> list[str]:
     """Drop excluded, host-name and prose-like tags, then cap the count at ``settings.max_tags``.
 
@@ -198,6 +199,8 @@ def filter_tags(
         if key in excluded or key in host_keys or host_tokens.intersection(tokens):
             continue
         if len(tokens) > MAX_TAG_WORDS:
+            continue
+        if itunes_example and _parse_generated(tag) != [tag]:
             continue
         seen.add(key)
         kept.append(tag)
@@ -238,7 +241,12 @@ def tag_few_shots(
         return ()
     usable: list[tuple[FewShotExampleRecord, list[str]]] = []
     for record in settings.examples:
-        tags = filter_tags(_record_tags(record, asset_id), settings=settings, hosts=hosts)
+        tags = filter_tags(
+            _record_tags(record, asset_id),
+            settings=settings,
+            hosts=hosts,
+            itunes_example=asset_id == AssetKind.itunes_keywords.value,
+        )
         if tags:
             usable.append((record, tags))
     if not usable:
@@ -274,8 +282,6 @@ def _record_tags(record: FewShotExampleRecord, asset_id: str) -> Iterable[str]:
     else:
         tags = record.keywords or record.tags
     for tag in tags:
-        if asset_id == AssetKind.itunes_keywords.value and "," in tag:
-            continue
         yield " ".join(tag.splitlines())
 
 
