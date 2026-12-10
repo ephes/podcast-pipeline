@@ -601,7 +601,7 @@ def cms_examples(
     ] = Path("datasets/cms_examples.jsonl"),
     limit: Annotated[
         int,
-        typer.Option(min=1, help="Number of recent episodes to fetch."),
+        typer.Option(min=1, help="Maximum number of usable episodes to export."),
     ] = 25,
     timeout_seconds: Annotated[
         float,

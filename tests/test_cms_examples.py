@@ -230,7 +230,7 @@ def test_export_strips_url_credentials_from_records_selection_and_diagnostics(
     public_url = "https://link-user:link-password@example.com/episode?key=link-token#link-fragment"
     calls: list[str] = []
 
-    def read(*, api_url: str, timeout_seconds: float, limit: int) -> bytes:
+    def read(*, api_url: str, timeout_seconds: float, limit: int, byte_limit: int) -> bytes:
         calls.append(api_url)
         return json.dumps(
             {"items": [{"id": 42, "title": "Episode", "description": "<p>Notes</p>", "url": public_url}]}

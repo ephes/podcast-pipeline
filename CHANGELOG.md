@@ -6,6 +6,8 @@
 
 - RSS and CMS example exports enforce the few-shot reader’s line, file and record limits before replacing the output.
 
+- `podcast cms-examples` reads subsequent Wagtail pages to fill `--limit` when earlier pages contain unusable episodes.
+
 - Shownotes HTML resolves explicit Markdown reference links such as `[Source][docs]` against the first document-level definition, including definitions later in the text.
 
 - `podcast rss-examples --limit` counts distinct usable episodes in feed order. Identical repeats leave room for later episodes.

@@ -137,6 +137,7 @@ class CmsEpisodeExample:
 _TAG_SPLIT_RE = re.compile(r"[;,]")
 _MAX_CMS_RESPONSE_BYTES = 8 * 1024 * 1024
 _MAX_CMS_REDIRECTS = 5
+_MAX_CMS_PAGES = 100
 
 
 def fetch_cms_examples(
@@ -148,8 +149,57 @@ def fetch_cms_examples(
 ) -> list[CmsEpisodeExample]:
     if limit < 1:
         raise ValueError("limit must be >= 1")
-    payload = _fetch_cms_json(api_url=api_url, timeout_seconds=timeout_seconds, limit=limit)
-    return parse_cms_examples(payload, api_url=api_url, limit=limit, fields=fields)
+    if not math.isfinite(timeout_seconds) or timeout_seconds <= 0:
+        raise CmsExamplesError("CMS timeout must be finite and > 0.")
+
+    examples: list[CmsEpisodeExample] = []
+    remaining_bytes = _MAX_CMS_RESPONSE_BYTES
+    seen_pages: set[bytes] = set()
+    mapping = fields or CmsFieldMapping()
+    page_url = api_url
+    for _ in range(_MAX_CMS_PAGES):
+        body = _read_cms_response(
+            api_url=page_url, timeout_seconds=timeout_seconds, limit=limit, byte_limit=remaining_bytes
+        )
+        remaining_bytes -= len(body)
+        payload = _decode_cms_json(body)
+        items = _extract_items(payload)
+        if not items:
+            break
+
+        next_url = _next_page_url(page_url, payload, len(items))
+        if seen_pages or next_url is not None:
+            digest = sha256(json.dumps(items, sort_keys=True).encode()).digest()
+            if digest in seen_pages:
+                break
+            seen_pages.add(digest)
+
+        examples.extend(_parse_items(items, api_url=api_url, limit=limit - len(examples), fields=mapping))
+        if len(examples) == limit or next_url is None:
+            break
+        page_url = next_url
+    else:
+        raise CmsExamplesError(f"CMS API pagination exceeds the {_MAX_CMS_PAGES}-page limit.")
+
+    if not examples:
+        raise CmsExamplesError("CMS API returned no usable episodes.")
+    return examples
+
+
+def _next_page_url(page_url: str, payload: Any, item_count: int) -> str | None:
+    meta = payload.get("meta") if isinstance(payload, dict) else None
+    total = meta.get("total_count") if isinstance(meta, dict) else None
+    if type(total) is not int or total < 0:
+        return None
+    url = httpx.URL(page_url)
+    try:
+        offset = int(url.params.get("offset", "0"))
+    except ValueError:
+        return None
+    next_offset = offset + item_count
+    if offset < 0 or next_offset >= total:
+        return None
+    return str(url.copy_set_param("offset", next_offset))
 
 
 def parse_cms_examples(
@@ -161,24 +211,23 @@ def parse_cms_examples(
 ) -> list[CmsEpisodeExample]:
     if limit < 1:
         raise ValueError("limit must be >= 1")
-    mapping = fields or CmsFieldMapping()
-    items = _extract_items(payload)
+    examples = _parse_items(_extract_items(payload), api_url=api_url, limit=limit, fields=fields or CmsFieldMapping())
+    if not examples:
+        raise CmsExamplesError("CMS API returned no usable episodes.")
+    return examples
 
+
+def _parse_items(items: list[Any], *, api_url: str, limit: int, fields: CmsFieldMapping) -> list[CmsEpisodeExample]:
     examples: list[CmsEpisodeExample] = []
     for item in items:
         if not isinstance(item, Mapping):
             continue
-        example = _parse_item(item, api_url=api_url, fields=mapping)
+        example = _parse_item(item, api_url=api_url, fields=fields)
         if example is None:
-            continue
-        if not example.build_output_text():
             continue
         examples.append(example)
         if len(examples) >= limit:
             break
-
-    if not examples:
-        raise CmsExamplesError("CMS API returned no usable episodes.")
     return examples
 
 
@@ -190,10 +239,7 @@ def write_cms_examples_jsonl(
     write_example_corpus((example.to_record() for example in examples), output_path, error_type=CmsExamplesError)
 
 
-def _fetch_cms_json(*, api_url: str, timeout_seconds: float, limit: int) -> Any:
-    if not math.isfinite(timeout_seconds) or timeout_seconds <= 0:
-        raise CmsExamplesError("CMS timeout must be finite and > 0.")
-    body = _read_cms_response(api_url=api_url, timeout_seconds=timeout_seconds, limit=limit)
+def _decode_cms_json(body: bytes) -> Any:
     try:
         payload = json.loads(body, object_pairs_hook=_unique_cms_members)
         _check_cms_depth(payload)
@@ -222,7 +268,7 @@ def _check_cms_depth(payload: Any) -> None:
             pending.extend((child, depth + 1) for child in children)
 
 
-def _read_cms_response(*, api_url: str, timeout_seconds: float, limit: int) -> bytes:
+def _read_cms_response(*, api_url: str, timeout_seconds: float, limit: int, byte_limit: int) -> bytes:
     # The timeout applies to each connect, read, write and pool wait, not to the whole
     # request: a response that keeps sending is bounded by the byte limit, not by time.
     try:
@@ -238,7 +284,7 @@ def _read_cms_response(*, api_url: str, timeout_seconds: float, limit: int) -> b
                     if response.next_request is not None:
                         request = response.next_request
                         continue
-                    return _read_bounded_body(response)
+                    return _read_bounded_body(response, byte_limit)
                 finally:
                     response.close()
             raise CmsExamplesError(f"CMS API redirected more than {_MAX_CMS_REDIRECTS} times.")
@@ -248,7 +294,7 @@ def _read_cms_response(*, api_url: str, timeout_seconds: float, limit: int) -> b
         raise CmsExamplesError("Failed to fetch CMS API.") from exc
 
 
-def _read_bounded_body(response: httpx.Response) -> bytes:
+def _read_bounded_body(response: httpx.Response, byte_limit: int) -> bytes:
     if response.status_code >= 400:
         raise CmsExamplesError(f"CMS API request failed with HTTP {response.status_code}.")
     # Refuse unsolicited compression instead of expanding an unbounded
@@ -257,8 +303,8 @@ def _read_bounded_body(response: httpx.Response) -> bytes:
         raise CmsExamplesError("CMS API returned unsupported Content-Encoding; request uncompressed JSON.")
     body = bytearray()
     for chunk in response.iter_raw(chunk_size=64 * 1024):
-        if len(body) + len(chunk) > _MAX_CMS_RESPONSE_BYTES:
-            raise CmsExamplesError("CMS API response exceeds the 8 MiB byte limit.")
+        if len(body) + len(chunk) > byte_limit:
+            raise CmsExamplesError("CMS API fetch exceeds the 8 MiB byte limit.")
         body.extend(chunk)
     return bytes(body)
 
