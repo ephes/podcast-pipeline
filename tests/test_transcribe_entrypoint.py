@@ -17,6 +17,7 @@ from podcast_pipeline.entrypoints.transcribe import (
     _args_need_audio_file,
     _default_args_for_command,
     _podcast_transcript_plaintext_path,
+    _podcast_transcript_prefix,
     _render_args,
     _resolve_audio_file,
     _update_episode_inputs,
@@ -419,13 +420,33 @@ def _write_podcast_transcript_workspace(workspace: Path, *, audio_name: str, aud
     return audio_file
 
 
+def _podcast_transcript_output(transcript_dir: Path, audio_arg: str) -> Path:
+    """Where podcast-transcript >= 0.2.0 writes the plain text for local audio ``audio_arg``.
+
+    Mirrors ``audio.py`` (``get_cache_key``, ``Audio.prefix``, ``Audio.output_path``) independently of
+    the code under test: ``<prefix>-<sha256(absolute path)[:12]>/<prefix>.txt``, where ``<prefix>`` is
+    the stem cut to 200 UTF-8 bytes at a character boundary.
+    """
+    path = Path(audio_arg)
+    prefix = (path.stem or "episode").encode("utf-8")[:200].decode("utf-8", errors="ignore")
+    digest = hashlib.sha256(str(path.expanduser().resolve()).encode("utf-8")).hexdigest()[:12]
+    return transcript_dir / f"{prefix}-{digest}" / f"{prefix}.txt"
+
+
+def _legacy_podcast_transcript_output(transcript_dir: Path, audio_arg: str) -> Path:
+    """Where podcast-transcript before 0.2.0 wrote the plain text: ``<stem>/<stem>.txt``."""
+    stem = Path(audio_arg).stem
+    return transcript_dir / stem / f"{stem}.txt"
+
+
 def _fake_podcast_transcript(
     captured_envs: list[dict[str, str] | None],
     *,
     text_for: dict[str, str] | None = None,
     write_output: bool = True,
+    legacy_layout: bool = False,
 ) -> Any:
-    """Imitate podcast-transcript: write ``$TRANSCRIPT_DIR/<stem>/<stem>.txt`` from the env it gets."""
+    """Imitate podcast-transcript >= 0.2.0 (or, with ``legacy_layout``, < 0.2.0) writing into ``$TRANSCRIPT_DIR``."""
 
     def fake_run_transcriber(
         *,
@@ -440,7 +461,8 @@ def _fake_podcast_transcript(
             return
         assert env is not None
         audio_file = Path(args[0])
-        output_path = Path(env["TRANSCRIPT_DIR"]) / audio_file.stem / f"{audio_file.stem}.txt"
+        layout = _legacy_podcast_transcript_output if legacy_layout else _podcast_transcript_output
+        output_path = layout(Path(env["TRANSCRIPT_DIR"]), args[0])
         output_path.parent.mkdir(parents=True, exist_ok=True)
         text = (text_for or {}).get(
             audio_file.read_bytes().decode(), f"transcript of {audio_file.read_bytes().decode()}"
@@ -470,7 +492,7 @@ def test_run_transcribe_keeps_direct_workspace_output_when_present(
         (output_dir / "transcript.txt").write_text("workspace wins", encoding="utf-8")
 
         assert env is not None
-        output_path = _podcast_transcript_plaintext_path(Path(env["TRANSCRIPT_DIR"]), audio_file.resolve())
+        output_path = _podcast_transcript_output(Path(env["TRANSCRIPT_DIR"]), str(audio_file.resolve()))
         output_path.parent.mkdir(parents=True, exist_ok=True)
         output_path.write_text("external transcript", encoding="utf-8")
 
@@ -538,7 +560,7 @@ def test_run_transcribe_passes_episode_local_content_keyed_transcript_dir(
     assert env["TRANSCRIPT_DIR"] == str(expected)
     # Everything else (API keys, TRANSCRIPT_HOME with its .env) is still inherited.
     assert env["TRANSCRIPT_HOME"] == str(tmp_path / "home")
-    assert (expected / audio_file.stem / f"{audio_file.stem}.txt").exists()
+    assert _podcast_transcript_output(expected, str(audio_file.resolve())).exists()
 
 
 def test_run_transcribe_does_not_set_transcript_dir_for_custom_commands(
@@ -706,29 +728,301 @@ def test_run_transcribe_fails_instead_of_importing_stale_output(
     audio_file = _write_podcast_transcript_workspace(workspace, audio_name="mix.mp3", audio_bytes=b"audio")
     mode_dir = workspace / "transcript" / "draft"
     cache_dir = transcribe._podcast_transcript_cache_dir(mode_dir=mode_dir.resolve(), audio_file=audio_file)
-    stale_cache_output = _podcast_transcript_plaintext_path(cache_dir, audio_file)
+    stale_cache_output = _podcast_transcript_output(cache_dir, str(audio_file.resolve()))
+    stale_legacy_cache_output = _legacy_podcast_transcript_output(cache_dir, str(audio_file))
+    stale_legacy_cache_output.parent.mkdir(parents=True)
+    stale_legacy_cache_output.write_text("stale legacy cache transcript", encoding="utf-8")
     stale_cache_output.parent.mkdir(parents=True)
     stale_cache_output.write_text("stale cache transcript", encoding="utf-8")
     (mode_dir / "transcript.txt").write_text("stale workspace transcript", encoding="utf-8")
     # A transcript sitting in the legacy shared cache must not be picked up either.
     shared = tmp_path / "shared-cache"
     monkeypatch.setenv("TRANSCRIPT_DIR", str(shared))
-    legacy_output = _podcast_transcript_plaintext_path(shared, audio_file)
+    legacy_output = _podcast_transcript_output(shared, str(audio_file.resolve()))
     legacy_output.parent.mkdir(parents=True)
     legacy_output.write_text("other episode transcript", encoding="utf-8")
 
     envs: list[dict[str, str] | None] = []
     monkeypatch.setattr(transcribe, "_run_transcriber", _fake_podcast_transcript(envs, write_output=False))
 
-    with pytest.raises(typer.BadParameter, match="Missing transcript output"):
+    with pytest.raises(typer.BadParameter, match="Missing transcript output") as excinfo:
         transcribe.run_transcribe(
             workspace=workspace,
             mode=transcribe.TranscriptionMode.draft,
             config=transcribe.TranscribeConfig(command="transcribe"),
         )
 
+    assert str(cache_dir) in str(excinfo.value)
     assert not stale_cache_output.exists()
+    assert not stale_legacy_cache_output.exists()
     assert (mode_dir / "transcript.txt").read_text() == "stale workspace transcript"
+
+
+@pytest.mark.parametrize(
+    "audio_name",
+    [
+        pytest.param("Folge 72 – Grüße.mp3", id="umlaut"),
+        # 199 ASCII bytes followed by two-byte characters: the 200-byte cut falls inside "ä" and drops it.
+        pytest.param("a" * 199 + "ä" * 20 + ".mp3", id="long-name-cut-at-character-boundary"),
+        pytest.param("episode.final.mp3", id="dotted-stem"),
+    ],
+)
+def test_run_transcribe_imports_podcast_transcript_0_2_layout(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    audio_name: str,
+) -> None:
+    workspace = tmp_path / "workspace"
+    _write_podcast_transcript_workspace(workspace, audio_name=audio_name, audio_bytes=b"audio")
+    envs: list[dict[str, str] | None] = []
+    monkeypatch.setattr(transcribe, "_run_transcriber", _fake_podcast_transcript(envs, text_for={"audio": "0.2 text"}))
+
+    transcribe.run_transcribe(
+        workspace=workspace, mode=transcribe.TranscriptionMode.draft, config=transcribe.TranscribeConfig()
+    )
+
+    assert (workspace / "transcript" / "draft" / "transcript.txt").read_text(encoding="utf-8") == "0.2 text"
+    assert envs[0] is not None
+    [output_dir] = [p for p in Path(envs[0]["TRANSCRIPT_DIR"]).iterdir() if p.is_dir()]
+    assert len(output_dir.name.encode("utf-8")) <= 213
+
+
+def test_podcast_transcript_prefix_cuts_at_utf8_character_boundary() -> None:
+    assert _podcast_transcript_prefix(Path("a" * 199 + "ä" * 20 + ".mp3")) == "a" * 199
+    assert _podcast_transcript_prefix(Path("ä" * 150 + ".wav")) == "ä" * 100
+    assert _podcast_transcript_prefix(Path("Grüße.final.mp3")) == "Grüße.final"
+
+
+def test_podcast_transcript_plaintext_path_matches_decomposed_directory_name(tmp_path: Path) -> None:
+    import unicodedata
+
+    audio = Path(unicodedata.normalize("NFC", "Grüße.mp3"))
+    prefix = unicodedata.normalize("NFD", "Grüße")
+    output = tmp_path / f"{prefix}-0123456789ab" / f"{prefix}.txt"
+    output.parent.mkdir()
+    output.write_text("text", encoding="utf-8")
+
+    assert _podcast_transcript_plaintext_path(tmp_path, audio).read_text(encoding="utf-8") == "text"
+
+
+def test_run_transcribe_still_imports_pre_0_2_podcast_transcript_layout(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    workspace = tmp_path / "workspace"
+    _write_podcast_transcript_workspace(workspace, audio_name="mix.mp3", audio_bytes=b"audio")
+    monkeypatch.setattr(
+        transcribe,
+        "_run_transcriber",
+        _fake_podcast_transcript([], text_for={"audio": "legacy text"}, legacy_layout=True),
+    )
+
+    transcribe.run_transcribe(
+        workspace=workspace, mode=transcribe.TranscriptionMode.draft, config=transcribe.TranscribeConfig()
+    )
+
+    assert (workspace / "transcript" / "draft" / "transcript.txt").read_text(encoding="utf-8") == "legacy text"
+
+
+def test_run_transcribe_rejects_ambiguous_podcast_transcript_output(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    workspace = tmp_path / "workspace"
+    audio_file = _write_podcast_transcript_workspace(workspace, audio_name="mix.mp3", audio_bytes=b"audio")
+    mode_dir = workspace / "transcript" / "draft"
+    mode_dir.mkdir(parents=True)
+    (mode_dir / "transcript.txt").write_text("published transcript", encoding="utf-8")
+
+    def two_outputs(*, env: dict[str, str] | None = None, **kwargs: Any) -> None:
+        assert env is not None
+        transcript_dir = Path(env["TRANSCRIPT_DIR"])
+        for output in (
+            _podcast_transcript_output(transcript_dir, str(audio_file.resolve())),
+            transcript_dir / "mix-0123456789ab" / "mix.txt",
+        ):
+            output.parent.mkdir(parents=True, exist_ok=True)
+            output.write_text("one of two", encoding="utf-8")
+
+    monkeypatch.setattr(transcribe, "_run_transcriber", two_outputs)
+
+    with pytest.raises(typer.BadParameter, match="Ambiguous transcript output") as excinfo:
+        transcribe.run_transcribe(
+            workspace=workspace, mode=transcribe.TranscriptionMode.draft, config=transcribe.TranscribeConfig()
+        )
+
+    cache_dir = transcribe._podcast_transcript_cache_dir(mode_dir=mode_dir.resolve(), audio_file=audio_file)
+    assert str(cache_dir) in str(excinfo.value)
+    assert "mix-0123456789ab" in str(excinfo.value)
+    assert (mode_dir / "transcript.txt").read_text(encoding="utf-8") == "published transcript"
+
+
+def test_run_transcribe_clears_plaintext_of_every_layout_before_running(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Output a moved audio path left behind (other hash) must not make this run's output ambiguous."""
+    workspace = tmp_path / "workspace"
+    audio_file = _write_podcast_transcript_workspace(workspace, audio_name="mix.mp3", audio_bytes=b"audio")
+    mode_dir = workspace / "transcript" / "draft"
+    cache_dir = transcribe._podcast_transcript_cache_dir(mode_dir=mode_dir.resolve(), audio_file=audio_file)
+    earlier = cache_dir / "mix-0123456789ab" / "mix.txt"
+    earlier.parent.mkdir(parents=True)
+    earlier.write_text("from an earlier audio path", encoding="utf-8")
+    monkeypatch.setattr(transcribe, "_run_transcriber", _fake_podcast_transcript([]))
+
+    transcribe.run_transcribe(
+        workspace=workspace, mode=transcribe.TranscriptionMode.draft, config=transcribe.TranscribeConfig()
+    )
+
+    assert not earlier.exists()
+    assert (mode_dir / "transcript.txt").read_text(encoding="utf-8") == "transcript of audio"
+
+
+def test_run_transcribe_prefers_0_2_layout_over_legacy_copy(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    workspace = tmp_path / "workspace"
+    audio_file = _write_podcast_transcript_workspace(workspace, audio_name="mix.mp3", audio_bytes=b"audio")
+    current_fake = _fake_podcast_transcript([], text_for={"audio": "current layout"})
+
+    def both_layouts(*, env: dict[str, str] | None = None, **kwargs: Any) -> None:
+        assert env is not None
+        legacy = _legacy_podcast_transcript_output(Path(env["TRANSCRIPT_DIR"]), str(audio_file))
+        legacy.parent.mkdir(parents=True, exist_ok=True)
+        legacy.write_text("legacy layout", encoding="utf-8")
+        current_fake(env=env, **kwargs)
+
+    monkeypatch.setattr(transcribe, "_run_transcriber", both_layouts)
+
+    transcribe.run_transcribe(
+        workspace=workspace, mode=transcribe.TranscriptionMode.draft, config=transcribe.TranscribeConfig()
+    )
+
+    assert (workspace / "transcript" / "draft" / "transcript.txt").read_text(encoding="utf-8") == "current layout"
+
+
+def test_run_transcribe_ignores_overlong_legacy_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # A 252-byte stem fits as "<stem>.au" (255 bytes) but not as the legacy "<stem>.txt" (256 bytes).
+    audio_name = "b" * 252 + ".au"
+    workspace = tmp_path / "workspace"
+    audio_file = _write_podcast_transcript_workspace(workspace, audio_name=audio_name, audio_bytes=b"audio")
+    mode_dir = workspace / "transcript" / "draft"
+    cache_dir = transcribe._podcast_transcript_cache_dir(mode_dir=mode_dir.resolve(), audio_file=audio_file)
+    (cache_dir / audio_file.stem).mkdir(parents=True)
+    monkeypatch.setattr(transcribe, "_run_transcriber", _fake_podcast_transcript([]))
+
+    transcribe.run_transcribe(
+        workspace=workspace, mode=transcribe.TranscriptionMode.draft, config=transcribe.TranscribeConfig()
+    )
+
+    assert (mode_dir / "transcript.txt").read_text(encoding="utf-8") == "transcript of audio"
+
+
+def test_run_transcribe_refuses_symlink_inside_podcast_transcript_cache(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    workspace = tmp_path / "workspace"
+    audio_file = _write_podcast_transcript_workspace(workspace, audio_name="mix.mp3", audio_bytes=b"audio")
+    mode_dir = workspace / "transcript" / "draft"
+    cache_dir = transcribe._podcast_transcript_cache_dir(mode_dir=mode_dir.resolve(), audio_file=audio_file)
+    cache_dir.mkdir(parents=True)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "mix.txt").write_text("outside transcript", encoding="utf-8")
+    (cache_dir / "mix-0123456789ab").symlink_to(outside, target_is_directory=True)
+    envs: list[dict[str, str] | None] = []
+    monkeypatch.setattr(transcribe, "_run_transcriber", _fake_podcast_transcript(envs))
+
+    with pytest.raises(typer.BadParameter, match="must not contain symlinks"):
+        transcribe.run_transcribe(
+            workspace=workspace, mode=transcribe.TranscriptionMode.draft, config=transcribe.TranscribeConfig()
+        )
+
+    assert envs == []
+    assert (outside / "mix.txt").read_text(encoding="utf-8") == "outside transcript"
+
+
+def test_run_transcribe_never_imports_through_symlinks_written_during_the_run(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    workspace = tmp_path / "workspace"
+    _write_podcast_transcript_workspace(workspace, audio_name="mix.mp3", audio_bytes=b"audio")
+    mode_dir = workspace / "transcript" / "draft"
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "mix.txt").write_text("outside transcript", encoding="utf-8")
+
+    def link_outputs(*, env: dict[str, str] | None = None, **kwargs: Any) -> None:
+        assert env is not None
+        cache_dir = Path(env["TRANSCRIPT_DIR"])
+        (cache_dir / "mix-0123456789ab").symlink_to(outside, target_is_directory=True)
+        (cache_dir / "mix").symlink_to(outside, target_is_directory=True)
+        linked_file_dir = cache_dir / "mix-ba9876543210"
+        linked_file_dir.mkdir()
+        (linked_file_dir / "mix.txt").symlink_to(outside / "mix.txt")
+
+    monkeypatch.setattr(transcribe, "_run_transcriber", link_outputs)
+
+    with pytest.raises(typer.BadParameter, match="Missing transcript output"):
+        transcribe.run_transcribe(
+            workspace=workspace, mode=transcribe.TranscriptionMode.draft, config=transcribe.TranscribeConfig()
+        )
+
+    assert (outside / "mix.txt").read_text(encoding="utf-8") == "outside transcript"
+    assert not (mode_dir / "transcript.txt").exists()
+
+
+@pytest.mark.parametrize("linked", ["cache_root", "cache_dir", "dangling_cache_root"])
+def test_run_transcribe_refuses_symlinked_podcast_transcript_cache(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    linked: str,
+) -> None:
+    workspace = tmp_path / "workspace"
+    audio_file = _write_podcast_transcript_workspace(workspace, audio_name="mix.mp3", audio_bytes=b"audio")
+    mode_dir = workspace / "transcript" / "draft"
+    cache_dir = transcribe._podcast_transcript_cache_dir(mode_dir=mode_dir.resolve(), audio_file=audio_file)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    # Output podcast-transcript would have left there; it must survive the refused run.
+    outside_output = _podcast_transcript_output(outside, str(audio_file.resolve()))
+    outside_output.parent.mkdir()
+    outside_output.write_text("outside transcript", encoding="utf-8")
+    before = sorted(outside.rglob("*"))
+    cache_dir.parent.parent.mkdir(parents=True)
+    if linked == "cache_dir":
+        cache_dir.parent.mkdir()
+        cache_dir.symlink_to(outside, target_is_directory=True)
+    else:
+        target = outside if linked == "cache_root" else tmp_path / "missing"
+        cache_dir.parent.symlink_to(target, target_is_directory=True)
+    envs: list[dict[str, str] | None] = []
+    monkeypatch.setattr(transcribe, "_run_transcriber", _fake_podcast_transcript(envs))
+
+    with pytest.raises(typer.BadParameter, match="real directory, not a symlink"):
+        transcribe.run_transcribe(
+            workspace=workspace, mode=transcribe.TranscriptionMode.draft, config=transcribe.TranscribeConfig()
+        )
+
+    assert envs == []
+    assert sorted(outside.rglob("*")) == before
+    assert outside_output.read_text(encoding="utf-8") == "outside transcript"
+    assert not (tmp_path / "missing").exists()
+
+
+def test_podcast_transcript_candidates_skip_dot_segment_legacy_stem(tmp_path: Path) -> None:
+    cache_dir = tmp_path / "cache"
+    cache_dir.mkdir()
+    # Before Python 3.14 an audio file named "...wav" has stem "..", as this path has on every version;
+    # the legacy path <stem>/<stem>.txt would then leave the cache.
+    (tmp_path / "...txt").write_text("unrelated", encoding="utf-8")
+    audio = Path("/audio/..")
+
+    assert transcribe._podcast_transcript_plaintext_candidates(cache_dir, audio) == ([], [])
 
 
 def test_run_transcriber_tolerates_non_utf8_progress_output(tmp_path: Path) -> None:

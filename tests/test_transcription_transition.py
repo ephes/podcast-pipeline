@@ -1,3 +1,4 @@
+import hashlib
 from pathlib import Path
 from typing import Any
 
@@ -235,7 +236,9 @@ def test_builtin_transcriber_does_not_republish_stale_mode_chapters(
         data["inputs"]["transcription_audio"] = audio.name
 
     def transcriber(*, env: dict[str, str], **kwargs: Any) -> None:
-        directory = Path(env["TRANSCRIPT_DIR"]) / audio.stem
+        # podcast-transcript >= 0.2.0 layout: <stem>-<12 hex of the absolute path>/<stem>.txt
+        digest = hashlib.sha256(str(audio.resolve()).encode()).hexdigest()[:12]
+        directory = Path(env["TRANSCRIPT_DIR"]) / f"{audio.stem}-{digest}"
         directory.mkdir(parents=True)
         (directory / f"{audio.stem}.txt").write_text("new built-in source")
 

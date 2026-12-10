@@ -71,8 +71,12 @@ Notes:
   `mixdown`, or the only track. With several stems and no mix track it asks you to set `inputs.transcription_audio`.
   Older workspaces that set `auphonic.input_file` for transcription must move that path to
   `inputs.transcription_audio`.
-- If you want to override the backend or pass extra transcription flags, add more `--arg` entries; for example
-  `--arg=--language --arg=de`.
+- If you want to override the backend or pass extra transcription flags, add more `--arg` entries. podcast-transcript
+  0.2.0 accepts `--backend` and `--processors`; set the language there with `TRANSCRIPT_LANGUAGE=de` in the environment
+  or in `TRANSCRIPT_HOME/.env`. The `--language`, `--model` and `--prompt` flags (for example
+  `--arg=--language --arg=de`) need a podcast-transcript release after 0.2.0.
+- The pipeline needs podcast-transcript 0.2.0 or later to find the transcript in its `<name>-<12 hex>/<name>.txt` output
+  directory; the `<name>/<name>.txt` layout of earlier releases is still read.
 
 ## 3. Draft text assets (draft)
 

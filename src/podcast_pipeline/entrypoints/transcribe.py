@@ -6,7 +6,10 @@ import math
 import os
 import re
 import shutil
+import stat
 import subprocess
+import unicodedata
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from enum import StrEnum
@@ -43,6 +46,12 @@ _PREFERRED_AUDIO_TRACK_ROLES = {"mix", "master", "final", "mixdown"}
 _PODCAST_TRANSCRIPT_CACHE_DIRNAME = ".podcast-transcript"
 _AUDIO_HASH_PREFIX_LENGTH = 16
 _AUDIO_HASH_DIR_PATTERN = re.compile(rf"^[0-9a-f]{{{_AUDIO_HASH_PREFIX_LENGTH}}}$")
+# podcast-transcript >= 0.2.0 output layout (``audio.py``: ``get_cache_key``, ``Audio.prefix``,
+# ``Audio.output_path``): ``$TRANSCRIPT_DIR/<prefix>-<12 hex>/<prefix>.txt``, where ``<prefix>`` is
+# the audio file stem cut to 200 UTF-8 bytes at a character boundary and the hex digits are a hash
+# of the absolute audio path. Releases before 0.2.0 wrote ``$TRANSCRIPT_DIR/<stem>/<stem>.txt``.
+_PODCAST_TRANSCRIPT_PREFIX_MAX_BYTES = 200
+_PODCAST_TRANSCRIPT_KEY_HASH_LENGTH = 12
 _HASH_READ_CHUNK_BYTES = 1024 * 1024
 
 
@@ -201,11 +210,7 @@ def _run_transcriber_for_mode(
     env: dict[str, str] | None = None
     workspace_output_before: tuple[int, int, int] | None = None
     if audio_file is not None and _uses_podcast_transcript(command=command, args=rendered_args):
-        cache_dir = _podcast_transcript_cache_dir(mode_dir=mode_dir, audio_file=audio_file)
-        cache_dir.mkdir(parents=True, exist_ok=True)
-        # A plain-text file left over from an earlier run must never be imported in place of
-        # this run's output; podcast-transcript regenerates it from its cached chunks.
-        _podcast_transcript_plaintext_path(cache_dir, audio_file).unlink(missing_ok=True)
+        cache_dir = _prepare_podcast_transcript_cache(mode_dir=mode_dir, audio_file=audio_file)
         workspace_output_before = _file_signature(mode_transcript)
         env = {**os.environ, "TRANSCRIPT_DIR": str(cache_dir)}
 
@@ -265,6 +270,30 @@ def _run_transcriber_for_mode(
                 audio_file=audio_file,
                 transcript_path=mode_transcript,
             )
+    return cache_dir
+
+
+def _prepare_podcast_transcript_cache(*, mode_dir: Path, audio_file: Path) -> Path:
+    """Create this audio's episode-local ``TRANSCRIPT_DIR`` and clear plain text left by earlier runs."""
+    cache_dir = _podcast_transcript_cache_dir(mode_dir=mode_dir, audio_file=audio_file)
+    for path in (cache_dir.parent, cache_dir):
+        # Cleanup, import and podcast-transcript itself must stay inside the episode cache the pipeline created:
+        # never create through a link, and refuse one that appeared meanwhile. The workspace belongs to the
+        # user running the pipeline, so a link swapped in after this check is outside the threat model.
+        if path.is_symlink():
+            raise typer.BadParameter(f"podcast-transcript cache must be a real directory, not a symlink: {path}")
+        path.mkdir(parents=True, exist_ok=True)
+        if not _is_real(path, stat.S_ISDIR):
+            raise typer.BadParameter(f"podcast-transcript cache must be a real directory, not a symlink: {path}")
+    # podcast-transcript works in (and deletes inside) its ``<name>-<12 hex>`` directories, so none may be a link.
+    for entry in cache_dir.iterdir():
+        if entry.is_symlink():
+            raise typer.BadParameter(f"podcast-transcript cache must not contain symlinks: {entry}")
+    # A plain-text file left over from an earlier run must never be imported in place of
+    # this run's output; podcast-transcript regenerates it from its cached chunks.
+    current, legacy = _podcast_transcript_plaintext_candidates(cache_dir, audio_file)
+    for stale in current + legacy:
+        stale.unlink(missing_ok=True)
     return cache_dir
 
 
@@ -534,8 +563,6 @@ def _import_podcast_transcript_output(
     transcript_path: Path,
 ) -> None:
     source = _podcast_transcript_plaintext_path(cache_dir, audio_file)
-    if not source.exists():
-        return
     transcript_path.parent.mkdir(parents=True, exist_ok=True)
     shutil.copyfile(source, transcript_path)
 
@@ -565,18 +592,78 @@ def _audio_content_key(audio_file: Path) -> str:
     return digest.hexdigest()[:_AUDIO_HASH_PREFIX_LENGTH]
 
 
+def _podcast_transcript_prefix(audio_file: Path) -> str:
+    """Readable name podcast-transcript derives from a local audio path (``Audio.prefix``)."""
+    stem = audio_file.stem or "episode"
+    return stem.encode("utf-8")[:_PODCAST_TRANSCRIPT_PREFIX_MAX_BYTES].decode("utf-8", errors="ignore")
+
+
+def _podcast_transcript_plaintext_candidates(cache_dir: Path, audio_file: Path) -> tuple[list[Path], list[Path]]:
+    """Plain-text outputs podcast-transcript may have written for ``audio_file`` under ``cache_dir``.
+
+    Layout contract: podcast-transcript >= 0.2.0 writes ``<cache_dir>/<prefix>-<12 hex>/<prefix>.txt``
+    (see ``_PODCAST_TRANSCRIPT_PREFIX_MAX_BYTES``); older releases wrote ``<cache_dir>/<stem>/<stem>.txt``,
+    which is still recognized. Returns ``(current, legacy)`` lists of existing regular files inside real
+    (non-symlinked) directories, so neither cleanup nor import ever follows a link out of the cache.
+    """
+    prefix = unicodedata.normalize("NFC", _podcast_transcript_prefix(audio_file))
+    pattern = re.compile(rf"{re.escape(prefix)}-[0-9a-f]{{{_PODCAST_TRANSCRIPT_KEY_HASH_LENGTH}}}")
+    current: list[Path] = []
+    try:
+        entries = sorted(cache_dir.iterdir())
+    except FileNotFoundError:
+        entries = []
+    for entry in entries:
+        if not pattern.fullmatch(unicodedata.normalize("NFC", entry.name)) or not _is_real(entry, stat.S_ISDIR):
+            continue
+        # Build the file name from the entry itself so a decomposed (NFD) directory name still resolves.
+        output = entry / f"{entry.name[: -(_PODCAST_TRANSCRIPT_KEY_HASH_LENGTH + 1)]}.txt"
+        if _is_real(output, stat.S_ISREG):
+            current.append(output)
+    legacy_dir = cache_dir / audio_file.stem
+    legacy_output = legacy_dir / f"{audio_file.stem}.txt"
+    # A dot-segment stem (before Python 3.14, ``...wav`` has stem ``..``) would name a directory outside the cache.
+    legacy_valid = audio_file.stem not in {"", ".", ".."}
+    is_legacy = legacy_valid and _is_real(legacy_dir, stat.S_ISDIR) and _is_real(legacy_output, stat.S_ISREG)
+    return current, [legacy_output] if is_legacy else []
+
+
+def _is_real(path: Path, kind: Callable[[int], bool]) -> bool:
+    """Whether ``path`` itself, not a symlink target, has file type ``kind``; unreadable or overlong is absent."""
+    try:
+        return kind(path.lstat().st_mode)
+    except OSError:
+        return False
+
+
 def _podcast_transcript_plaintext_path(cache_dir: Path, audio_file: Path) -> Path:
-    """Mirror podcast-transcript's ``$TRANSCRIPT_DIR/<stem>/<stem>.txt`` output layout."""
-    prefix = audio_file.stem
-    return cache_dir / prefix / f"{prefix}.txt"
+    """Return the single plain-text output of this podcast-transcript run.
+
+    Raises ``typer.BadParameter`` naming ``cache_dir`` when there is none or more than one, instead
+    of guessing which transcript belongs to this run.
+    """
+    current, legacy = _podcast_transcript_plaintext_candidates(cache_dir, audio_file)
+    # The pre-0.2.0 layout only counts when podcast-transcript wrote no output in the current one.
+    candidates = current or legacy
+    if not candidates:
+        raise typer.BadParameter(
+            f"Missing transcript output: podcast-transcript wrote no {_podcast_transcript_prefix(audio_file)}.txt "
+            f"under {cache_dir} (expected <name>-<12 hex>/<name>.txt from podcast-transcript >= 0.2.0)"
+        )
+    if len(candidates) > 1:
+        listed = ", ".join(str(path.relative_to(cache_dir)) for path in candidates)
+        raise typer.BadParameter(
+            f"Ambiguous transcript output: podcast-transcript left several transcripts under {cache_dir}: {listed}"
+        )
+    return candidates[0]
 
 
 def _file_signature(path: Path) -> tuple[int, int, int] | None:
     try:
-        stat = path.stat()
+        info = path.stat()
     except FileNotFoundError:
         return None
-    return (stat.st_ino, stat.st_size, stat.st_mtime_ns)
+    return (info.st_ino, info.st_size, info.st_mtime_ns)
 
 
 def _prune_stale_podcast_transcript_caches(*, keep: Path) -> None:

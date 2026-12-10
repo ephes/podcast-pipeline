@@ -171,10 +171,17 @@ runs it with `TRANSCRIPT_DIR` set to `transcript/<mode>/.podcast-transcript/<has
 `<hash>` is the first 16 hex characters of the SHA-256 of the source audio. Episodes whose audio files share a name
 (for example two `final_mix.wav` masters) therefore never share podcast-transcript's cache, and changed audio is
 transcribed afresh. The cache holds a copy of the audio, so the workspace grows by roughly its size. The pipeline
-imports only output from the current run. If the command writes no transcript, `podcast transcribe` reports
-"Missing transcript output" and preserves the prior published transcript. These runs use the workspace cache in
-place of the environment's `TRANSCRIPT_DIR` or the legacy shared cache. `TRANSCRIPT_HOME` (and its `.env`) is still
-honored.
+imports only output from the current run: it deletes earlier plain-text output before the run and then reads
+podcast-transcript's plain text from `<name>-<12 hex>/<name>.txt` in that cache (podcast-transcript 0.2.0 and later;
+`<name>` is the audio file stem cut to 200 UTF-8 bytes). Only when there is none does it read `<stem>/<stem>.txt`
+(earlier releases). If the command writes no transcript, `podcast transcribe` reports "Missing transcript output" with
+the cache directory; if it finds more than one `<name>-<12 hex>/<name>.txt`, it reports "Ambiguous transcript output".
+Either way the prior published transcript is preserved. Before the transcriber runs, the pipeline refuses a symlinked
+`.podcast-transcript` or `<hash>` directory and any symlink directly inside `<hash>`. The pre-run plaintext cleanup and
+the import only touch a `<name>.txt` that is not a symlink, in a `<name>-<12 hex>` or `<stem>` directory that is not a
+symlink. The workspace's own `transcript/` and `transcript/<mode>/` directories are not checked, and paths deeper
+inside podcast-transcript's directories are left to podcast-transcript. These runs use the workspace cache in place of
+the environment's `TRANSCRIPT_DIR` or the legacy shared cache. `TRANSCRIPT_HOME` (and its `.env`) is still honored.
 
 Cache directories for older audio of the same mode are removed after the canonical transcript, episode YAML and
 mode provenance commit. A publication failure leaves those caches available. A cleanup failure after commit emits
