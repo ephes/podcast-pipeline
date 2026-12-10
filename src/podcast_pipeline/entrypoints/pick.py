@@ -167,7 +167,8 @@ _COMPARE_LINES = 500
 
 def _compare_text(left: str, right: str, left_index: int, right_index: int) -> None:
     for text in (left, right):
-        if len(text) > _COMPARE_CHARACTERS or text.count("\n") + 1 > _COMPARE_LINES:
+        # Count lines as the pager shows them: a final newline does not start another line.
+        if len(text) > _COMPARE_CHARACTERS or text.count("\n") + (not text.endswith("\n")) > _COMPARE_LINES:
             typer.echo(
                 f"Comparison limit is {_COMPARE_CHARACTERS:,} characters and {_COMPARE_LINES} lines per candidate. "
                 "Use v N to view each candidate."

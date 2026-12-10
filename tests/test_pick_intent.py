@@ -422,7 +422,7 @@ def test_compare_middle_of_repeated_text_then_select(tmp_path: Path) -> None:
         store.write_candidate(candidate)
         candidates.append(candidate)
     args = ["pick", "--workspace", str(tmp_path)]
-    runner = CliRunner()
+    runner = CliRunner(env={"COLUMNS": "80"})
     # The first page contains the change. Decline the remaining context, then leave the picker.
     commands = "d 1 2\nn\n"
     preview = runner.invoke(app, args, input=commands)
@@ -456,7 +456,7 @@ def test_identical_comparison_keeps_selected_default_after_invalid_numbers(tmp_p
     assert store.read_state().assets[0].selected_candidate_id == candidates[1].candidate_id
 
 
-@pytest.mark.parametrize("large", ["line\n" * 500, "x" * 65_537])
+@pytest.mark.parametrize("large", ["line\n" * 501, "line\n" * 500 + "line", "x" * 65_537])
 def test_comparison_limit_leaves_single_view_available(tmp_path: Path, large: str) -> None:
     store = EpisodeWorkspaceStore(tmp_path)
     for content in ("First line\nView this body", large):
@@ -467,3 +467,13 @@ def test_comparison_limit_leaves_single_view_available(tmp_path: Path, large: st
     assert "Use v N" in result.output
     assert "Viewing candidate 1\nFirst line\nView this body" in result.output
     assert not store.layout.state_json.exists()
+
+
+def test_comparison_accepts_exactly_500_terminated_lines(tmp_path: Path) -> None:
+    store = EpisodeWorkspaceStore(tmp_path)
+    for content in ("line\n" * 500, "line\n" * 499 + "last\n"):
+        store.write_candidate(Candidate(asset_id="description", content=content))
+    result = CliRunner(env={"COLUMNS": "80"}).invoke(app, ["pick", "--workspace", str(tmp_path)], input="d 1 2\nn\n")
+    assert result.exit_code == 1, result.output
+    assert "Comparison limit" not in result.output
+    assert "-line\n+last" in result.output
