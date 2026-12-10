@@ -416,7 +416,7 @@ def _extract_first_text(item: ElementTree.Element, tags: Sequence[str]) -> str |
 def _extract_first_html(item: ElementTree.Element, tags: Sequence[str]) -> str | None:
     for tag in tags:
         for child in item.iterfind(tag):
-            html_value = normalize_html(_element_inner_xml(child))
+            html_value = normalize_html(_element_inner_xml(child), xml_elements=bool(len(child)))
             if html_value:
                 return html_value
     return None
@@ -466,43 +466,51 @@ _LITERAL_END = {
 }
 
 
-def _pre_tags(text: str) -> Iterator[tuple[str, int]]:
+def _after_html_start(text: str, tag: str, pos: int) -> int:
+    if tag == "plaintext":
+        return len(text)
+    if tag in _LITERAL_END:
+        closing = _LITERAL_END[tag].search(text, pos)
+        return closing.start() if closing else len(text)
+    return pos
+
+
+def _source_tags(text: str, *, xml_elements: bool) -> Iterator[tuple[str, int, int]]:
+    """Yield tag offsets, skipping declarations and the bodies of HTML raw-text elements."""
     pos = 0
+    foreign_roots: list[str] = []
     while match := _TAG_OPEN.search(text, pos):
         pos = match.end()
         if match[1] is None:
             continue
         tag = match[1].lower()
-        tag_end = _TAG_END.match(text, match.end())
+        tag_end = _TAG_END.match(text, pos)
         if tag_end is None:
             break
         pos = tag_end.end()
-        if tag == "/pre":
-            yield tag, pos
-        elif tag_end[1]:
-            continue  # An empty XML element has no content to scan.
-        elif tag == "pre":
-            yield tag, match.start()
-        elif tag == "plaintext":
-            break
-        elif tag in _LITERAL_END:
-            closing = _LITERAL_END[tag].search(text, pos)
-            if closing is None:
-                break
-            pos = closing.start()
+        foreign_root = tag in {"svg", "math"}
+        if tag_end[1] and (xml_elements or foreign_roots or foreign_root):
+            continue
+        if foreign_root:
+            foreign_roots.append("/" + tag)
+        elif foreign_roots and tag == foreign_roots[-1]:
+            foreign_roots.pop()
+        yield tag, match.start(), pos
+        if not (xml_elements or foreign_roots):
+            pos = _after_html_start(text, tag, pos)
 
 
-def _preformatted_spans(text: str) -> Iterator[tuple[int, int]]:
+def _preformatted_spans(text: str, *, xml_elements: bool) -> Iterator[tuple[int, int]]:
     depth = start = 0
-    for tag, offset in _pre_tags(text):
+    for tag, tag_start, tag_end in _source_tags(text, xml_elements=xml_elements):
         if tag == "pre":
             if depth == 0:
-                start = offset
+                start = tag_start
             depth += 1
-        elif depth:
+        elif tag == "/pre" and depth:
             depth -= 1
             if depth == 0:
-                yield start, offset
+                yield start, tag_end
     if depth:
         yield start, len(text)
 
@@ -512,7 +520,7 @@ def _normalize_html_space(text: str) -> str:
     return _BLANK_LINES_RE.sub("\n\n", _INLINE_SPACE_RE.sub(" ", text))
 
 
-def normalize_html(value: str) -> str:
+def normalize_html(value: str, *, xml_elements: bool = False) -> str:
     # XML decoding is complete. Copy HTML entity syntax from the source.
     text = _remove_html_comments(value)
     if "<pre" not in text.lower():
@@ -520,7 +528,7 @@ def normalize_html(value: str) -> str:
 
     parts: list[str] = []
     pos = 0
-    for start, end in _preformatted_spans(text):
+    for start, end in _preformatted_spans(text, xml_elements=xml_elements):
         parts.extend((_normalize_html_space(text[pos:start]), text[start:end]))
         pos = end
     parts.append(_normalize_html_space(text[pos:]).rstrip())

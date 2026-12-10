@@ -216,6 +216,17 @@ def test_apparent_pre_end_inside_bogus_comment_is_literal() -> None:
     assert normalize_html(block) == block
 
 
+@pytest.mark.parametrize("block", ["<pre/>    code</pre>", "<pre><textarea/>literal </pre></textarea>    code</pre>"])
+def test_html_nonvoid_start_tags_ignore_trailing_slash(block: str) -> None:
+    assert normalize_html(f"{block}   after") == f"{block} after"
+
+
+def test_empty_xml_pre_only_protects_its_own_content() -> None:
+    xml = "<rss><channel><item><title>T</title><description><pre/>    after</description></item></channel></rss>"
+    example = parse_rss_examples(xml, feed_url="https://feed.example/", limit=1)[0]
+    assert example.description_html == "<pre /> after"
+
+
 def test_unclosed_pre_preserves_trailing_whitespace() -> None:
     assert normalize_html("  Code   follows <pre>    x\n\n\n") == "Code follows <pre>    x\n\n\n"
 
