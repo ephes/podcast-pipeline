@@ -16,7 +16,8 @@ Use these commands to fetch recent episodes and write JSONL files for few-shot s
   XHTML and other content types are skipped. The entry ID maps to `guid`. The first alternate
   link with a nonempty `href` supplies the episode URL (an omitted `rel` means alternate).
   Relative links inherit `xml:base` from the feed, entry and link in order, starting at the final
-  feed URL after redirects or the supplied `--feed-url` for snapshots. The importer resolves links
+  feed URL after redirects or the supplied `--feed-url` for snapshots (RFC 3986 resolution, keeping
+  empty path segments). The importer resolves links
   locally. An unusable HTTP(S) target leaves the link field empty.
 - Wagtail/CMS endpoints must return a list under `items`, `results`, or `pages`.
 

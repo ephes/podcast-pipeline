@@ -156,12 +156,33 @@ def test_atom_document_base_online_and_offline(tmp_path: Path, monkeypatch: pyte
     assert offline.link == "https://feed.test/old/entries/one"
 
 
-def test_repeated_base_counts_toward_retained_link_budget(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_link_resolution_work_counts_duplicates_toward_budget(monkeypatch: pytest.MonkeyPatch) -> None:
     base = "https://example.test/episodes/"
-    monkeypatch.setattr(rss, "MAX_CORPUS_BYTES", len(base) * 2)
-    entry = '<entry><title>T</title><content>D</content><link href="one"/></entry>'
-    feed = f'<feed xmlns="http://www.w3.org/2005/Atom" xml:base="{base}">{entry}{entry}'
     source = "https://feed.test/feed"
-    assert len(rss.parse_rss_examples(feed + "</feed>", feed_url=source, limit=3)) == 1
+    per_entry = len(base) + len("one")
+    monkeypatch.setattr(rss, "MAX_CORPUS_BYTES", len(source) + len(base) + per_entry * 2)
+    entry = '<entry><title>T</title><content>D</content><link href="one"/></entry>'
+    feed = f'<feed xmlns="http://www.w3.org/2005/Atom" xml:base="{base}">'
+    assert len(rss.parse_rss_examples(feed + entry * 2 + "</feed>", feed_url=source, limit=3)) == 1
     with pytest.raises(rss.RssExamplesError, match="corpus byte limit"):
-        rss.parse_rss_examples(feed + entry.replace("one", "two") + "</feed>", feed_url=source, limit=3)
+        rss.parse_rss_examples(feed + entry * 3 + "</feed>", feed_url=source, limit=3)
+
+
+@pytest.mark.parametrize(
+    ("base", "href", "expected"),
+    [
+        ("https://example.test/show//archive/", "episode", "https://example.test/show//archive/episode"),
+        ("https://example.test/a/b/", "../../../c", "https://example.test/c"),
+        ("https://example.test/a//b/", "../c?x#y", "https://example.test/a//c?x#y"),
+        ("https://example.test/a/", "//cdn.test/x/./y", "https://cdn.test/x/y"),
+        ("https://example.test/a/", "https://example.test:+443/e", None),
+        ("https://example.test/a/", "https://example.test:443/e", "https://example.test:443/e"),
+    ],
+)
+def test_atom_link_resolution_follows_rfc3986(base: str, href: str, expected: str | None) -> None:
+    feed = (
+        f'<feed xmlns="http://www.w3.org/2005/Atom" xml:base="{base}"><entry><title>T</title><content>D</content>'
+        f'<link href="{href}"/></entry></feed>'
+    )
+    (example,) = rss.parse_rss_examples(feed, feed_url="https://feed.test/feed", limit=1)
+    assert example.link == expected
