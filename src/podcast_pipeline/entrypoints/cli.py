@@ -61,6 +61,9 @@ def ingest(
         str,
         typer.Option(help="Glob for selecting track files (default: *.flac)."),
     ] = "*.flac",
+    dry_run: Annotated[
+        bool, typer.Option("--dry-run", help="Preview track changes without writing episode.yaml.")
+    ] = False,
 ) -> None:
     """Scan a Reaper media dir and update episode.yaml sources + tracks."""
     from podcast_pipeline.entrypoints.ingest import run_ingest
@@ -69,6 +72,7 @@ def ingest(
         workspace=workspace,
         reaper_media_dir=reaper_media_dir,
         tracks_glob=tracks_glob,
+        dry_run=dry_run,
     )
 
 
