@@ -92,8 +92,8 @@ def test_status_shows_recorded_production_and_cms_steps(tmp_path: Path, monkeypa
 def test_status_asks_for_the_transcript_even_when_chunks_exist(tmp_path: Path) -> None:
     chunks = tmp_path / "transcript/chunks"
     chunks.mkdir(parents=True)
-    (chunks / "chunk_001.txt").write_text("text")
-    (chunks / "chunk_001.json").write_text("{}")
+    (chunks / "chunk_0001.txt").write_text("text")
+    (chunks / "chunk_0001.json").write_text("{}")
     result = CliRunner().invoke(app, ["status", "--workspace", str(tmp_path)])
     assert result.exit_code == 0
     assert f"podcast transcribe --workspace {tmp_path}" in result.output
@@ -179,3 +179,54 @@ def test_status_parent_mismatch_without_stored_ids_keeps_the_draft_step(
     assert result.exit_code == 0
     assert "configured podcast: no" not in result.output
     assert f"podcast cms-draft --workspace {tmp_path}` after preparing" in result.output
+
+
+def test_status_matches_chunks_by_workspace_id(tmp_path: Path) -> None:
+    chunks = tmp_path / "transcript/chunks"
+    summaries = tmp_path / "summaries/chunks"
+    chunks.mkdir(parents=True)
+    summaries.mkdir(parents=True)
+    for name in ("chunk_0001.txt", "chunk_0002.txt", "chunk_0001.json", "chunk_0003.json", "chunk_2.json"):
+        (chunks / name).touch()
+    for chunk_id in (2, 4):
+        (summaries / f"chunk_{chunk_id:04d}.summary.json").touch()
+
+    result = CliRunner().invoke(app, ["status", "--workspace", str(tmp_path)])
+    assert result.exit_code == 0, result.output
+    assert "Missing chunk metadata: chunk_0002\n" in result.output
+    assert "Missing chunk text: chunk_0003\n" in result.output
+    assert "Orphan chunk summaries: chunk_0002, chunk_0004\n" in result.output
+    assert "Ready for summary: chunk_0001\n" in result.output
+
+
+def test_status_shows_pairs_awaiting_summary(tmp_path: Path) -> None:
+    chunks = tmp_path / "transcript/chunks"
+    chunks.mkdir(parents=True)
+    for suffix in ("txt", "json"):
+        (chunks / f"chunk_10000.{suffix}").touch()
+    result = CliRunner().invoke(app, ["status", "--workspace", str(tmp_path)])
+    assert result.exit_code == 0, result.output
+    assert "Ready for summary: chunk_10000\n" in result.output
+    assert "summaries/chunks/*.summary.json: 0 file(s)" in result.output
+    assert "Missing chunk" not in result.output
+    assert "Orphan chunk" not in result.output
+
+
+def test_status_lists_every_chunk_id_as_wrapped_ranges(tmp_path: Path) -> None:
+    chunks = tmp_path / "transcript/chunks"
+    chunks.mkdir(parents=True)
+    texts = [*range(1, 101), *range(200, 260, 2), 10**18, 10**18 + 1]
+    for chunk_id in texts:
+        (chunks / f"chunk_{chunk_id:04d}.txt").touch()
+    result = CliRunner().invoke(app, ["status", "--workspace", str(tmp_path)])
+    assert result.exit_code == 0, result.output
+    lines = result.output.split("  - Missing chunk metadata: ")[1].splitlines()
+    listed = [lines[0], *[line for line in lines[1:] if line.startswith("    chunk_")]]
+    assert len(listed) > 1
+    assert all(len(line) <= 200 for line in listed)
+    expected = [
+        "chunk_0001-chunk_0100",
+        *(f"chunk_{chunk_id:04d}" for chunk_id in range(200, 260, 2)),
+        f"chunk_{10**18}-chunk_{10**18 + 1}",
+    ]
+    assert " ".join(line.strip() for line in listed).split(", ") == expected

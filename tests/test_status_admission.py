@@ -161,3 +161,23 @@ def test_status_invalid_cms_and_shared_budget(tmp_path: Path, monkeypatch: pytes
     assert result.exit_code == 1
     assert "inspection incomplete" in result.output
     assert "Checklist:" not in result.output
+
+
+def test_status_withholds_chunk_diagnostics_on_incomplete_summary_scan(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    chunks = tmp_path / "transcript/chunks"
+    chunks.mkdir(parents=True)
+    (chunks / "chunk_0001.txt").touch()
+    summaries = tmp_path / "summaries/chunks"
+    summaries.mkdir(parents=True)
+    for chunk_id in range(1, 5):
+        (summaries / f"chunk_{chunk_id:04d}.summary.json").touch()
+    monkeypatch.setattr(status, "MAX_STATUS_ENTRIES", 4)
+
+    result = CliRunner().invoke(app, ["status", "--workspace", str(tmp_path)])
+    assert result.exit_code == 1
+    assert "Status inspection incomplete" in result.output
+    assert "Checklist:" not in result.output
+    assert "Missing chunk" not in result.output
+    assert "Orphan chunk" not in result.output

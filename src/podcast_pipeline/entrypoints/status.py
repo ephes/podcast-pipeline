@@ -220,12 +220,7 @@ def _build_checklist(
     transcript_ok = transcript_path.exists()
     checklist.append(_format_check("transcript/transcript.txt", "ok" if transcript_ok else "missing"))
 
-    chunk_text_count = _glob_count(layout.transcript_chunks_dir, "chunk_*.txt", inspection)
-    chunk_meta_count = _glob_count(layout.transcript_chunks_dir, "chunk_*.json", inspection)
-    chunk_summary_count = _glob_count(layout.chunk_summaries_dir, "chunk_*.summary.json", inspection)
-    checklist.append(_format_count_check("transcript/chunks/*.txt", chunk_text_count))
-    checklist.append(_format_count_check("transcript/chunks/*.json", chunk_meta_count))
-    checklist.append(_format_count_check("summaries/chunks/*.summary.json", chunk_summary_count))
+    checklist.extend(_chunk_checks(layout, inspection))
 
     summary_json = layout.episode_summary_json_path()
     summary_md = layout.episode_summary_markdown_path()
@@ -390,6 +385,64 @@ def _required_asset_ids() -> tuple[str, ...]:
 
 def _glob_count(path: Path, pattern: str, inspection: _Inspection) -> int:
     return sum(1 for _ in inspection.paths(path, pattern, regular_only=True))
+
+
+# Wrap chunk ID lists well below the 1,000-character output cap (a single range is at most ~60 characters).
+_CHUNK_LINE_LIMIT = 200
+
+
+def _chunk_ids(directory: Path, suffix: str, inspection: _Inspection) -> set[int]:
+    ids: set[int] = set()
+    for path in inspection.paths(directory, f"chunk_*{suffix}", regular_only=True):
+        digits = path.name.removeprefix("chunk_").removesuffix(suffix)
+        if digits.isascii() and digits.isdecimal():
+            chunk_id = int(digits)
+            if chunk_id > 0 and digits == f"{chunk_id:04d}":
+                ids.add(chunk_id)
+    return ids
+
+
+def _chunk_checks(layout: EpisodeWorkspaceLayout, inspection: _Inspection) -> list[str]:
+    texts = _chunk_ids(layout.transcript_chunks_dir, ".txt", inspection)
+    metadata = _chunk_ids(layout.transcript_chunks_dir, ".json", inspection)
+    summaries = _chunk_ids(layout.chunk_summaries_dir, ".summary.json", inspection)
+    pairs = texts & metadata
+    lines = [
+        _format_count_check("transcript/chunks/*.txt", len(texts)),
+        _format_count_check("transcript/chunks/*.json", len(metadata)),
+        _format_check("summaries/chunks/*.summary.json", f"{len(summaries)} file(s)"),
+    ]
+    for label, ids in (
+        ("Missing chunk text", metadata - texts),
+        ("Missing chunk metadata", texts - metadata),
+        ("Orphan chunk summaries", summaries - pairs),
+        ("Ready for summary", pairs - summaries),
+    ):
+        if ids:
+            lines.extend(_format_chunk_ids(label, ids))
+    return lines
+
+
+def _format_chunk_ids(label: str, ids: set[int]) -> list[str]:
+    """Render consecutive IDs as ranges, wrapped so no line reaches the output length cap."""
+    ranges: list[str] = []
+    ordered = sorted(ids)
+    start = previous = ordered[0]
+    for chunk_id in [*ordered[1:], None]:
+        if chunk_id is not None and chunk_id == previous + 1:
+            previous = chunk_id
+            continue
+        ranges.append(f"chunk_{start:04d}" if start == previous else f"chunk_{start:04d}-chunk_{previous:04d}")
+        if chunk_id is not None:
+            start = previous = chunk_id
+    lines = [_format_check(label, ranges[0])]
+    for item in ranges[1:]:
+        if len(lines[-1]) + len(item) + 2 > _CHUNK_LINE_LIMIT:
+            lines[-1] += ","
+            lines.append(f"    {item}")
+        else:
+            lines[-1] += f", {item}"
+    return lines
 
 
 def _candidate_assets(layout: EpisodeWorkspaceLayout, inspection: _Inspection) -> set[str]:
