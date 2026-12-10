@@ -215,13 +215,18 @@ def test_status_shows_pairs_awaiting_summary(tmp_path: Path) -> None:
 def test_status_lists_every_chunk_id_as_wrapped_ranges(tmp_path: Path) -> None:
     chunks = tmp_path / "transcript/chunks"
     chunks.mkdir(parents=True)
-    texts = [*range(1, 101), *range(200, 260, 2)]
+    texts = [*range(1, 101), *range(200, 260, 2), 10**18, 10**18 + 1]
     for chunk_id in texts:
         (chunks / f"chunk_{chunk_id:04d}.txt").touch()
     result = CliRunner().invoke(app, ["status", "--workspace", str(tmp_path)])
     assert result.exit_code == 0, result.output
-    assert "Missing chunk metadata: chunk_0001-chunk_0100, chunk_0200, chunk_0202," in result.output
-    listed = result.output.split("Missing chunk metadata: ")[1]
-    assert "chunk_0258\n" in listed
-    assert "..." not in result.output
-    assert all(len(line) < 1000 for line in result.output.splitlines())
+    lines = result.output.split("  - Missing chunk metadata: ")[1].splitlines()
+    listed = [lines[0], *[line for line in lines[1:] if line.startswith("    chunk_")]]
+    assert len(listed) > 1
+    assert all(len(line) <= 200 for line in listed)
+    expected = [
+        "chunk_0001-chunk_0100",
+        *(f"chunk_{chunk_id:04d}" for chunk_id in range(200, 260, 2)),
+        f"chunk_{10**18}-chunk_{10**18 + 1}",
+    ]
+    assert " ".join(line.strip() for line in listed).split(", ") == expected

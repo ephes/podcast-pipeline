@@ -387,8 +387,8 @@ def _glob_count(path: Path, pattern: str, inspection: _Inspection) -> int:
     return sum(1 for _ in inspection.paths(path, pattern, regular_only=True))
 
 
-# Ranges of chunk IDs per output line, so a line stays well below the 1,000-character output cap.
-_CHUNK_RANGES_PER_LINE = 20
+# Wrap chunk ID lists well below the 1,000-character output cap (a single range is at most ~60 characters).
+_CHUNK_LINE_LIMIT = 200
 
 
 def _chunk_ids(directory: Path, suffix: str, inspection: _Inspection) -> set[int]:
@@ -435,9 +435,14 @@ def _format_chunk_ids(label: str, ids: set[int]) -> list[str]:
         ranges.append(f"chunk_{start:04d}" if start == previous else f"chunk_{start:04d}-chunk_{previous:04d}")
         if chunk_id is not None:
             start = previous = chunk_id
-    lines = [ranges[i : i + _CHUNK_RANGES_PER_LINE] for i in range(0, len(ranges), _CHUNK_RANGES_PER_LINE)]
-    first, *rest = lines
-    return [_format_check(label, ", ".join(first)), *(f"    {', '.join(line)}" for line in rest)]
+    lines = [_format_check(label, ranges[0])]
+    for item in ranges[1:]:
+        if len(lines[-1]) + len(item) + 2 > _CHUNK_LINE_LIMIT:
+            lines[-1] += ","
+            lines.append(f"    {item}")
+        else:
+            lines[-1] += f", {item}"
+    return lines
 
 
 def _candidate_assets(layout: EpisodeWorkspaceLayout, inspection: _Inspection) -> set[str]:
