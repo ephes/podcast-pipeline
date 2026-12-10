@@ -96,7 +96,7 @@ class _ExampleTarget:
         self.in_channel = False
         self.found_channel = False
         self.builder: ElementTree.TreeBuilder | None = None
-        self.examples: list[RssEpisodeExample] = []
+        self.examples_by_id: dict[str, RssEpisodeExample] = {}
 
     def start(self, tag: str, attrs: dict[str, str]) -> None:
         self.elements += 1
@@ -109,7 +109,7 @@ class _ExampleTarget:
         if self.depth == 2 and tag == "channel" and not self.found_channel:
             self.in_channel = True
             self.found_channel = True
-        if self.in_channel and self.depth == 3 and tag == "item" and len(self.examples) < self.limit:
+        if self.in_channel and self.depth == 3 and tag == "item" and len(self.examples_by_id) < self.limit:
             self.builder = ElementTree.TreeBuilder()
         if self.builder is not None:
             self.builder.start(tag, attrs)
@@ -122,7 +122,9 @@ class _ExampleTarget:
                 self.builder = None
                 example = _parse_item(item, feed_url=self.feed_url)
                 if example is not None:
-                    self.examples.append(example)
+                    example_id = example.example_id()
+                    if self.examples_by_id.setdefault(example_id, example) != example:
+                        raise RssExamplesError(f"Conflicting RSS examples for ID {example_id}.")
         if self.depth == 2:
             self.in_channel = False
         self.depth -= 1
@@ -140,12 +142,11 @@ class _ExampleTarget:
     def doctype(self, name: str, pubid: str | None, system: str | None) -> None:
         raise RssExamplesError("RSS DTD/entity declarations are unsupported.")
 
-    def close(self) -> list[RssEpisodeExample]:
+    def close(self) -> None:
         if not self.found_channel:
             raise RssExamplesError("RSS feed missing an unnamespaced channel directly under rss (expected RSS 2.0).")
-        if not self.examples:
+        if not self.examples_by_id:
             raise RssExamplesError("RSS feed returned no usable episodes.")
-        return self.examples
 
 
 def fetch_rss_examples(
@@ -241,7 +242,7 @@ def _parse_rss_payload(xml_payload: str | bytes, *, feed_url: str, limit: int) -
         for offset in range(0, len(xml_payload), 16 * 1024):
             parser.feed(xml_payload[offset : offset + 16 * 1024])
         parser.close()
-        return target.examples
+        return list(target.examples_by_id.values())
     except (ElementTree.ParseError, LookupError, ValueError) as exc:
         raise RssExamplesError("RSS feed returned invalid XML.") from exc
 

@@ -568,7 +568,7 @@ def rss_examples(
     feed_charset: Annotated[str | None, typer.Option(help="Original HTTP charset for a saved feed.")] = None,
     limit: Annotated[
         int,
-        typer.Option(min=1, help="Number of recent episodes to fetch."),
+        typer.Option(min=1, help="Maximum number of distinct usable episodes to export, in feed order."),
     ] = 25,
     timeout_seconds: Annotated[
         float,

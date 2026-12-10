@@ -54,6 +54,17 @@ def test_parse_rss_examples_skips_incomplete_items() -> None:
     assert examples[1].title == "Episode 2"
 
 
+def test_limit_counts_distinct_examples_in_feed_order() -> None:
+    first = "<item><title>A</title><description>First</description></item>"
+    second = "<item><title>B</title><description>Second</description></item>"
+    later_conflict = first.replace("First", "Revised")
+    xml = f"<rss><channel>{first}{first}{second}{later_conflict}</channel></rss>"
+
+    examples = parse_rss_examples(xml, feed_url="https://example.com/feed", limit=2)
+
+    assert [example.title for example in examples] == ["A", "B"]
+
+
 def test_parse_rss_examples_empty_feed_raises() -> None:
     xml_payload = """<?xml version="1.0"?>
     <rss version="2.0"><channel></channel></rss>

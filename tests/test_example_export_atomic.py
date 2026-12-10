@@ -6,8 +6,10 @@ from pathlib import Path
 from typing import Any, NoReturn
 
 import pytest
+import typer
 
 from podcast_pipeline import cms_examples, rss_examples, workspace_store
+from podcast_pipeline.entrypoints.rss_examples import run_rss_examples
 
 
 @pytest.fixture(params=["cms", "rss"])
@@ -117,3 +119,18 @@ def test_export_permissions(tmp_path: Path, export_case: tuple[Any, list[Any]], 
         output.chmod(mode)
     writer(examples=examples, output_path=output)
     assert stat.S_IMODE(output.stat().st_mode) == (0o600 if mode is None else mode)
+
+
+def test_rss_conflict_after_identical_repeat_preserves_export(tmp_path: Path) -> None:
+    feed = tmp_path / "feed.xml"
+    output = tmp_path / "examples.jsonl"
+    item = "<item><guid>1</guid><title>A</title><description>First</description></item>"
+    revised = item.replace("First", "Revised")
+    feed.write_text(f"<rss><channel>{item}{item}{revised}</channel></rss>")
+    output.write_bytes(b"previous corpus\n")
+
+    with pytest.raises(typer.BadParameter, match=r"Conflicting RSS examples for ID rss_[0-9a-f]{12}"):
+        run_rss_examples(
+            feed_file=feed, feed_url="https://example.test/rss", output=output, limit=2, timeout_seconds=2
+        )
+    assert output.read_bytes() == b"previous corpus\n"
