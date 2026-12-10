@@ -475,7 +475,7 @@ def _implicit_pre_end(node: Node, opening_end: int, eof: int) -> int:
         node = parent
 
 
-def _descendant_end(node: Node) -> int:
+def _descendant_end(node: Node, eof: int) -> int:
     end = 0
     stack = [node.first_child] if node.first_child is not None else []
     while stack:
@@ -485,6 +485,9 @@ def _descendant_end(node: Node) -> int:
         for source_range in (child.source_range, child.end_tag_range):
             if source_range:
                 end = max(end, source_range[1])
+        if not child.end_tag_range and _inert_body(child):
+            # Unclosed HTML template content is outside the tree and runs to EOF.
+            end = eof
         if child.first_child is not None:
             stack.append(child.first_child)
     return end
@@ -511,7 +514,7 @@ def _html_pre_spans(text: str) -> Iterator[tuple[int, int]]:
             end = closing[1] if closing else _implicit_pre_end(node, opening[1], len(text))
             # Misnested end tags (e.g. </form>) can leave later text inside the
             # pre; its own content always belongs to the preserved span.
-            end = max(end, _descendant_end(node))
+            end = max(end, _descendant_end(node, len(text)))
         covered = end
         yield start, covered
 

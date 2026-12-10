@@ -288,6 +288,8 @@ def test_pre_before_table_row_preserves_source_order() -> None:
 def test_misnested_form_end_keeps_remaining_pre_content() -> None:
     source = "<form><pre>    first</form>\n\n\n\tsecond\n"
     assert normalize_html(f"  {source}") == source
+    nested = "<form><pre>    first</form><template><pre>    code\t\n\n\n"
+    assert normalize_html(nested) == nested
 
 
 def test_line_endings_normalize_before_comment_removal() -> None:
