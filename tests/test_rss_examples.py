@@ -352,6 +352,15 @@ def test_implicit_pre_end_uses_the_surrounding_fragment(source: str, expected: s
     assert normalize_html(source) == expected
 
 
+@pytest.mark.parametrize(
+    "tail",
+    ["<template><!DOCTYPE    html><p     ", "    code<tr><td>after   code</td></tr></table>   trailing   prose"],
+)
+def test_ambiguous_end_in_malformed_table_keeps_source_through_eof(tail: str) -> None:
+    source = "<table><pre>" + tail
+    assert normalize_html(source) == source
+
+
 def test_unclosed_pre_preserves_trailing_whitespace() -> None:
     assert normalize_html("  Code   follows <pre>    x\n\n\n") == "Code follows <pre>    x\n\n\n"
 

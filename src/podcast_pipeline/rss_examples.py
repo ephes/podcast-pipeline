@@ -458,60 +458,29 @@ def _template_contains_pre(body: str) -> bool:
     return bool(HTMLParser(visible, is_fragment=True).tags("pre"))
 
 
-def _templates_closed_at_eof(text: str, templates: list[Node]) -> set[int]:
-    if all(node.end_tag_range is not None for node in templates):
-        return set()
-    # Ask the parser which template would consume a closing tag at EOF. An
-    # empty serialized body cannot distinguish discarded source from an empty
-    # foreign element. Nested HTML templates belong to their own fragment.
-    probe = HTMLParser(text + "</template>", is_fragment=True, positions=True)
-    return {
-        span[0]
-        for node in probe.tags("template")
-        if (span := node.source_range) and node.end_tag_range and node.end_tag_range[0] == len(text)
-    }
-
-
-def _implicit_pre_end(node: Node, text: str, opening_end: int, open_templates: set[int]) -> int:
-    ancestor = node
+def _implicit_pre_end(node: Node, opening_end: int, eof: int) -> int:
+    """Find the following source boundary for a pre without an explicit end tag."""
     while True:
-        sibling = ancestor.next
+        sibling = node.next
         if sibling is not None and sibling.source_range:
             boundary = sibling.source_range[0]
-            if boundary >= opening_end:
-                return boundary
-            # A table can foster-parent its pre before the table in DOM order,
-            # even though its source follows the table opener.
-            break
-        parent = ancestor.parent
+            # In malformed tables the parser can move pre before the table
+            # that contained it. The DOM then gives no reliable source end.
+            return boundary if boundary >= opening_end else eof
+        parent = node.parent
         if parent is None:
-            return len(text)
-        if parent.end_tag_range and parent.end_tag_range[0] >= opening_end:
-            return parent.end_tag_range[0]
-        ancestor = parent
-
-    newline = re.match(r"\r\n?|\n", text[opening_end : opening_end + 2])
-    end = opening_end + (newline.end() if newline else 0)
-    for child in node.traverse(include_text=True):
-        if (
-            child.end_tag_range is None
-            and child.source_range
-            and (child.source_range[0] in open_templates or _inert_body(child))
-        ):
-            return len(text)
-        for span in (child.source_range, child.end_tag_range):
-            if span:
-                end = max(end, span[1])
-    return end
+            return eof
+        closing = parent.end_tag_range
+        if closing and closing[0] >= opening_end:
+            return closing[0]
+        node = parent
 
 
 def _html_pre_spans(text: str) -> Iterator[tuple[int, int]]:
     document = HTMLParser(text, is_fragment=True, positions=True)
     # Template bodies are inert source markup, separate from rendered prose.
     # Preserve the complete template when it contains preformatted examples.
-    templates = document.tags("template")
-    open_templates = _templates_closed_at_eof(text, templates)
-    elements = document.tags("pre") + templates
+    elements = document.tags("pre") + document.tags("template")
     candidates = sorted((node.source_range[0], i, node) for i, node in enumerate(elements) if node.source_range)
     covered = 0
     for start, _, node in candidates:
@@ -525,7 +494,7 @@ def _html_pre_spans(text: str) -> Iterator[tuple[int, int]]:
                 continue
             end = closing[1] if closing else len(text)
         else:
-            end = closing[1] if closing else _implicit_pre_end(node, text, opening[1], open_templates)
+            end = closing[1] if closing else _implicit_pre_end(node, opening[1], len(text))
         covered = end
         yield start, covered
 
