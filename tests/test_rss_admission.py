@@ -1,4 +1,5 @@
 import json
+import os
 from pathlib import Path
 from xml.etree import ElementTree
 
@@ -214,3 +215,50 @@ def test_misencoded_feed_preserves_export_in_both_modes(
                 timeout_seconds=2,
             )
         assert output.read_bytes() == b"old corpus"
+
+
+@pytest.mark.parametrize("encoding", ["Shift_JIS", "GB18030"])
+def test_multibyte_xml_declaration_matches_online_export(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, encoding: str
+) -> None:
+    # Expat cannot decode multi-byte encodings itself; both modes must still honor the declaration.
+    xml = (
+        f'<?xml version="1.0" encoding="{encoding}"?><rss><channel>'
+        + ITEM.replace("One", "日本語")
+        + "</channel></rss>"
+    )
+    payload = xml.encode(encoding)
+    snapshot, online, offline = tmp_path / "saved.xml", tmp_path / "online.jsonl", tmp_path / "offline.jsonl"
+    snapshot.write_bytes(payload)
+
+    def serve(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, headers={"Content-Type": "application/rss+xml"}, stream=httpx.ByteStream(payload))
+
+    client = httpx.AsyncClient
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kw: client(transport=httpx.MockTransport(serve), **kw))
+    common = {"feed_url": "https://feed.test/rss", "limit": 1, "timeout_seconds": 2}
+    run_rss_examples(output=online, **common)
+    run_rss_examples(feed_file=snapshot, output=offline, **common)
+    assert offline.read_bytes() == online.read_bytes()
+    assert json.loads(offline.read_bytes())["title"] == "日本語"
+
+
+def test_unknown_declared_encoding_preserves_export(tmp_path: Path) -> None:
+    snapshot, output = tmp_path / "feed.xml", tmp_path / "out.jsonl"
+    snapshot.write_bytes(
+        b'<?xml version="1.0" encoding="x-unknown-1"?><rss><channel>' + ITEM.encode() + b"</channel></rss>"
+    )
+    output.write_bytes(b"old corpus")
+    with pytest.raises(typer.BadParameter, match="charset or encoding"):
+        run_rss_examples(
+            feed_file=snapshot, feed_url="https://feed.test/rss", output=output, limit=1, timeout_seconds=2
+        )
+    assert output.read_bytes() == b"old corpus"
+
+
+def test_fifo_snapshot_is_refused_without_blocking(tmp_path: Path) -> None:
+    fifo, output = tmp_path / "feed.xml", tmp_path / "out.jsonl"
+    os.mkfifo(fifo)
+    with pytest.raises(typer.BadParameter, match="regular RSS file"):
+        run_rss_examples(feed_file=fifo, feed_url="https://feed.test/rss", output=output, limit=1, timeout_seconds=2)
+    assert not output.exists()

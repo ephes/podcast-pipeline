@@ -1,10 +1,13 @@
 from __future__ import annotations
 
 import asyncio
+import codecs
 import html
 import json
 import math
+import os
 import re
+import stat
 from collections.abc import Sequence
 from dataclasses import dataclass
 from hashlib import sha256
@@ -159,21 +162,42 @@ def fetch_rss_examples(
 
 
 def read_rss_examples(path: Path, *, feed_url: str, limit: int, charset: str | None = None) -> list[RssEpisodeExample]:
-    if not path.is_file():
-        raise RssExamplesError(f"Expected a regular RSS file: {path}")
     try:
-        with path.open("rb") as stream:
+        # O_NONBLOCK keeps a FIFO swapped in for the snapshot from blocking the open.
+        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+    except OSError as exc:
+        raise RssExamplesError(f"Cannot read RSS file: {path}") from exc
+    try:
+        with os.fdopen(fd, "rb") as stream:
+            if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+                raise RssExamplesError(f"Expected a regular RSS file: {path}")
             payload = stream.read(MAX_RSS_BYTES + 1)
     except OSError as exc:
         raise RssExamplesError(f"Cannot read RSS file: {path}") from exc
     return parse_rss_examples(_rss_xml_payload(payload, charset), feed_url=feed_url, limit=limit)
 
 
+# Expat decodes these itself; other declared encodings (multi-byte ones such as
+# Shift_JIS or GB18030 in particular) are decoded by Python before parsing.
+_EXPAT_ENCODINGS = frozenset({"utf-8", "ascii", "iso8859-1", "utf-16", "utf-16-le", "utf-16-be"})
+_XML_DECLARED_ENCODING_RE = re.compile(
+    rb"""\A(?:\xef\xbb\xbf)?<\?xml\s[^>]{0,200}?\bencoding\s*=\s*["']([A-Za-z][A-Za-z0-9._-]{0,63})["']"""
+)
+
+
 def _rss_xml_payload(body: bytes, charset: str | None) -> str | bytes:
     if len(body) > MAX_RSS_BYTES:
         raise RssExamplesError("RSS feed exceeds 8 MiB byte limit")
     if not charset:
-        return body
+        declared = _XML_DECLARED_ENCODING_RE.match(body)
+        if declared is None:
+            return body
+        charset = declared.group(1).decode("ascii")
+        try:
+            if codecs.lookup(charset).name in _EXPAT_ENCODINGS:
+                return body
+        except LookupError as exc:
+            raise RssExamplesError("Invalid RSS feed charset or encoding.") from exc
     try:
         return body.decode(charset)
     except (LookupError, UnicodeError) as exc:
