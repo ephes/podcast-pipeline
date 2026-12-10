@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- `podcast status` lists chunk IDs with missing text or metadata, orphan summaries and pairs ready for summarization.
+- `podcast status` lists chunk IDs with missing text or metadata, orphan summaries and pairs ready for summarization. Counts cover canonical filenames only, and zero summaries is a normal intermediate state.
 
 - `podcast transcribe` counts aliases of the same track file once, including hardlinks. A mix role on any alias gives that file priority.
 
