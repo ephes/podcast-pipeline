@@ -479,6 +479,8 @@ def _implicit_pre_end(node: Node, text: str, opening_end: int) -> int:
     newline = re.match(r"\r\n?|\n", text[opening_end : opening_end + 2])
     end = opening_end + (newline.end() if newline else 0)
     for child in node.traverse(include_text=True):
+        if child.end_tag_range is None and _inert_body(child):
+            return len(text)
         for span in (child.source_range, child.end_tag_range):
             if span:
                 end = max(end, span[1])

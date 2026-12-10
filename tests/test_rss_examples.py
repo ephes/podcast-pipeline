@@ -290,8 +290,9 @@ def test_pre_inside_nested_templates_keeps_whitespace() -> None:
     assert normalize_html(f"before   code {block}   after") == f"before code {block} after"
 
 
-def test_open_pre_with_unclosed_template_retains_content_through_eof() -> None:
-    source = "<pre><template><b>    code   </b>"
+@pytest.mark.parametrize("parent", ["", "<table>"])
+def test_open_pre_with_unclosed_template_retains_content_through_eof(parent: str) -> None:
+    source = parent + "<pre><template><b>    code   </b>"
     assert normalize_html(source) == source
 
 
