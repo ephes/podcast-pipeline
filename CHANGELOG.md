@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- RSS example imports ignore extension items and unrelated fields with RSS names. Known extension fields such as Content descriptions and iTunes keywords work with any XML prefix. A comment-only description falls back to the next usable description. Episodes without one do not count toward the import limit.
+
 - Few-shot selection keeps distinct multiline input/output pairs in tag prompts. New selections generate new IDs for examples without an explicit ID. Saved prompt payloads retain the example text.
 
 - `podcast status` lists chunk IDs with missing text or metadata, orphan summaries and pairs ready for summarization. Counts cover canonical filenames only, and zero summaries is a normal intermediate state.

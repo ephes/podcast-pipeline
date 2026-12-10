@@ -109,7 +109,7 @@ class _ExampleTarget:
         if self.depth == 2 and tag == "channel" and not self.found_channel:
             self.in_channel = True
             self.found_channel = True
-        if self.in_channel and self.depth == 3 and _strip_namespace(tag) == "item" and len(self.examples) < self.limit:
+        if self.in_channel and self.depth == 3 and tag == "item" and len(self.examples) < self.limit:
             self.builder = ElementTree.TreeBuilder()
         if self.builder is not None:
             self.builder.start(tag, attrs)
@@ -316,21 +316,31 @@ async def _read_rss_body(response: httpx.Response, *, deadline: float) -> str | 
     return _rss_xml_payload(bytes(body), response.charset_encoding)
 
 
+_CONTENT = "{http://purl.org/rss/1.0/modules/content/}"
+_ITUNES = "{http://www.itunes.com/dtds/podcast-1.0.dtd}"
+_ATOM = "{http://www.w3.org/2005/Atom}"
+_DC = "{http://purl.org/dc/elements/1.1/}"
+
+
 def _parse_item(item: ElementTree.Element, *, feed_url: str) -> RssEpisodeExample | None:
     title = _extract_first_text(item, ("title",))
-    raw_html = _extract_first_html(item, ("encoded", "description"))
-    if not title or not raw_html:
+    description_html = _extract_first_html(item, (f"{_CONTENT}encoded", "encoded", "description"))
+    if not title or not description_html:
         return None
 
-    summary = _extract_first_text(item, ("summary", "subtitle"))
+    summary = _extract_first_text(
+        item, (f"{_ITUNES}summary", f"{_ATOM}summary", "summary", f"{_ITUNES}subtitle", "subtitle")
+    )
     link = _extract_first_text(item, ("link",))
     guid = _extract_first_text(item, ("guid",))
-    published = _extract_first_text(item, ("pubDate", "published", "updated", "date"))
-    keywords = _extract_first_text(item, ("keywords",))
+    published = _extract_first_text(
+        item, ("pubDate", f"{_ATOM}published", "published", f"{_ATOM}updated", "updated", f"{_DC}date", "date")
+    )
+    keywords = _extract_first_text(item, (f"{_ITUNES}keywords", "keywords"))
 
     return RssEpisodeExample(
         title=normalize_text(title),
-        description_html=normalize_html(raw_html),
+        description_html=description_html,
         summary=normalize_text(summary) if summary else None,
         link=normalize_text(link) if link else None,
         guid=normalize_text(guid) if guid else None,
@@ -348,21 +358,19 @@ def _split_keywords(value: str | None) -> tuple[str, ...]:
 
 def _extract_first_text(item: ElementTree.Element, tags: Sequence[str]) -> str | None:
     for tag in tags:
-        for child in item:
-            if _strip_namespace(child.tag) == tag:
-                text = "".join(child.itertext()).strip()
-                if text:
-                    return text
+        for child in item.iterfind(tag):
+            text = "".join(child.itertext()).strip()
+            if text:
+                return text
     return None
 
 
 def _extract_first_html(item: ElementTree.Element, tags: Sequence[str]) -> str | None:
     for tag in tags:
-        for child in item:
-            if _strip_namespace(child.tag) == tag:
-                html_value = _element_inner_xml(child).strip()
-                if html_value:
-                    return html_value
+        for child in item.iterfind(tag):
+            html_value = normalize_html(_element_inner_xml(child))
+            if html_value:
+                return html_value
     return None
 
 
@@ -376,12 +384,6 @@ def _element_inner_xml(element: ElementTree.Element) -> str:
     for child in element:
         parts.append(ElementTree.tostring(child, encoding="unicode", method="xml"))
     return "".join(parts)
-
-
-def _strip_namespace(tag: str) -> str:
-    if "}" in tag:
-        return tag.split("}", 1)[1]
-    return tag
 
 
 def normalize_text(value: str) -> str:
