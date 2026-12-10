@@ -304,7 +304,7 @@ def test_pagination_budget_failure_preserves_corpus(
 
 
 @pytest.mark.parametrize(
-    ("target", "userinfo"), [("cms.example", ""), ("cms.example", "user:test@"), ("target.example", "user:test@")]
+    ("target", "userinfo"), [("cms.example", ""), ("cms.example", "user:test@"), ("cdn.cms.example", "user:test@")]
 )
 def test_pagination_continues_at_redirect_target_with_effective_offset(
     monkeypatch: pytest.MonkeyPatch, target: str, userinfo: str
@@ -322,8 +322,7 @@ def test_pagination_continues_at_redirect_target_with_effective_offset(
                 },
             )
         assert ("authorization" in request.headers) == (bool(userinfo) and target == "cms.example")
-        if not userinfo or target != "cms.example":
-            assert ("page_session=test" in request.headers.get("cookie", "")) == (target == "cms.example")
+        assert ("page_session=test" in request.headers.get("cookie", "")) == (target == "cms.example")
         assert request.url.params["limit"] == "1"
         offset = request.url.params.get_list("offset")[-1]
         item = {"title": offset, "description": "Notes"}

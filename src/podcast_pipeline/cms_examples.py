@@ -6,6 +6,7 @@ import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from hashlib import sha256
+from http.cookiejar import DefaultCookiePolicy
 from pathlib import Path
 from typing import Any
 
@@ -154,6 +155,9 @@ def fetch_cms_examples(
 
     try:
         with httpx.Client(follow_redirects=False, timeout=httpx.Timeout(timeout_seconds)) as client:
+            client.cookies.jar.set_policy(
+                DefaultCookiePolicy(strict_ns_domain=DefaultCookiePolicy.DomainStrictNonDomain)
+            )
             return _fetch_pages(client, api_url, limit, fields or CmsFieldMapping())
     except httpx.TimeoutException as exc:
         raise CmsExamplesError("CMS API request exceeded its timeout.") from exc
@@ -282,7 +286,16 @@ def _check_cms_depth(payload: Any) -> None:
 def _read_cms_response(client: httpx.Client, request: httpx.Request, byte_limit: int) -> tuple[bytes, httpx.Request]:
     # Automatic redirects would read intermediate bodies outside the fetch budget.
     for _ in range(_MAX_CMS_REDIRECTS + 1):
-        response = client.send(request, stream=True)
+        url = request.url
+        auth = None
+        if url.userinfo:
+            auth = httpx.BasicAuth(url.username, url.password)
+            request.url = url.copy_with(username="", password="")
+        # HTTPX copies cookies into a default-policy jar when it builds requests.
+        # Apply the session jar directly, including on each redirect hop.
+        request.headers.pop("Cookie", None)
+        client.cookies.set_cookie_header(request)
+        response = client.send(request, stream=True, auth=auth)
         try:
             if response.next_request is None:
                 return _read_bounded_body(response, byte_limit), response.request
