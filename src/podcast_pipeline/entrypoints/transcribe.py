@@ -209,7 +209,7 @@ def _run_transcriber_for_mode(
     cache_dir: Path | None = None
     env: dict[str, str] | None = None
     workspace_output_before: tuple[int, int, int] | None = None
-    if audio_file is not None and _uses_podcast_transcript(command=command, args=rendered_args):
+    if audio_file is not None and _uses_podcast_transcript(command):
         cache_dir = _prepare_podcast_transcript_cache(mode_dir=mode_dir, audio_file=audio_file)
         workspace_output_before = _file_signature(mode_transcript)
         env = {**os.environ, "TRANSCRIPT_DIR": str(cache_dir)}
@@ -307,7 +307,7 @@ def _validate_command(command: str) -> str:
 
 
 def _default_args_for_command(command: str) -> tuple[str, ...]:
-    if Path(command).name in _PODCAST_TRANSCRIPT_COMMAND_NAMES:
+    if _uses_podcast_transcript(command):
         return _PODCAST_TRANSCRIPT_DEFAULT_ARGS
     return _LEGACY_DEFAULT_TRANSCRIBE_ARGS
 
@@ -337,7 +337,30 @@ def _prepare_transcriber_invocation(
         workspace=workspace,
         audio_file=audio_file,
     )
+    settings = episode_yaml.get("transcription")
+    if _uses_podcast_transcript(command) and settings:
+        overrides = _transcription_options(rendered_args)
+        defaults = [
+            f"--{name}={settings[name]}"
+            for name in ("language", "prompt")
+            if settings.get(name) is not None and name not in overrides
+        ]
+        end = rendered_args.index("--") if "--" in rendered_args else len(rendered_args)
+        rendered_args[end:end] = defaults
     return args, audio_file, rendered_args
+
+
+def _transcription_options(args: list[str]) -> dict[str, str]:
+    """Read explicit podcast-transcript options in order, as accepted by argparse."""
+    options = {}
+    tokens = iter(args)
+    for token in tokens:
+        if token == "--":
+            break
+        flag, equals, value = token.partition("=")
+        if flag in ("--language", "--prompt"):
+            options[flag[2:]] = value if equals else next(tokens, "")
+    return options
 
 
 def _args_need_audio_file(args: tuple[str, ...]) -> bool:
@@ -567,8 +590,7 @@ def _import_podcast_transcript_output(
     shutil.copyfile(source, transcript_path)
 
 
-def _uses_podcast_transcript(*, command: str, args: list[str]) -> bool:
-    del args
+def _uses_podcast_transcript(command: str) -> bool:
     return Path(command).name in _PODCAST_TRANSCRIPT_COMMAND_NAMES
 
 
@@ -746,6 +768,10 @@ def _write_transcribe_provenance(
         "created_at": datetime.now(UTC).isoformat(),
         "outputs": outputs,
     }
+    if episode_yaml.get("transcription") and _uses_podcast_transcript(command):
+        options = _transcription_options(args)
+        if options:
+            payload["transcription"] = options
     episode_id = episode_yaml.get("episode_id")
     if isinstance(episode_id, str) and episode_id.strip():
         payload["episode_id"] = episode_id

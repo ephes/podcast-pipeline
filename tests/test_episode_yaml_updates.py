@@ -129,3 +129,12 @@ def test_failed_update_preserves_bytes(tmp_path: Path) -> None:
             data["hosts"] = ["Alice"]
             raise RuntimeError("abort")
     assert store.layout.episode_yaml.read_bytes() == before
+
+
+def test_episode_update_preserves_transcription_settings(tmp_path: Path) -> None:
+    store = EpisodeWorkspaceStore(tmp_path)
+    settings = {"prompt": "Grüße", "future_option": True}
+    store.write_episode_yaml({"episode_id": "ep1", "transcription": settings})
+    with store.update_episode_yaml() as data:
+        data["hosts"] = ["Alice"]
+    assert store.read_episode_yaml()["transcription"] == settings

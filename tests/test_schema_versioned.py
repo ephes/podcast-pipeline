@@ -17,3 +17,9 @@ def test_workspace_rejects_schema_version_mismatch() -> None:
         EpisodeWorkspace.model_validate(
             {"episode_id": "ep_001", "root_dir": ".", "schema_version": 2},
         )
+
+
+@pytest.mark.parametrize("name", ["language", "prompt"])
+def test_episode_transcription_requires_text(name: str) -> None:
+    with pytest.raises(ValidationError, match=name):
+        EpisodeYaml.model_validate({"episode_id": "ep1", "transcription": {name: ["invalid"]}})

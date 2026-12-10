@@ -18,6 +18,13 @@ class EpisodeInputs(DomainModel):
     transcription_audio: str | None = None
 
 
+class EpisodeTranscription(DomainModel):
+    model_config = ConfigDict(extra="allow", validate_assignment=True)
+
+    language: str | None = None
+    prompt: str | None = None
+
+
 class EpisodeSources(DomainModel):
     model_config = ConfigDict(extra="allow", validate_assignment=True)
 
@@ -52,6 +59,7 @@ class EpisodeYaml(SchemaVersioned):
     episode_id: str = Field(min_length=1)
     hosts: list[str] | None = None
     inputs: EpisodeInputs = Field(default_factory=EpisodeInputs)
+    transcription: EpisodeTranscription | None = None
     sources: EpisodeSources | None = None
     tracks: list[EpisodeTrack] = Field(default_factory=list)
     agents: EpisodeAgents | None = None

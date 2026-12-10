@@ -68,12 +68,29 @@ auphonic:
 - `episode_id` (string, required)
 - `hosts` (list of strings or null, optional): podcast host names injected into LLM prompts to prevent hallucinated speakers
 - `inputs` (object, optional)
+- `transcription` (object, optional)
 - `sources` (object, optional)
 - `tracks` (list of objects, optional)
 - `agents` (object, optional)
 - `auphonic` (object, optional)
 - `tags` (object, optional): per-episode tag rules (`exclude`, `max`, `examples`, `examples_limit`); see
   `reference/configuration.md` ("Tag assets")
+
+## transcription
+
+With the `transcribe` or `podcast-transcript` command, set either or both strings in the workspace:
+
+```yaml
+transcription:
+  language: de
+  prompt: "Jochen, Dominik, django-cast, Voxhelm"
+```
+
+These flags require podcast-transcript commit `f3a57a7` or later (after 0.2.0).
+Omitted fields use the transcriber's defaults. Explicit `--arg` values override each field
+independently. The effective flags appear in `transcript/<mode>/provenance.json` under
+`transcription`. Changing the prompt invalidates podcast-transcript's cached transcriptions.
+Custom transcriber commands keep their own argument conventions.
 
 ## inputs
 

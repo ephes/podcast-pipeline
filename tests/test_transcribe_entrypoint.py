@@ -336,6 +336,8 @@ def test_run_transcribe_keeps_legacy_wrapper_args_for_custom_commands(
     workspace.mkdir()
     (workspace / "episode.yaml").write_text("schema_version: 1\nepisode_id: ep_001\n", encoding="utf-8")
 
+    with (workspace / "episode.yaml").open("a") as episode:
+        episode.write("transcription: {language: de, prompt: Python}\n")
     captured: dict[str, object] = {}
 
     def fake_run_transcriber(
@@ -1034,3 +1036,45 @@ def test_run_transcriber_tolerates_non_utf8_progress_output(tmp_path: Path) -> N
         cwd=tmp_path,
         timeout_seconds=10,
     )
+
+
+@pytest.mark.parametrize(
+    ("command", "args", "expected", "language", "prompt"),
+    [
+        ("transcribe", (), ["--language=de", "--prompt=-Jochen {Python}"], "de", "-Jochen {Python}"),
+        (
+            "podcast-transcript",
+            ("--language", "en"),
+            ["--language", "en", "--prompt=-Jochen {Python}"],
+            "en",
+            "-Jochen {Python}",
+        ),
+        ("transcribe", ("--prompt=CLI", "--"), ["--prompt=CLI", "--language=de", "--"], "de", "CLI"),
+    ],
+)
+def test_episode_transcription_options(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    command: str,
+    args: tuple[str, ...],
+    expected: list[str],
+    language: str,
+    prompt: str,
+) -> None:
+    workspace = tmp_path / "workspace"
+    audio = _write_podcast_transcript_workspace(workspace, audio_name="mix.mp3", audio_bytes=b"audio")
+    with (workspace / "episode.yaml").open("a") as episode:
+        episode.write('transcription: {language: de, prompt: "-Jochen {Python}"}\n')
+
+    def fake_run_transcriber(*, args: list[str], **kwargs: Any) -> None:
+        assert args == [str(audio), *expected]
+        (workspace / "transcript/draft/transcript.txt").write_text("spoken text")
+
+    monkeypatch.setattr(transcribe, "_run_transcriber", fake_run_transcriber)
+    transcribe.run_transcribe(
+        workspace=workspace,
+        mode=transcribe.TranscriptionMode.draft,
+        config=transcribe.TranscribeConfig(command=command, args=args),
+    )
+    receipt = json.loads((workspace / "transcript/draft/provenance.json").read_text())
+    assert receipt["transcription"] == {"language": language, "prompt": prompt}
