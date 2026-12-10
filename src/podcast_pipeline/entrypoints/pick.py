@@ -100,22 +100,44 @@ def _choose_candidate(
     if selected_candidate_id is not None and default_index is None:
         typer.echo("Previously selected candidate missing; defaulting to 1.", err=True)
 
-    for idx, candidate in enumerate(candidates, start=1):
-        marker = "*" if candidate.candidate_id == selected_candidate_id else " "
-        preview = _candidate_preview(candidate)
-        typer.echo(f"{marker} [{idx}] {preview} ({candidate.format.value}) {candidate.candidate_id}")
-
     while True:
-        choice = int(
-            typer.prompt(
-                "Select candidate",
-                type=int,
-                default=default_index or 1,
-            ),
-        )
-        if 1 <= choice <= len(candidates):
-            return candidates[choice - 1]
-        typer.echo(f"Enter a number between 1 and {len(candidates)}.", err=True)
+        for idx, candidate in enumerate(candidates, start=1):
+            marker = "*" if candidate.candidate_id == selected_candidate_id else " "
+            preview = _candidate_preview(candidate)
+            typer.echo(f"{marker} [{idx}] {preview} ({candidate.format.value}) {candidate.candidate_id}")
+
+        answer = typer.prompt("Select candidate (or v N to view)", default=str(default_index or 1))
+        number = str(answer).strip()
+        view = number.startswith("v ")
+        try:
+            index = int(number.removeprefix("v "))
+        except ValueError:
+            index = 0
+        if not 1 <= index <= len(candidates):
+            typer.echo(f"Enter a number between 1 and {len(candidates)}, or v N to view.", err=True)
+            continue
+        if not view:
+            return candidates[index - 1]
+        typer.echo(f"Viewing candidate {index}")
+        _view_text(candidates[index - 1].content)
+
+
+def _view_text(text: str) -> None:
+    offset = 0
+    while offset < len(text):
+        for _ in range(8):
+            # Wrap long lines and preserve physical line breaks. Only inspect one row at a time.
+            end = min(offset + 80, len(text))
+            newline = text.find("\n", offset, end + 1)
+            if newline != -1:
+                end = newline
+            # The longest terminal_text escape takes ten characters.
+            typer.echo(terminal_text(text[offset:end], limit=800))
+            offset = end + (newline != -1)
+            if offset == len(text):
+                return
+        if not typer.confirm("Show next page?", default=False):
+            return
 
 
 def _candidate_index(candidates: list[Candidate], candidate_id: UUID | None) -> int | None:
