@@ -895,6 +895,29 @@ retrying. Checkpoint recovery instructions omit remote edit URLs too.
 
 ## Inspect workspace status
 
+Follow the commands under **Next steps** for your workspace. Use `podcast transcribe` for
+a missing transcript, `podcast draft` to generate episode copy, and `podcast pick` to select
+it. Each command takes `--workspace <episode>`. The separate `draft-candidates` command
+generates placeholder text for testing.
+
+Status shows the current Auphonic UUID, last known state and recorded download time from
+`state.json`. Use `podcast produce` to start or resume production. When the recorded
+production no longer exists in Auphonic, status names `podcast produce --restart`, which starts
+a new paid production; run it only when you want that. The CMS line shows the
+episode ID, audio attachment flag and pending transcript flag from `cms/draft.json`.
+Use `podcast cms-draft` to create or finish the draft. Status suggests `podcast cms-publish`
+only when the checkpoint belongs to the CMS site that `episode.yaml` and the global config name;
+otherwise the line ends with `configured site: no`. A checkpoint that stores an episode or Audio ID
+for another `cms.parent_id` ends with `configured podcast: no` and status explains the reset; one
+without such IDs gets the normal `podcast cms-draft` hint. Without a configured
+`parent_id` the podcast cannot be checked offline (`configured podcast: unverified`);
+`cms-publish` confirms it before publishing.
+Check the preview and any manual steps in Wagtail before publishing. These lines describe local records.
+Status never contacts either service. A malformed CMS checkpoint is marked invalid and the
+rest of the checklist is still available. Its 64 KiB limit applies before the shared inspection budget,
+so an oversized checkpoint is reported invalid without ending the inspection. Reading `episode.yaml`
+for the CMS target counts against the budget too.
+
 `podcast status --workspace <episode>` is read-only. Status JSON must be coherent regular UTF-8
 workspace files (no symlink components), at most 8 MiB each and 64 JSON container levels deep.
 An inspection admits at most 10,000 directory entries (including ignored names and repeated scans)

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import shlex
 import stat
 from collections.abc import Iterator
 from dataclasses import dataclass
@@ -12,6 +13,10 @@ from typing import Any
 import typer
 
 from podcast_pipeline.agent_cli_config import collect_agent_cli_issues
+from podcast_pipeline.cms_api import CmsApiError
+from podcast_pipeline.cms_draft import CmsConfig, load_cms_config
+from podcast_pipeline.control_json import load_control_json
+from podcast_pipeline.domain.episode_yaml import try_load_episode_yaml
 from podcast_pipeline.domain.models import (
     AssetKind,
     EpisodeWorkspace,
@@ -19,6 +24,7 @@ from podcast_pipeline.domain.models import (
     ReviewIssue,
     TextFormat,
 )
+from podcast_pipeline.entrypoints.cms_draft import CMS_RECOVERY_MAX_BYTES, parse_cms_draft_state
 from podcast_pipeline.file_inputs import read_workspace_utf8
 from podcast_pipeline.pick_core import (
     custom_selection_format,
@@ -30,7 +36,7 @@ from podcast_pipeline.review_loop_engine import LoopProtocolState as _ProtocolSt
 from podcast_pipeline.tag_assets import TAG_ASSET_IDS, render_selected_tags_markdown
 from podcast_pipeline.tag_parsing import itunes_keyword_delimiter_error, parse_tag_list
 from podcast_pipeline.terminal_text import terminal_text
-from podcast_pipeline.workspace_store import EpisodeWorkspaceLayout
+from podcast_pipeline.workspace_store import EpisodeWorkspaceLayout, WorkspaceStoreError, _parse_yaml_mapping
 
 MAX_STATUS_FILE_BYTES = 8 * 1024 * 1024
 MAX_STATUS_TOTAL_BYTES = 32 * 1024 * 1024
@@ -74,12 +80,17 @@ class _Inspection:
                 return False
         return True
 
-    def read_text(self, path: Path) -> str:
+    def read_text(self, path: Path, *, max_bytes: int | None = None) -> str:
         remaining = MAX_STATUS_TOTAL_BYTES - self.bytes_read
         size = path.lstat().st_size
+        if max_bytes is not None and size > max_bytes:
+            # Refused unread by its own cap, so it neither uses nor exhausts the shared budget.
+            raise ValueError(f"{path.name} exceeds its {max_bytes}-byte limit")
         if size > remaining:
             raise _IncompleteInspection("cumulative byte limit exceeded")
         limit = min(MAX_STATUS_FILE_BYTES, remaining)
+        if max_bytes is not None:
+            limit = min(limit, max_bytes)
         try:
             text = read_workspace_utf8(self.layout.root, path.relative_to(self.layout.root), max_bytes=limit)
         except (OSError, ValueError):
@@ -93,8 +104,13 @@ class _Inspection:
         self.bytes_read += len(text.encode("utf-8"))
         return text
 
-    def read_json(self, path: Path) -> Any:
-        raw = json.loads(self.read_text(path), object_pairs_hook=unique_json_members)
+    def read_json(self, path: Path, *, control_limit: int | None = None) -> Any:
+        text = self.read_text(path, max_bytes=control_limit)
+        raw = (
+            load_control_json(text)
+            if control_limit is not None
+            else json.loads(text, object_pairs_hook=unique_json_members)
+        )
         _check_json_depth(raw)
         return raw
 
@@ -253,27 +269,105 @@ def _build_checklist(
     if state_error is not None:
         next_steps.append("Fix invalid state.json before updating selections.")
 
+    workspace_arg = shlex.quote(str(layout.root))
     if not transcript_ok:
-        next_steps.append(f"Add a transcript at {transcript_path}.")
-    else:
-        if chunk_text_count == 0 or chunk_meta_count == 0:
-            next_steps.append(f"Generate transcript chunks under {layout.transcript_chunks_dir}.")
-        if summary_json.exists() is False:
-            next_steps.append(f"Generate episode summaries under {layout.episode_summary_dir}.")
-
+        next_steps.append(f"Run `podcast transcribe --workspace {workspace_arg}` to generate the transcript.")
     if missing_candidates:
-        if summary_ok:
-            next_steps.append(f"Run `podcast draft-candidates --workspace {layout.root}` to create copy candidates.")
-        else:
-            next_steps.append("Create episode summaries before drafting copy candidates.")
-
+        next_steps.append(f"Run `podcast draft --workspace {workspace_arg}` to generate copy candidates.")
     if pending_selections:
-        if missing_candidates:
-            next_steps.append("Select copy once candidate drafts are available.")
-        else:
-            next_steps.append(f"Run `podcast pick --workspace {layout.root}` to select final copy.")
+        next_steps.append(f"Run `podcast pick --workspace {workspace_arg}` to select final copy.")
 
+    production, produce_step = _production_status(workspace_state, state_error, workspace_arg)
+    checklist.append(_format_check("Auphonic", production))
+    if produce_step:
+        next_steps.append(produce_step)
+
+    cms_line, cms_step = _cms_status(inspection, workspace_arg)
+    checklist.append(_format_check("cms/draft.json", cms_line))
+    next_steps.append(cms_step)
     return _dedupe_lines(checklist), _dedupe_lines(next_steps)
+
+
+def _production_status(
+    state: EpisodeWorkspace | None, state_error: str | None, workspace_arg: str
+) -> tuple[str, str | None]:
+    uuid = state.auphonic_production_uuid if state else None
+    record = next((r for r in state.auphonic_productions if r.uuid == uuid), None) if state else None
+    downloaded = record.outputs_downloaded_at if record else None
+    last_state = record.last_known_state if record else None
+    if state_error:
+        production = "unknown (state.json invalid)"
+    elif uuid:
+        production = (
+            f"uuid={uuid}, last_known_state={last_state or 'unknown'}, "
+            f"outputs_downloaded_at={downloaded.isoformat() if downloaded else 'unknown'}"
+        )
+    else:
+        production = "no production recorded"
+    if downloaded or state_error:
+        return production, None
+    if uuid and last_state == "missing":
+        # Plain `podcast produce` fails again on a deleted production; a restart is a new paid production.
+        return production, (
+            f"Auphonic production {uuid} no longer exists. Only if a new paid production is intended, "
+            f"run `podcast produce --restart --workspace {workspace_arg}`."
+        )
+    return production, f"After selecting copy, run `podcast produce --workspace {workspace_arg}` for Auphonic outputs."
+
+
+def _cms_status(inspection: _Inspection, workspace_arg: str) -> tuple[str, str]:
+    draft_step = f"Run `podcast cms-draft --workspace {workspace_arg}` after preparing the audio and copy."
+    try:
+        data = inspection.read_json(inspection.layout.cms_draft_json, control_limit=CMS_RECOVERY_MAX_BYTES)
+        draft = parse_cms_draft_state(data)
+    except _IncompleteInspection:
+        raise
+    except FileNotFoundError:
+        return "missing", draft_step
+    except (OSError, ValueError, RecursionError, CmsApiError):
+        return "invalid", "Check cms/draft.json before continuing the CMS workflow."
+
+    fields = (
+        f"episode_id={draft.episode_id or 'none'}, audio_attached={str(draft.audio_attached).lower()}, "
+        f"transcript_pending={str(draft.transcript_pending).lower()}"
+    )
+    config = _configured_cms(inspection)
+    # cms-draft and cms-publish ignore ids recorded for another site and refuse another podcast's
+    # checkpoint, so only a checkpoint for the configured target can justify the publish hint.
+    if config is None or draft.base_url != config.base_url:
+        return f"{fields}, configured site: no", draft_step
+    stored_ids = draft.episode_id is not None or draft.audio_id is not None
+    if stored_ids and config.parent_id is not None and draft.parent_id not in (None, config.parent_id):
+        return f"{fields}, configured podcast: no", (
+            "cms/draft.json belongs to another podcast: restore its cms.parent_id, or check the old episode "
+            "and Audio in Wagtail and move cms/draft.json to a backup before "
+            f"`podcast cms-draft --workspace {workspace_arg}`."
+        )
+    if draft.episode_id and draft.audio_attached and not draft.transcript_pending:
+        publish_step = f"After checking the draft in Wagtail, use `podcast cms-publish --workspace {workspace_arg}`"
+        if config.parent_id is not None and draft.parent_id == config.parent_id:
+            return fields, f"{publish_step}."
+        return f"{fields}, configured podcast: unverified", (
+            f"{publish_step}; it confirms the configured podcast before publishing."
+        )
+    return fields, draft_step
+
+
+def _configured_cms(inspection: _Inspection) -> CmsConfig | None:
+    """The locally configured CMS target, or None when it cannot be determined (no network).
+
+    episode.yaml is read through the inspection budget; the global config is user-owned.
+    """
+    path = inspection.layout.episode_yaml
+    try:
+        result = try_load_episode_yaml(_parse_yaml_mapping(inspection.read_text(path), path))
+        if result.value is None:
+            return None
+        return load_cms_config(result.value.to_mapping(exclude_unset=True))
+    except _IncompleteInspection:
+        raise
+    except (OSError, ValueError, RecursionError, WorkspaceStoreError):
+        return None
 
 
 def _load_workspace_state(

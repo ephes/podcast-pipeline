@@ -37,7 +37,7 @@ from podcast_pipeline.workspace_store import EpisodeWorkspaceStore, WorkspaceSto
 
 _EPISODE_TYPE = "cast.Episode"
 _PODCAST_TYPE = "cast.Podcast"
-_CMS_RECOVERY_MAX_BYTES = 64 * 1024
+CMS_RECOVERY_MAX_BYTES = 64 * 1024
 _DIARIZATION_LABELS = {"enabled": "Enabled", "disabled": "Disabled", "inherit": "Inherit"}
 
 
@@ -603,16 +603,21 @@ def _read_state(store: EpisodeWorkspaceStore, config: CmsConfig) -> CmsDraftStat
         except FileNotFoundError:
             return empty
         # A checkpoint seen at admission must still exist when the snapshot is read.
-        data = load_control_json(read_regular_utf8(path, max_bytes=_CMS_RECOVERY_MAX_BYTES))
+        data = load_control_json(read_regular_utf8(path, max_bytes=CMS_RECOVERY_MAX_BYTES))
     except (OSError, ValueError):
         raise CmsApiError(
             "Could not read CMS recovery state in cms/draft.json. "
             "Expected a stable regular UTF-8 JSON file within 64 KiB with unique object members."
         ) from None
+    return parse_cms_draft_state(data, base_url=config.base_url)
+
+
+def parse_cms_draft_state(data: Any, *, base_url: str | None = None) -> CmsDraftState:
+    """Decode a local checkpoint, optionally selecting the configured site."""
     if not isinstance(data, dict) or not isinstance(data.get("base_url"), str) or not data["base_url"]:
         raise CmsApiError("Invalid CMS recovery state in cms/draft.json: expected an object with base_url.")
-    if data["base_url"] != config.base_url:
-        return empty
+    if base_url is not None and data["base_url"] != base_url:
+        return CmsDraftState(base_url=base_url)
     for field in ("parent_id", "episode_id", "audio_id"):
         value = data.get(field)
         if value is not None and (type(value) is not int or value < 1):
@@ -623,7 +628,7 @@ def _read_state(store: EpisodeWorkspaceStore, config: CmsConfig) -> CmsDraftStat
         if field in data and type(data[field]) is not bool:
             raise CmsApiError(f"Invalid CMS recovery state in cms/draft.json: {field} must be a boolean.")
     return CmsDraftState(
-        base_url=config.base_url,
+        base_url=data["base_url"],
         parent_id=data.get("parent_id"),
         episode_id=data.get("episode_id"),
         audio_id=data.get("audio_id"),
@@ -646,11 +651,11 @@ def _write_state(store: EpisodeWorkspaceStore, state: CmsDraftState) -> None:
         "transcript_pending": state.transcript_pending,
     }
     text = json.dumps(data, indent=2) + "\n"
-    if len(text) > _CMS_RECOVERY_MAX_BYTES and state.audio_edit_url is not None:
+    if len(text) > CMS_RECOVERY_MAX_BYTES and state.audio_edit_url is not None:
         # Keep the recovery IDs even when the optional editor link is too large.
         data["audio_edit_url"] = None
         text = json.dumps(data, indent=2) + "\n"
-    if len(text) > _CMS_RECOVERY_MAX_BYTES:
+    if len(text) > CMS_RECOVERY_MAX_BYTES:
         raise OSError("CMS recovery state exceeds the byte limit")
     atomic_write_text(path, text)
 
