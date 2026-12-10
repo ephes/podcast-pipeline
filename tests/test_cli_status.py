@@ -312,3 +312,7 @@ def test_status_names_redirected_parent_before_probing_children(tmp_path: Path, 
     assert f"summaries/episode: inconsistent ({redirected} is not a regular workspace directory)" in result.output
     assert f"Replace `{redirected}` with a regular directory inside the workspace" in result.output
     assert not (tmp_path / "outside" / "episode").exists()
+    if redirected == "transcript":
+        expected = "transcript/transcript.txt: inconsistent (transcript is not a regular workspace directory)"
+        assert expected in result.output
+        assert "podcast transcribe" not in result.output

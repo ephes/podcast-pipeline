@@ -235,8 +235,14 @@ def _build_checklist(
     )
 
     transcript_path = layout.transcript_dir / "transcript.txt"
-    transcript_ok = transcript_path.exists()
-    checklist.append(_format_check("transcript/transcript.txt", "ok" if transcript_ok else "missing"))
+    transcript_redirect = _first_redirected_component(layout.root, layout.transcript_dir)
+    transcript_ok = transcript_redirect is None and transcript_path.exists()
+    if transcript_redirect is not None:
+        label = transcript_redirect.relative_to(layout.root).as_posix()
+        transcript_status = f"inconsistent ({label} is not a regular workspace directory)"
+    else:
+        transcript_status = "ok" if transcript_ok else "missing"
+    checklist.append(_format_check("transcript/transcript.txt", transcript_status))
 
     checklist.extend(_chunk_checks(layout, inspection))
 
@@ -274,7 +280,7 @@ def _build_checklist(
         next_steps.append("Fix invalid state.json before updating selections.")
 
     workspace_arg = shlex.quote(str(layout.root))
-    if not transcript_ok:
+    if not transcript_ok and transcript_redirect is None:
         next_steps.append(f"Run `podcast transcribe --workspace {workspace_arg}` to generate the transcript.")
     if summary_step is not None:
         next_steps.append(summary_step.format(workspace=workspace_arg))
