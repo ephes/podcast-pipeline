@@ -336,7 +336,8 @@ def _cms_status(inspection: _Inspection, workspace_arg: str) -> tuple[str, str]:
     # checkpoint, so only a checkpoint for the configured target can justify the publish hint.
     if config is None or draft.base_url != config.base_url:
         return f"{fields}, configured site: no", draft_step
-    if config.parent_id is not None and draft.parent_id is not None and draft.parent_id != config.parent_id:
+    stored_ids = draft.episode_id is not None or draft.audio_id is not None
+    if stored_ids and config.parent_id is not None and draft.parent_id not in (None, config.parent_id):
         return f"{fields}, configured podcast: no", (
             "cms/draft.json belongs to another podcast: restore its cms.parent_id, or check the old episode "
             "and Audio in Wagtail and move cms/draft.json to a backup before "

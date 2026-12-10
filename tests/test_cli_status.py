@@ -165,3 +165,17 @@ def test_status_reads_episode_yaml_within_the_budget(tmp_path: Path, monkeypatch
     assert result.exit_code == 1
     assert "inspection incomplete" in result.output
     assert "cms-publish" not in result.output
+
+
+def test_status_parent_mismatch_without_stored_ids_keeps_the_draft_step(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("PODCAST_PIPELINE_CONFIG", str(tmp_path / "no-global-config.yaml"))
+    (tmp_path / "episode.yaml").write_text("episode_id: ep\ncms:\n  base_url: https://example.org\n  parent_id: 7\n")
+    cms = tmp_path / "cms/draft.json"
+    cms.parent.mkdir()
+    cms.write_text('{"base_url":"https://example.org","parent_id":8}')
+    result = CliRunner().invoke(app, ["status", "--workspace", str(tmp_path)])
+    assert result.exit_code == 0
+    assert "configured podcast: no" not in result.output
+    assert f"podcast cms-draft --workspace {tmp_path}` after preparing" in result.output
