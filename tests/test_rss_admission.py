@@ -27,7 +27,7 @@ ITEM = "<item><title>One</title><description>Desc</description><guid>episode-1</
 def test_xml_work_refusal_preserves_export(body: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     output = tmp_path / "examples.jsonl"
     output.write_text("old corpus")
-    monkeypatch.setattr(rss, "_fetch_rss_xml", lambda **kw: "<rss><channel>" + body + ITEM + "</channel></rss>")
+    monkeypatch.setattr(rss, "_fetch_rss_xml", lambda **kw: "<rss><channel>" + ITEM + body + "</channel></rss>")
     with pytest.raises(typer.BadParameter, match="limit"):
         run_rss_examples(feed_url="https://feed.test/rss", output=output, limit=1, timeout_seconds=2)
     assert output.read_text() == "old corpus"
@@ -51,10 +51,11 @@ def test_only_requested_items_are_built(monkeypatch: pytest.MonkeyPatch) -> None
         return original(item, feed_url=feed_url)
 
     monkeypatch.setattr(rss, "_parse_item", parse)
-    result = rss.parse_rss_examples(
-        "<rss><channel>" + ITEM * 100 + "</channel></rss>", feed_url="https://feed.test/rss", limit=2
-    )
-    assert len(result) == len(seen) == 2
+    second = ITEM.replace("episode-1", "episode-2")
+    xml = "<rss><channel>" + ITEM * 2 + second + ITEM * 100 + "</channel></rss>"
+    result = rss.parse_rss_examples(xml, feed_url="https://feed.test/rss", limit=2)
+    assert len(result) == 2
+    assert len(seen) == 3
 
 
 def test_source_is_private_in_export_and_cli(

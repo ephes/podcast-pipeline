@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `podcast rss-examples --limit` counts distinct usable episodes in feed order. Identical repeats leave room for later episodes.
+
 - Shownotes HTML preserves literal backticks inside inline code delimited by longer backtick runs.
 
 - Shownotes HTML scans an unclosed link destination once, however many opening brackets share its closing bracket.
