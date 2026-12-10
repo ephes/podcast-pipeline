@@ -448,6 +448,9 @@ class _InlineScan:
         self._failed_from: dict[tuple[str, str], int] = {}
         # `_link_span` results by start index, so an image's `!` and its `[` scan once.
         self.link_spans: dict[int, tuple[int, int] | None] = {}
+        # Destination ends by label-closing `]`: openers that share a closing bracket
+        # share its destination, so it is scanned once, also when it never closes.
+        self.destination_ends: dict[int, int | None] = {}
 
     def backtick_token(self, idx: int) -> tuple[int, int] | None:
         """Return delimiter width and token end, consuming an unmatched opener whole."""
@@ -691,7 +694,9 @@ def _link_span(scan: _InlineScan, idx: int) -> tuple[int, int] | None:
     close = scan.label_end(idx + 1)
     span = None
     if close is not None and close + 1 < len(text) and text[close + 1] == "(":
-        end = _find_link_destination_end(text, close + 2)
+        if close not in scan.destination_ends:
+            scan.destination_ends[close] = _find_link_destination_end(text, close + 2)
+        end = scan.destination_ends[close]
         span = None if end is None else (close, end)
     scan.link_spans[idx] = span
     return span

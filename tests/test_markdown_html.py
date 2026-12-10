@@ -786,6 +786,22 @@ def test_backtick_in_autolink_inside_link_label_stays_literal() -> None:
     )
 
 
+@pytest.mark.parametrize(
+    "markdown",
+    [
+        "[" * 50_000 + "](" + "x" * 50_000,
+        "[``x](/p)`` " * 12_500 + "](" + "y" * 50_000,
+    ],
+    ids=["brackets", "code-labels"],
+)
+def test_unclosed_destination_shared_by_many_openers_renders_quickly(markdown: str) -> None:
+    # Openers that share a closing bracket must not rescan its unclosed destination each.
+    started = time.perf_counter()
+    rendered = markdown_to_deterministic_html(markdown)
+    assert time.perf_counter() - started < 5
+    assert "<a " not in rendered
+
+
 def test_literal_angle_brackets_in_link_labels_render_quickly() -> None:
     # Each invalid autolink must fail locally, even with a distant closing angle bracket.
     links = "[<](/a) " * 40_000
