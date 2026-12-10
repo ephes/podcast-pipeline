@@ -260,6 +260,26 @@ def test_foreign_content_cannot_close_a_surrounding_pre(graphic: str) -> None:
     assert normalize_html(f"{block}   after") == f"{block} after"
 
 
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        (
+            "<svg><foreignObject><pre/>    code</pre></foreignObject></svg>",
+            "<svg><foreignObject><pre/>    code</pre></foreignObject></svg>",
+        ),
+        (
+            '<math><annotation-xml encoding="application/xml"><plaintext></plaintext>'
+            "</annotation-xml></math>  <pre>    code</pre>",
+            '<math><annotation-xml encoding="application/xml"><plaintext></plaintext>'
+            "</annotation-xml></math> <pre>    code</pre>",
+        ),
+        ("é<div><pre>    code</div>   two   words", "é<div><pre>    code</div> two words"),
+    ],
+)
+def test_html_tree_determines_preformatted_source_ranges(source: str, expected: str) -> None:
+    assert normalize_html(source) == expected
+
+
 def test_unclosed_pre_preserves_trailing_whitespace() -> None:
     assert normalize_html("  Code   follows <pre>    x\n\n\n") == "Code follows <pre>    x\n\n\n"
 

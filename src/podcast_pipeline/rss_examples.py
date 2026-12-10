@@ -17,6 +17,7 @@ from typing import Any
 from xml.etree import ElementTree
 
 import httpx
+from parsec_html import HTMLParser, Node, xml
 
 from podcast_pipeline.example_corpus import write_example_corpus
 
@@ -442,81 +443,48 @@ def normalize_text(value: str) -> str:
     return text.strip()
 
 
-# Scan source offsets only. A quoted attribute can contain any apparent tag.
-_TAG_OPEN = re.compile(
-    r"<!\[CDATA\[.*?(?:\]\]>|\Z)"  # literal section
-    r"|<(?:[!?]|/(?![a-zA-Z]))[^>]*>?"  # declaration or bogus comment
-    r"|<(/?[a-zA-Z][^\t\n\f\r />]*)",
-    re.DOTALL,
-)
-# Consume attribute values as units so a '>' inside quotes cannot end the tag.
-_TAG_END = re.compile(
-    r"""
-    (?:
-        [^=/>]++ | /(?!>)                # tag syntax before a value or the end
-        | = [\t\n\f\r ]*+
-          (?: "[^"]*+(?:"|\Z) | '[^']*+(?:'|\Z) | [^\t\n\f\r >]*+ )
-    )*+ (/?) >
-    """,
-    re.VERBOSE,
-)
-_LITERAL_END = {
-    tag: re.compile(rf"</{tag}(?=[\t\n\f\r />])", re.ASCII | re.IGNORECASE)
-    for tag in ("script", "style", "textarea", "title", "xmp", "iframe", "noembed", "noframes")
-}
-
-
-def _after_html_start(text: str, tag: str, pos: int) -> int:
-    if tag == "plaintext":
-        return len(text)
-    if tag in _LITERAL_END:
-        closing = _LITERAL_END[tag].search(text, pos)
-        return closing.start() if closing else len(text)
-    return pos
-
-
-def _source_tags(text: str, *, xml_elements: bool) -> Iterator[tuple[str, int, int, int]]:
-    """Yield pre tags with their source offsets and enclosing SVG/MathML depth."""
-    pos = 0
-    foreign: list[str] = []
-    while match := _TAG_OPEN.search(text, pos):
-        pos = match.end()
-        if match[1] is None:
-            continue
-        tag = match[1].lower()
-        tag_end = _TAG_END.match(text, pos)
-        if tag_end is None:
-            break
-        pos = tag_end.end()
-        if tag_end[1] and (xml_elements or foreign or tag in {"svg", "math"}):
-            continue
-        if tag in {"svg", "math"}:
-            foreign.append("/" + tag)
-        elif foreign and tag == foreign[-1]:
-            foreign.pop()
-        elif tag in {"pre", "/pre"}:
-            yield tag, match.start(), pos, len(foreign)
-        elif not xml_elements:
-            pos = _after_html_start(text, tag, pos)
+def _implicit_pre_end(node: Node, eof: int) -> int:
+    """An omitted end tag ends before the next sibling, the enclosing end tag, or EOF."""
+    while True:
+        sibling = node.next
+        if sibling is not None and sibling.source_range is not None:
+            return sibling.source_range[0]
+        parent = node.parent
+        if parent is None:
+            return eof
+        if parent.end_tag_range is not None:
+            return parent.end_tag_range[0]
+        node = parent
 
 
 def _preformatted_spans(text: str, *, xml_elements: bool) -> Iterator[tuple[int, int]]:
-    # A tag inside embedded SVG or MathML cannot close a pre surrounding that
-    # graphic. Its contents already belong to the same protected source span.
-    depth = start = container = 0
-    for tag, tag_start, tag_end, foreign_depth in _source_tags(text, xml_elements=xml_elements):
-        if depth and foreign_depth != container:
+    if xml_elements:
+        # ElementTree already serialized this mixed XML fragment. XML source
+        # ranges preserve its empty-element semantics as well as its spelling.
+        prefix = "<root>"
+        stack = list(reversed(xml.parse(prefix + text + "</root>").root.children))
+        while stack:
+            child = stack.pop()
+            if child.tag and child.tag.lower() == "pre":
+                start, end = child.source_range
+                yield start - len(prefix), end - len(prefix)
+            else:
+                stack.extend(reversed(child.children))
+        return
+
+    document = HTMLParser(text, is_fragment=True, positions=True)
+    # HTML tree construction can move nodes (for example text around tables).
+    # Process ranges in source order and copy nested spans only once.
+    candidates = sorted(
+        (node.source_range[0], i, node) for i, node in enumerate(document.tags("pre")) if node.source_range
+    )
+    covered = 0
+    for start, _, node in candidates:
+        if start < covered:
             continue
-        if tag == "pre":
-            if depth == 0:
-                start, container = tag_start, foreign_depth
-            depth += 1
-        elif depth:
-            depth -= 1
-            if depth == 0:
-                yield start, tag_end
-    if depth:
-        yield start, len(text)
+        closing = node.end_tag_range
+        covered = closing[1] if closing else _implicit_pre_end(node, len(text))
+        yield start, covered
 
 
 def _normalize_html_space(text: str) -> str:
