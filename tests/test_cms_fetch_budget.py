@@ -4,7 +4,7 @@ import gzip
 import json
 import threading
 import time
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -228,7 +228,7 @@ def test_cms_fetch_preserves_query_and_overrides_url_limit(monkeypatch: pytest.M
     assert examples[0].api_url == "https://cms.example/api"
 
 
-def _mock_pages(monkeypatch: pytest.MonkeyPatch, pages: list[object]) -> list[httpx.URL]:
+def _mock_pages(monkeypatch: pytest.MonkeyPatch, pages: Sequence[object]) -> list[httpx.URL]:
     requests: list[httpx.URL] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
