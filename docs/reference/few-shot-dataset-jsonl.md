@@ -46,6 +46,12 @@
 Examples are unique by a non-blank string `example_id`/`id` (compared exactly, including whitespace),
 or by the generated input/output hash. A truthy `example_id` takes precedence over `id`;
 if that chosen value is not a non-blank string, the input/output hash is used.
+The generated ID hashes a UTF-8 JSON array containing the two strings in order. This preserves
+the field boundary even when either string contains newlines. Identical pairs get the same ID.
+Older runs hashed the strings joined by a newline, so `podcast check-examples` can now report
+more distinct IDs for the same corpus. Previously saved prompt payloads contain the selected
+input and output text and remain readable without recalculating any IDs.
+
 With empty or blank topics, the first record for each id wins in dataset order; later unique
 records fill the limit. With topics, each ID contributes its highest positive score. Ties use
 dataset order, including ties between records for the same ID. Ranking selects up to the requested

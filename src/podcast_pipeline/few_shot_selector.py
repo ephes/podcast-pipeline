@@ -256,7 +256,8 @@ def _extract_example_id(value: Mapping[str, Any], input_text: str, output_text: 
     example_id = value.get("example_id") or value.get("id")
     if isinstance(example_id, str) and example_id.strip():
         return example_id
-    digest = sha256(f"{input_text}\n{output_text}".encode()).hexdigest()[:12]
+    pair = json.dumps([input_text, output_text], ensure_ascii=False, separators=(",", ":"))
+    digest = sha256(pair.encode("utf-8")).hexdigest()[:12]
     return f"shot_{digest}"
 
 
