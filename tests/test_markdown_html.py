@@ -649,6 +649,11 @@ def test_markdown_bare_url_before_a_backslash_break() -> None:
     assert markdown_to_deterministic_html("https://x.example/a.\\\nb\n") == (
         '<p><a href="https://x.example/a">https://x.example/a</a>.<br />\nb</p>\n'
     )
+    # A literal trailing backslash (end of block, before a space break) stays in the URL.
+    assert _inline("https://x.example/#a.\\") == '<a href="https://x.example/#a.\\">https://x.example/#a.\\</a>'
+    assert markdown_to_deterministic_html("https://x.example/a\\  \nb\n") == (
+        '<p><a href="https://x.example/a\\">https://x.example/a\\</a><br />\nb</p>\n'
+    )
 
 
 def test_markdown_link_label_emphasis_ignores_bare_urls() -> None:
@@ -724,6 +729,10 @@ def test_markdown_fences_in_list_items_keep_text_order_and_ownership() -> None:
 def test_markdown_fence_after_tab_strips_by_columns() -> None:
     assert markdown_to_deterministic_html("-\t```\n    code\n\t```\n") == (
         "<ul>\n<li>\n<pre><code>code\n</code></pre>\n</li>\n</ul>\n"
+    )
+    # Trailing spaces after the opener do not move its column; a tab past it keeps its rest.
+    assert markdown_to_deterministic_html("- ```  \n    code\n\tdeep\n  ```\n") == (
+        "<ul>\n<li>\n<pre><code>  code\n  deep\n</code></pre>\n</li>\n</ul>\n"
     )
 
 

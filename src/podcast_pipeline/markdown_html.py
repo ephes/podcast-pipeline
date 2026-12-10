@@ -317,12 +317,13 @@ def _source_line(text: str, raw: str) -> _Line:
 
 
 def _strip_fence_indent(raw: str, column: int) -> str:
-    """Drop leading spaces and tabs (tabs to four columns) from a code line up to the fence's column."""
+    """Drop leading spaces and tabs (tabs to four columns) from a code line up to the
+    fence's column; a tab that reaches past it leaves its remaining columns as spaces."""
     pos = width = 0
     while pos < len(raw) and raw[pos] in " \t" and width < column:
         width += _TAB_WIDTH - width % _TAB_WIDTH if raw[pos] == "\t" else 1
         pos += 1
-    return raw[pos:]
+    return " " * max(0, width - column) + raw[pos:]
 
 
 def _split_indent(line: str) -> tuple[int, str]:
@@ -411,8 +412,8 @@ def _add_list_item(renderer: _BlockRenderer, body: str, indent: int, raw: str) -
     else:
         renderer.add_list_item("ul", indent, text)
     if fence is not None:
-        # `body` is `raw` without its leading whitespace; the fence sits in the new item.
-        prefix = raw[: len(raw) - len(body) + match.start("text")]
+        # `body` is `raw` without its leading and trailing whitespace; the fence sits in the new item.
+        prefix = raw[: len(raw) - len(raw.lstrip(" \t"))] + body[: match.start("text")]
         renderer.open_fence(fence.group("fence"), len(prefix.expandtabs(_TAB_WIDTH)))
     return True
 
@@ -782,7 +783,7 @@ def _bare_url_end(text: str, idx: int) -> int | None:
     if match is None:
         return None
     end = match.end()
-    if _is_escaped(text, end):
+    if end < len(text) and _is_escaped(text, end) and (text[end] in _ESCAPABLE or text[end] == _BACKSLASH_BREAK):
         # The URL stopped at an escaped character or a backslash break: leave the backslash to it.
         end -= 1
     unmatched = {
