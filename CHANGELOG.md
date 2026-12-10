@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- `podcast status` now verifies episode summaries against the same completion receipt as `podcast draft` and identifies summaries that need regeneration.
+- `podcast status` now verifies episode summaries against the same completion receipt as `podcast draft`, identifies summaries that need regeneration, and asks for redirected `transcript` or `summaries` directories to be replaced before suggesting generation.
 
 - RSS example imports preserve XML-decoded GUIDs and links, keeping episodes distinct when their identifiers differ by literal entity text or internal whitespace.
 

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import shlex
 from pathlib import Path
 
 import pytest
@@ -241,7 +242,7 @@ def test_status_verifies_episode_summary_and_guides_repair(tmp_path: Path, monke
     layout = EpisodeWorkspaceLayout(root=tmp_path)
     runner = CliRunner()
     args = ["status", "--workspace", str(tmp_path)]
-    hint = f"Run `podcast draft --workspace {tmp_path}` to regenerate the episode summary."
+    hint = f"Run `podcast draft --workspace {shlex.quote(str(tmp_path))}` to regenerate the episode summary."
     assert "summaries/episode: missing" in runner.invoke(app, args).output
 
     layout.transcript_chunks_dir.mkdir(parents=True)
@@ -312,7 +313,7 @@ def test_status_names_redirected_parents_before_probing_children(tmp_path: Path,
     assert result.exit_code == 0, result.output
     labels = ", ".join(f"`{name}`" for name in sorted(redirected))
     assert f"Replace {labels} with regular directories inside the workspace" in result.output
-    assert f"podcast status --workspace {workspace}` again." in result.output
+    assert f"podcast status --workspace {shlex.quote(str(workspace))}` again." in result.output
     assert "podcast draft" not in result.output
     assert "podcast transcribe" not in result.output
     if "transcript" in redirected:
