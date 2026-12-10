@@ -10,6 +10,8 @@
 
 - RSS and CMS example exports preserve indentation, tabs and blank lines in HTML `<pre>` blocks.
 
+- `podcast rss-examples` includes RSS item categories and Atom entry category terms in exported keywords so topic selection can rank matching episodes first.
+
 - Shownotes HTML resolves explicit Markdown reference links such as `[Source][docs]` against the first document-level definition, including definitions later in the text.
 
 - `podcast rss-examples --limit` counts distinct usable episodes in feed order. Identical repeats leave room for later episodes.
