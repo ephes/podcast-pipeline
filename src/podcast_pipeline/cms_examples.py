@@ -152,22 +152,30 @@ def fetch_cms_examples(
     if not math.isfinite(timeout_seconds) or timeout_seconds <= 0:
         raise CmsExamplesError("CMS timeout must be finite and > 0.")
 
+    try:
+        with httpx.Client(follow_redirects=False, timeout=httpx.Timeout(timeout_seconds)) as client:
+            return _fetch_pages(client, api_url, limit, fields or CmsFieldMapping())
+    except httpx.TimeoutException as exc:
+        raise CmsExamplesError("CMS API request exceeded its timeout.") from exc
+    except (httpx.RequestError, httpx.InvalidURL) as exc:
+        raise CmsExamplesError("Failed to fetch CMS API.") from exc
+
+
+def _fetch_pages(client: httpx.Client, api_url: str, limit: int, mapping: CmsFieldMapping) -> list[CmsEpisodeExample]:
     examples: list[CmsEpisodeExample] = []
     remaining_bytes = _MAX_CMS_RESPONSE_BYTES
     seen_pages: set[bytes] = set()
-    mapping = fields or CmsFieldMapping()
-    page_url = api_url
+    headers = {"Accept-Encoding": "identity"}
+    request = client.build_request("GET", httpx.URL(api_url).copy_set_param("limit", limit), headers=headers)
     for _ in range(_MAX_CMS_PAGES):
-        body, response_url = _read_cms_response(
-            api_url=page_url, timeout_seconds=timeout_seconds, limit=limit, byte_limit=remaining_bytes
-        )
+        body, effective_request = _read_cms_response(client, request, remaining_bytes)
         remaining_bytes -= len(body)
         payload = _decode_cms_json(body)
         items = _extract_items(payload)
         if not items:
             break
 
-        next_url = _next_page_url(response_url, payload, len(items))
+        next_url = _next_page_url(effective_request.url, payload, len(items))
         if seen_pages or next_url is not None:
             digest = sha256(json.dumps(items, sort_keys=True).encode()).digest()
             if digest in seen_pages:
@@ -177,7 +185,10 @@ def fetch_cms_examples(
         examples.extend(_parse_items(items, api_url=api_url, limit=limit - len(examples), fields=mapping))
         if len(examples) == limit or next_url is None:
             break
-        page_url = next_url
+        request = client.build_request("GET", next_url, headers=headers)
+        # next_url changes only the offset on the effective request's origin.
+        if "Authorization" in effective_request.headers:
+            request.headers["Authorization"] = effective_request.headers["Authorization"]
     else:
         raise CmsExamplesError(f"CMS API pagination exceeds the {_MAX_CMS_PAGES}-page limit.")
 
@@ -268,32 +279,17 @@ def _check_cms_depth(payload: Any) -> None:
             pending.extend((child, depth + 1) for child in children)
 
 
-def _read_cms_response(
-    *, api_url: str, timeout_seconds: float, limit: int, byte_limit: int
-) -> tuple[bytes, httpx.URL]:
-    # The timeout applies to each connect, read, write and pool wait, not to the whole
-    # request: a response that keeps sending is bounded by the byte limit, not by time.
-    try:
-        # Redirects are followed by hand: automatic redirects read (and decompress)
-        # every intermediate response body before the byte limit can be checked.
-        with httpx.Client(follow_redirects=False, timeout=httpx.Timeout(timeout_seconds)) as client:
-            request = client.build_request(
-                "GET", httpx.URL(api_url).copy_set_param("limit", limit), headers={"Accept-Encoding": "identity"}
-            )
-            for _ in range(_MAX_CMS_REDIRECTS + 1):
-                response = client.send(request, stream=True)
-                try:
-                    if response.next_request is not None:
-                        request = response.next_request
-                        continue
-                    return _read_bounded_body(response, byte_limit), response.url
-                finally:
-                    response.close()
-            raise CmsExamplesError(f"CMS API redirected more than {_MAX_CMS_REDIRECTS} times.")
-    except httpx.TimeoutException as exc:
-        raise CmsExamplesError("CMS API request exceeded its timeout.") from exc
-    except (httpx.RequestError, httpx.InvalidURL) as exc:
-        raise CmsExamplesError("Failed to fetch CMS API.") from exc
+def _read_cms_response(client: httpx.Client, request: httpx.Request, byte_limit: int) -> tuple[bytes, httpx.Request]:
+    # Automatic redirects would read intermediate bodies outside the fetch budget.
+    for _ in range(_MAX_CMS_REDIRECTS + 1):
+        response = client.send(request, stream=True)
+        try:
+            if response.next_request is None:
+                return _read_bounded_body(response, byte_limit), response.request
+            request = response.next_request
+        finally:
+            response.close()
+    raise CmsExamplesError(f"CMS API redirected more than {_MAX_CMS_REDIRECTS} times.")
 
 
 def _read_bounded_body(response: httpx.Response, byte_limit: int) -> bytes:

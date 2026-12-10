@@ -303,13 +303,28 @@ def test_pagination_budget_failure_preserves_corpus(
     assert output.read_bytes() == b"old corpus"
 
 
-def test_pagination_continues_at_redirect_target_with_effective_offset(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize(
+    ("target", "userinfo"), [("cms.example", ""), ("cms.example", "user:test@"), ("target.example", "user:test@")]
+)
+def test_pagination_continues_at_redirect_target_with_effective_offset(
+    monkeypatch: pytest.MonkeyPatch, target: str, userinfo: str
+) -> None:
     requests: list[httpx.URL] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
         requests.append(request.url)
         if request.url.path == "/alias":
-            return httpx.Response(302, headers={"Location": "https://target.example/pages?offset=1&offset=4&tag=x"})
+            return httpx.Response(
+                302,
+                headers={
+                    "Location": f"https://{target}/pages?offset=1&offset=4&tag=x&limit=1",
+                    "Set-Cookie": "page_session=test; Path=/pages",
+                },
+            )
+        assert ("authorization" in request.headers) == (bool(userinfo) and target == "cms.example")
+        if not userinfo or target != "cms.example":
+            assert ("page_session=test" in request.headers.get("cookie", "")) == (target == "cms.example")
+        assert request.url.params["limit"] == "1"
         offset = request.url.params.get_list("offset")[-1]
         item = {"title": offset, "description": "Notes"}
         page = {"meta": {"total_count": 6}, "items": [item]}
@@ -319,7 +334,7 @@ def test_pagination_continues_at_redirect_target_with_effective_offset(monkeypat
     monkeypatch.setattr(
         cms_examples.httpx, "Client", lambda **kw: client_class(**kw, transport=httpx.MockTransport(handler))
     )
-    examples = cms_examples.fetch_cms_examples(api_url="https://cms.example/alias?filter=y", limit=2)
+    examples = cms_examples.fetch_cms_examples(api_url=f"https://{userinfo}cms.example/alias?filter=y", limit=2)
     assert [example.title for example in examples] == ["4", "5"]
     assert [url.path for url in requests] == ["/alias", "/pages", "/pages"]
     assert requests[-1].params.get_list("offset") == ["5"]

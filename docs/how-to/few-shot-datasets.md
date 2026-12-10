@@ -88,7 +88,8 @@ Notes:
   With Wagtail's nonnegative integer `meta.total_count`, the CLI reads further pages until it
   has enough usable episodes. Each offset advances by the number of raw items received, even
   when the server caps the page size. After a redirect, pagination continues at the URL that
-  served the page. An explicit starting offset is respected, using the last value if repeated.
+  served the page, keeping its filters and page size. Requests share the client's cookie jar.
+  An explicit starting offset is respected, using the last value if repeated.
   Reaching the reported total, an empty page or a repeated page exports the usable episodes
   found so far in source order. If none qualify, the command fails and keeps the previous file.
   A bare list or a response without a valid total is read as one page.
