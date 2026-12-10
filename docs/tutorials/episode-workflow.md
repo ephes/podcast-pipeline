@@ -68,7 +68,7 @@ Notes:
   `transcript/<mode>/.podcast-transcript/<audio-hash>/`, so episodes with the same audio file name never share a
   transcript. Re-running on unchanged audio reuses that cache; see the transcription notes in the episode.yaml reference.
 - Without `inputs.transcription_audio`, `podcast transcribe` uses a single track with role `mix`/`master`/`final`/
-  `mixdown`, or the only track. With several stems and no mix track it asks you to set `inputs.transcription_audio`.
+  `mixdown`, or the only distinct audio file. Multiple track entries for the same file count once. With several stems and no mix track it asks you to set `inputs.transcription_audio`.
   Older workspaces that set `auphonic.input_file` for transcription must move that path to
   `inputs.transcription_audio`.
 - If you want to override the backend or pass extra transcription flags, add more `--arg` entries. podcast-transcript

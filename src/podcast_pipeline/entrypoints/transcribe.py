@@ -529,42 +529,31 @@ def _collect_track_audio_candidates(
     base_dir: Path | None,
     workspace: Path,
 ) -> tuple[list[Path], list[Path]]:
-    preferred: list[Path] = []
-    fallback: list[Path] = []
+    preferred: dict[tuple[int, int], Path] = {}
+    fallback: dict[tuple[int, int], Path] = {}
     for item in tracks:
-        resolved = _resolve_track_candidate(item=item, base_dir=base_dir, workspace=workspace)
-        if resolved is None:
+        if not isinstance(item, dict):
             continue
-        role, path = resolved
-        if role in _PREFERRED_AUDIO_TRACK_ROLES:
-            preferred.append(path)
-        else:
-            fallback.append(path)
-    return preferred, fallback
+        path_raw = item.get("path")
+        if not isinstance(path_raw, str) or not path_raw.strip():
+            continue
+        path = _resolve_track_audio_path(path_raw, base_dir=base_dir, workspace=workspace)
+        try:
+            info = path.stat()
+        except (FileNotFoundError, NotADirectoryError) as exc:
+            raise typer.BadParameter(f"Track audio file does not exist: {path}") from exc
+        except OSError as exc:
+            raise typer.BadParameter(f"Cannot inspect track audio file: {path}") from exc
+        if stat.S_ISDIR(info.st_mode):
+            raise typer.BadParameter(f"Track audio path is a directory: {path}")
+        if not stat.S_ISREG(info.st_mode):
+            raise typer.BadParameter(f"Track audio path is not a regular file: {path}")
 
-
-def _resolve_track_candidate(
-    *,
-    item: Any,
-    base_dir: Path | None,
-    workspace: Path,
-) -> tuple[str | None, Path] | None:
-    if not isinstance(item, dict):
-        return None
-    path_raw = item.get("path")
-    if not isinstance(path_raw, str) or not path_raw.strip():
-        return None
-
-    resolved = _resolve_track_audio_path(path_raw, base_dir=base_dir, workspace=workspace)
-    if not resolved.exists():
-        raise typer.BadParameter(f"Track audio file does not exist: {resolved}")
-    if resolved.is_dir():
-        raise typer.BadParameter(f"Track audio path is a directory: {resolved}")
-
-    role = item.get("role")
-    if isinstance(role, str):
-        return role.strip().lower(), resolved
-    return None, resolved
+        role = item.get("role")
+        is_preferred = isinstance(role, str) and role.strip().lower() in _PREFERRED_AUDIO_TRACK_ROLES
+        candidates = preferred if is_preferred else fallback
+        candidates.setdefault((info.st_dev, info.st_ino), path)
+    return list(preferred.values()), list(fallback.values())
 
 
 def _resolve_reaper_media_dir(episode_yaml: dict[str, Any]) -> Path | None:

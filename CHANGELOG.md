@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `podcast transcribe` counts aliases of the same track file once, including hardlinks. A mix role on any alias gives that file priority.
+
 - Resume an interrupted terminal selection with `podcast pick --workspace <ep> --resume`. Verified selections and manual edits are preserved. Inconsistent selections are reported by asset ID.
 
 - Check a local few-shot dataset before drafting with `podcast check-examples FILE`. It reports valid records and distinct example IDs.

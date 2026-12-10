@@ -182,9 +182,10 @@ master mix is at most an input for transcription (`inputs.transcription_audio`),
 If metadata fields are missing, the payload builder falls back to selected copy in `copy/selected/` (for example
 `title_detail`, `subtitle_auphonic`, `summary_short`, `description`, `audio_tags`, and `itunes_keywords`).
 
-`podcast transcribe` never reads `auphonic` settings. It transcribes `inputs.transcription_audio`; without it, it falls
-back to `tracks` and uses a single preferred mix/master/final track, or the only track. With several stems and no mix
-track, set `inputs.transcription_audio` (for example to a master mix exported for transcription).
+`podcast transcribe` uses `inputs.transcription_audio` when set. Otherwise it counts distinct audio files in
+`tracks`. Relative and absolute paths, symlinks and hardlinks to the same file count once. A file is preferred if
+any entry for it has role `mix`, `master`, `final` or `mixdown`. The command uses the single preferred file, or
+the only file if none is preferred. If the choice is ambiguous, set `inputs.transcription_audio` explicitly.
 
 When the transcriber is `podcast-transcript` (`--command transcribe` or `--command podcast-transcript`), the pipeline
 runs it with `TRANSCRIPT_DIR` set to `transcript/<mode>/.podcast-transcript/<hash>/` inside the workspace, where

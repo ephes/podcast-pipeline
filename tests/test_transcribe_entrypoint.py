@@ -474,6 +474,66 @@ def _fake_podcast_transcript(
     return fake_run_transcriber
 
 
+@pytest.mark.parametrize(
+    ("hardlink", "first_role", "alias_role"),
+    [(False, "master", "mix"), (True, "master", "mix"), (True, "speaker", "final"), (False, "speaker", "speaker")],
+)
+def test_run_transcribe_counts_track_aliases_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, hardlink: bool, first_role: str, alias_role: str
+) -> None:
+    mix = tmp_path / "mix.wav"
+    mix.write_bytes(b"mix")
+    alias = mix
+    if hardlink:
+        alias = tmp_path / "alias.wav"
+        alias.hardlink_to(mix)
+    tracks = [
+        {"track_id": "first", "path": mix.name, "role": first_role},
+        {"track_id": "alias", "path": str(alias), "role": alias_role},
+    ]
+    if alias_role != "speaker":
+        (tmp_path / "stem.wav").write_bytes(b"stem")
+        tracks.append({"track_id": "stem", "path": "stem.wav", "role": "speaker"})
+    EpisodeWorkspaceStore(tmp_path).write_episode_yaml({"schema_version": 1, "episode_id": "ep_001", "tracks": tracks})
+    calls: list[dict[str, str] | None] = []
+    monkeypatch.setattr(transcribe, "_run_transcriber", _fake_podcast_transcript(calls))
+
+    transcribe.run_transcribe(
+        workspace=tmp_path, mode=transcribe.TranscriptionMode.final, config=transcribe.TranscribeConfig()
+    )
+
+    assert len(calls) == 1
+    assert (tmp_path / "transcript/transcript.txt").read_text() == "transcript of mix"
+
+
+def test_run_transcribe_requires_choice_for_distinct_masters(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    tracks = []
+    for name in ("first", "second"):
+        path = tmp_path / name / "mix.wav"
+        path.parent.mkdir()
+        path.write_bytes(b"mix")
+        tracks.append({"track_id": name, "path": str(path), "role": "master"})
+    store = EpisodeWorkspaceStore(tmp_path)
+    store.write_episode_yaml({"schema_version": 1, "episode_id": "ep_001", "tracks": tracks})
+    calls: list[dict[str, str] | None] = []
+    monkeypatch.setattr(transcribe, "_run_transcriber", _fake_podcast_transcript(calls))
+
+    with pytest.raises(typer.BadParameter, match=r"multiple preferred.*inputs\.transcription_audio"):
+        transcribe.run_transcribe(
+            workspace=tmp_path, mode=transcribe.TranscriptionMode.final, config=transcribe.TranscribeConfig()
+        )
+    assert calls == []
+
+    with store.update_episode_yaml() as episode:
+        episode["inputs"] = {"transcription_audio": "second/mix.wav"}
+    transcribe.run_transcribe(
+        workspace=tmp_path, mode=transcribe.TranscriptionMode.final, config=transcribe.TranscribeConfig()
+    )
+    assert len(calls) == 1
+    provenance = json.loads((tmp_path / "transcript/final/provenance.json").read_text())
+    assert provenance["args"] == [str((tmp_path / "second/mix.wav").resolve())]
+
+
 def test_run_transcribe_keeps_direct_workspace_output_when_present(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
