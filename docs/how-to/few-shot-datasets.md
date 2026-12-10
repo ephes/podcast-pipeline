@@ -116,8 +116,23 @@ The CMS command supports these field options:
 
 ## Check the output
 
-Each line in the JSONL file is a single JSON object. See
-`reference/few-shot-dataset-jsonl.md` for the full field list.
+Run `podcast check-examples examples.jsonl` after editing a corpus and before drafting.
+It uses the draft loader locally and requires only the dataset file. For example, save these
+three lines as `examples.jsonl` (the middle line is blank):
+
+```jsonl
+{"id":"intro","input":"Topic A","output":"Opening A"}
+
+{"id":"intro","input":"Topic B","output":"Opening B"}
+```
+
+The command prints `Valid records: 2; unique example IDs: 1` and exits successfully.
+Blank lines are skipped, repeated IDs are allowed, and records without an ID use the loader's
+generated ID. If you remove the closing brace from the last line, the command exits with
+status 1 and prints `Error: Invalid JSONL record at line 3 (JSON/record admission).` to
+standard error. Record diagnostics omit example text.
+
+See `reference/few-shot-dataset-jsonl.md` for the full field list.
 
 ## Output preservation
 

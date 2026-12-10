@@ -128,9 +128,9 @@ def _read_corpus_lines(path: Path) -> list[bytes]:
         while line := source.readline(min(MAX_CORPUS_LINE_BYTES + 1, MAX_CORPUS_BYTES + 1 - total)):
             total += len(line)
             if total > MAX_CORPUS_BYTES or len(line) > MAX_CORPUS_LINE_BYTES:
-                raise ValueError("Few-shot corpus byte/line limit exceeded")
+                raise ValueError(f"Few-shot corpus byte/line limit exceeded at line {len(lines) + 1}")
             if len(lines) >= MAX_CORPUS_RECORDS:
-                raise ValueError("Few-shot corpus record/line limit exceeded")
+                raise ValueError(f"Few-shot corpus record/line limit exceeded at line {len(lines) + 1}")
             lines.append(line)
         after = os.fstat(source.fileno())
         if (before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns, before.st_ctime_ns) != (

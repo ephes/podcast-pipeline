@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Check a local few-shot dataset before drafting with `podcast check-examples FILE`. It reports valid records and distinct example IDs.
+
 - Preview added, retained and removed Reaper tracks with `podcast ingest --dry-run` before applying a new track glob.
 
 - `podcast draft` rejects candidate counts outside 1–10 before writing workspace files or calling an agent, including with `--dry-run`.
