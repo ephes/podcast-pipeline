@@ -23,3 +23,8 @@ def test_workspace_rejects_schema_version_mismatch() -> None:
 def test_episode_transcription_requires_text(name: str) -> None:
     with pytest.raises(ValidationError, match=name):
         EpisodeYaml.model_validate({"episode_id": "ep1", "transcription": {name: ["invalid"]}})
+
+
+def test_episode_transcription_rejects_blank_language() -> None:
+    with pytest.raises(ValidationError, match="language"):
+        EpisodeYaml.model_validate({"episode_id": "ep1", "transcription": {"language": "  "}})

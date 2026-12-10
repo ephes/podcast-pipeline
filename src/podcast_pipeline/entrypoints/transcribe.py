@@ -358,8 +358,15 @@ def _transcription_options(args: list[str]) -> dict[str, str]:
         if token == "--":
             break
         flag, equals, value = token.partition("=")
-        if flag in ("--language", "--prompt"):
-            options[flag[2:]] = value if equals else next(tokens, "")
+        # argparse accepts unique long-option prefixes. --pro is ambiguous
+        # with --processors, so --prom is the shortest accepted prompt flag.
+        if flag.startswith("--l") and "--language".startswith(flag):
+            name = "language"
+        elif flag.startswith("--prom") and "--prompt".startswith(flag):
+            name = "prompt"
+        else:
+            continue
+        options[name] = value if equals else next(tokens, "")
     return options
 
 

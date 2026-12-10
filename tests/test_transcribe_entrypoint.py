@@ -1049,6 +1049,7 @@ def test_run_transcriber_tolerates_non_utf8_progress_output(tmp_path: Path) -> N
             "en",
             "-Jochen {Python}",
         ),
+        ("transcribe", ("--lang", "fr", "--prom="), ["--lang", "fr", "--prom="], "fr", ""),
         ("transcribe", ("--prompt=CLI", "--"), ["--prompt=CLI", "--language=de", "--"], "de", "CLI"),
     ],
 )

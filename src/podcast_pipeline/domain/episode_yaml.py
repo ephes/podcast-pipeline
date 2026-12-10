@@ -21,7 +21,7 @@ class EpisodeInputs(DomainModel):
 class EpisodeTranscription(DomainModel):
     model_config = ConfigDict(extra="allow", validate_assignment=True)
 
-    language: str | None = None
+    language: str | None = Field(default=None, pattern=r"\S")
     prompt: str | None = None
 
 
