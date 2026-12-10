@@ -17,6 +17,12 @@ _QUOTE_RE = re.compile(r"^ {0,3}> ?(?P<text>.*)$")
 _MAX_QUOTE_DEPTH = 8
 # CommonMark: a backslash before ASCII punctuation makes that character literal.
 _ESCAPABLE = frozenset("!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~")
+# A code fence: three or more backticks or tildes; a backtick fence's info string has no backtick.
+_FENCE_OPEN_RE = re.compile(r"^(?P<indent>[ \t]*)(?P<fence>`{3,}|~{3,})(?P<info>.*)$")
+_FENCE_CLOSE_RE = re.compile(r"^[ \t]*(?P<fence>`{3,}|~{3,})[ \t]*$")
+# Marks a hard line break inside joined paragraph or list item text; lines from
+# `str.splitlines()` never contain it.
+_HARD_BREAK = "\n"
 
 
 def markdown_to_deterministic_html(markdown_text: str) -> str:
@@ -33,6 +39,16 @@ def markdown_to_deterministic_html(markdown_text: str) -> str:
       the innermost open item. A blank line or an unindented line ends all lists.
       Indented lines outside a list keep their paragraph meaning.
     - Paragraphs (consecutive non-empty lines are joined with spaces)
+    - Hard line breaks: a paragraph or list item line ending in two spaces or a
+      backslash continues after `<br />` (Wagtail's rich-text converter rejects an
+      unclosed `<br>`); at the end of a block the break is ignored and a backslash
+      stays literal
+    - Fenced code: a line of three or more backticks or tildes opens a block that
+      the next run of the same character, at least as long, closes (else the end of
+      the text). Its lines render escaped in `<pre><code>`, without inline Markdown,
+      the fence's indentation removed. A fence ends an open paragraph, list or
+      blockquote, also when indented inside a list; the info string is dropped, and
+      a backtick fence whose info string contains a backtick is no fence
     - Thematic breaks: a line of three or more `-`, `*` or `_` of one kind, with
       optional spaces between them (`---`, `***`, `___`, `* * *`), becomes `<hr>`.
       It is checked before lists, so `* * *` is never a list item, and it ends any
@@ -46,6 +62,12 @@ def markdown_to_deterministic_html(markdown_text: str) -> str:
       `'…'` or `(…)` become a `title` attribute); parentheses in the URL must be
       balanced
     - Autolinks: `<https://…>`, `<mailto:…>` and `<name@example.org>`
+    - Bare URLs (GFM style): `http://…` and `https://…` at the start of the text,
+      after whitespace or after `*`, `_`, `~`, `(`, `[` or a quote become links up to
+      whitespace or `<`. Trailing `?!.,:;*_~`, quotes and a `)` or `]` without its
+      opener in the URL stay outside. Code spans, links and link labels keep them as text
+    - Images: `![alt](url "title")` becomes a plain link with the alt text (the URL
+      when the alt text is empty), never an `<img>`
     - Links and autolinks only accept `http`, `https`, `mailto` and relative
       URLs; any other scheme renders as plain text
     - Inline code: `` `code` ``
@@ -60,6 +82,9 @@ def markdown_to_deterministic_html(markdown_text: str) -> str:
     - Underscore emphasis: `_em_`, `__strong__` and `___both___` as with `*`, but a
       `_` run opens only when it does not follow a letter or digit and closes only
       when it is not followed by one, so `snake_case_name` and `1_000` stay literal
+    - Strikethrough: `~~text~~` becomes `<s>` (Wagtail's `strikethrough` feature
+      keeps `<s>` but drops `<del>`); the opener must precede and the closer follow
+      non-whitespace, and single `~` or runs of three or more stay literal
     """
     return _render_blocks(markdown_text, depth=0) + "\n"
 
@@ -79,18 +104,38 @@ class _OpenList:
     kind: str  # "ul" | "ol"
     indent: int  # indentation of this list's item markers
     item_open: bool = False
-    item_lines: list[str] = field(default_factory=list)
+    item_lines: list[_Line] = field(default_factory=list)
     # True once "<li>text" was written because a nested list opened in the item.
     item_head_written: bool = False
+
+
+@dataclass(frozen=True)
+class _Line:
+    """A stripped source line of a paragraph or list item.
+
+    `broken` is the text to use when a hard line break follows the line (two
+    trailing spaces, or a trailing backslash, which it drops); None without one.
+    """
+
+    text: str
+    broken: str | None = None
+
+
+@dataclass
+class _OpenFence:
+    fence: str  # the opening backtick or tilde run
+    indent: int  # leading whitespace characters of the opening line
+    lines: list[str] = field(default_factory=list)
 
 
 class _BlockRenderer:
     def __init__(self, depth: int = 0) -> None:
         self.depth = depth
         self.out: list[str] = []
-        self.paragraph_lines: list[str] = []
+        self.paragraph_lines: list[_Line] = []
         self.lists: list[_OpenList] = []
         self.quote_lines: list[str] = []
+        self.fence: _OpenFence | None = None
 
     @property
     def in_list(self) -> bool:
@@ -99,10 +144,34 @@ class _BlockRenderer:
     def flush_paragraph(self) -> None:
         if not self.paragraph_lines:
             return
-        text = " ".join(line.strip() for line in self.paragraph_lines if line.strip())
+        text = _join_lines(self.paragraph_lines)
         if text:
             self.out.append(f"<p>{_render_inline(text)}</p>")
         self.paragraph_lines = []
+
+    def open_fence(self, fence: str, indent: int) -> None:
+        self.flush_blocks()
+        self.fence = _OpenFence(fence=fence, indent=indent)
+
+    def add_fence_line(self, raw: str) -> None:
+        """Add a line inside an open code fence, or close the fence with it."""
+        fence = self.fence
+        assert fence is not None
+        match = _FENCE_CLOSE_RE.match(raw)
+        closing = "" if match is None else match.group("fence")
+        if closing[:1] == fence.fence[0] and len(closing) >= len(fence.fence):
+            self.flush_fence()
+            return
+        fence.lines.append(_strip_fence_indent(raw, fence.indent))
+
+    def flush_fence(self) -> None:
+        """Render the open code fence as `<pre><code>`; the end of the text closes it too."""
+        fence = self.fence
+        if fence is None:
+            return
+        code = "".join(line + "\n" for line in fence.lines)
+        self.out.append(f"<pre><code>{html.escape(code)}</code></pre>")
+        self.fence = None
 
     def close_list(self) -> None:
         """Close every open list, innermost first."""
@@ -118,10 +187,11 @@ class _BlockRenderer:
         self.quote_lines = []
 
     def flush_blocks(self) -> None:
-        """End the open paragraph, lists and blockquote."""
+        """End the open paragraph, lists, blockquote and code fence."""
         self.flush_paragraph()
         self.close_list()
         self.flush_quote()
+        self.flush_fence()
 
     def add_quote_line(self, text: str) -> None:
         self.flush_paragraph()
@@ -132,7 +202,7 @@ class _BlockRenderer:
         self.flush_blocks()
         self.out.append("<hr>")
 
-    def add_list_item(self, kind: str, indent: int, text: str, *, start: str = "1") -> None:
+    def add_list_item(self, kind: str, indent: int, text: _Line, *, start: str = "1") -> None:
         """Add an item whose marker sits at `indent`; `start` is its number for `ol`."""
         if not self.lists:
             self._open_list(kind, indent, start)
@@ -152,14 +222,14 @@ class _BlockRenderer:
         current.item_open = True
         current.item_lines = [text]
 
-    def add_item_continuation(self, text: str) -> None:
+    def add_item_continuation(self, text: _Line) -> None:
         """Append a continuation line to the innermost open list item."""
         self.lists[-1].item_lines.append(text)
 
     def add_heading(self, level: int, text: str) -> None:
         self.out.append(f"<h{level}>{_render_inline(text)}</h{level}>")
 
-    def add_paragraph_line(self, line: str) -> None:
+    def add_paragraph_line(self, line: _Line) -> None:
         self.paragraph_lines.append(line)
 
     def _open_list(self, kind: str, indent: int, start: str) -> None:
@@ -197,8 +267,39 @@ _NESTED_LIST_MIN_EXTRA_INDENT = 2
 _TAB_WIDTH = 4
 
 
-def _render_item_text(lines: list[str]) -> str:
-    return _render_inline(" ".join(line.strip() for line in lines if line.strip()))
+def _render_item_text(lines: list[_Line]) -> str:
+    return _render_inline(_join_lines(lines))
+
+
+def _join_lines(lines: list[_Line]) -> str:
+    """Join lines with spaces, or with `_HARD_BREAK` after a line that ends in a hard
+    break. As in CommonMark, a hard break after the last line is ignored, so a
+    trailing backslash there stays literal."""
+    kept = [line for line in lines if line.text]
+    parts: list[str] = []
+    for line in kept[:-1]:
+        parts.append(line.text + " " if line.broken is None else line.broken + _HARD_BREAK)
+    if kept:
+        parts.append(kept[-1].text)
+    return "".join(parts)
+
+
+def _source_line(text: str, raw: str) -> _Line:
+    """Strip `text`, a part of the source line `raw`, and note a hard break at the end of `raw`."""
+    text = text.strip()
+    if raw.endswith("  "):
+        return _Line(text, text)
+    if text.endswith("\\") and raw == raw.rstrip() and _is_escaped(raw, len(raw)):
+        return _Line(text, text[:-1].rstrip())
+    return _Line(text)
+
+
+def _strip_fence_indent(raw: str, indent: int) -> str:
+    """Drop up to `indent` leading spaces or tabs from a code line, as far as the fence was indented."""
+    pos = 0
+    while pos < min(indent, len(raw)) and raw[pos] in " \t":
+        pos += 1
+    return raw[pos:]
 
 
 def _split_indent(line: str) -> tuple[int, str]:
@@ -209,6 +310,11 @@ def _split_indent(line: str) -> tuple[int, str]:
 
 
 def _consume_markdown_line(renderer: _BlockRenderer, raw: str) -> None:
+    # Inside a code fence every line is code until the closing fence.
+    if renderer.fence is not None:
+        renderer.add_fence_line(raw)
+        return
+
     line = raw.rstrip()
     if not line.strip():
         renderer.flush_blocks()
@@ -219,14 +325,33 @@ def _consume_markdown_line(renderer: _BlockRenderer, raw: str) -> None:
         renderer.add_thematic_break()
         return
 
+    # A fence ends any open paragraph, list or blockquote, also when indented in a list.
+    if (match := _fence_opener(line)) is not None:
+        renderer.open_fence(match.group("fence"), len(match.group("indent")))
+        return
+
+    _consume_content_line(renderer, line, raw)
+
+
+def _fence_opener(line: str) -> re.Match[str] | None:
+    """Return the match of a code fence opener, if `line` is one."""
+    match = _FENCE_OPEN_RE.match(line)
+    if match is None or (match.group("fence")[0] == "`" and "`" in match.group("info")):
+        return None
+    return match
+
+
+def _consume_content_line(renderer: _BlockRenderer, line: str, raw: str) -> None:
+    """Consume a non-blank line that is no rule or code fence; `line` is `raw` without trailing whitespace."""
     if renderer.in_list:
         indent, body = _split_indent(line)
         if indent > 0:
-            if not _add_list_item(renderer, body, indent):
-                renderer.add_item_continuation(body)
+            if not _add_list_item(renderer, body, indent, raw):
+                renderer.add_item_continuation(_source_line(body, raw))
             return
 
-    if renderer.depth < _MAX_QUOTE_DEPTH and (match := _QUOTE_RE.match(line)) is not None:
+    # Matched on the raw line, so trailing spaces of a hard break reach the quote's content.
+    if renderer.depth < _MAX_QUOTE_DEPTH and (match := _QUOTE_RE.match(raw)) is not None:
         renderer.add_quote_line(match.group("text"))
         return
     # Any other line ends an open blockquote (no lazy continuation).
@@ -240,20 +365,21 @@ def _consume_markdown_line(renderer: _BlockRenderer, raw: str) -> None:
 
     if _UL_ITEM_RE.match(line) is not None or _OL_ITEM_RE.match(line) is not None:
         renderer.flush_paragraph()
-        _add_list_item(renderer, line, 0)
+        _add_list_item(renderer, line, 0, raw)
         return
 
     renderer.close_list()
-    renderer.add_paragraph_line(line)
+    renderer.add_paragraph_line(_source_line(line, raw))
 
 
-def _add_list_item(renderer: _BlockRenderer, body: str, indent: int) -> bool:
-    """Add `body` as a list item at `indent` if it is one; return whether it was."""
+def _add_list_item(renderer: _BlockRenderer, body: str, indent: int, raw: str) -> bool:
+    """Add `body` (from source line `raw`) as a list item at `indent` if it is one; return whether it was."""
     if (match := _UL_ITEM_RE.match(body)) is not None:
-        renderer.add_list_item("ul", indent, match.group("text").strip())
+        renderer.add_list_item("ul", indent, _source_line(match.group("text"), raw))
         return True
     if (match := _OL_ITEM_RE.match(body)) is not None:
-        renderer.add_list_item("ol", indent, match.group("text").strip(), start=_list_start(match.group("num")))
+        text = _source_line(match.group("text"), raw)
+        renderer.add_list_item("ol", indent, text, start=_list_start(match.group("num")))
         return True
     return False
 
@@ -279,6 +405,8 @@ class _InlineScan:
         self.text = text
         self._close_brackets: list[int] | None = None
         self._failed_from: dict[tuple[str, str], int] = {}
+        # `_link_span` results by start index, so an image's `!` and its `[` scan once.
+        self.link_spans: dict[int, tuple[int, int] | None] = {}
 
     def label_end(self, start: int) -> int | None:
         """Return the index of the first `]` at or after `start` that is not escaped."""
@@ -303,6 +431,11 @@ def _render_inline(text: str, *, allow_links: bool = True) -> str:
     scan = _InlineScan(text)
     idx = 0
     while idx < len(text):
+        if text[idx] == _HARD_BREAK:
+            # `<br />` rather than `<br>`: Wagtail's rich-text converter rejects an unclosed `<br>`.
+            out.append("<br />\n")
+            idx += 1
+            continue
         rendered = _try_render_inline_token(scan, idx, allow_links=allow_links)
         if rendered is None:
             out.append(html.escape(text[idx]))
@@ -324,6 +457,12 @@ def _try_render_inline_token(scan: _InlineScan, idx: int, *, allow_links: bool) 
         rendered = _try_render_autolink(text, idx, allow_links=allow_links)
     if rendered is None and allow_links:
         rendered = _try_render_link(scan, idx)
+    if rendered is None and allow_links and text.startswith("![", idx):
+        rendered = _try_render_link(scan, idx + 1, image=True)
+    if rendered is None:
+        rendered = _try_render_bare_url(text, idx, allow_links=allow_links)
+    if rendered is None:
+        rendered = _try_render_strikethrough(scan, idx, allow_links=allow_links)
     for marker in _EMPHASIS_MARKERS:
         for parser in (_try_render_triple, _try_render_strong, _try_render_em):
             if rendered is not None:
@@ -370,11 +509,14 @@ def _try_render_code(text: str, idx: int) -> tuple[str, int] | None:
     end = _code_span_end(text, idx)
     if end is None:
         return None
-    return f"<code>{html.escape(text[idx + 1 : end - 1])}</code>", end
+    # A hard break inside a code span is a plain line ending, which renders as a space.
+    code = text[idx + 1 : end - 1].replace(_HARD_BREAK, " ")
+    return f"<code>{html.escape(code)}</code>", end
 
 
 def _inline_token_end(scan: _InlineScan, idx: int) -> int | None:
-    """Return the index after a backslash escape, code span, autolink or link starting at `idx`.
+    """Return the index after a backslash escape, code span, autolink, link or bare
+    URL starting at `idx`.
 
     Emphasis scans jump over these tokens, so a `*` inside a URL or code span, or
     an escaped `\\*`, never closes emphasis.
@@ -387,6 +529,8 @@ def _inline_token_end(scan: _InlineScan, idx: int) -> int | None:
         end = idx + len(target) + 2
     if end is None and (span := _link_span(scan, idx)) is not None:
         end = span[1] + 1
+    if end is None:
+        end = _bare_url_end(text, idx)
     return end
 
 
@@ -467,13 +611,15 @@ def _link_span(scan: _InlineScan, idx: int) -> tuple[int, int] | None:
     text = scan.text
     if not text.startswith("[", idx):
         return None
+    if idx in scan.link_spans:
+        return scan.link_spans[idx]
     close = scan.label_end(idx + 1)
-    if close is None or close + 1 >= len(text) or text[close + 1] != "(":
-        return None
-    end = _find_link_destination_end(text, close + 2)
-    if end is None:
-        return None
-    return close, end
+    span = None
+    if close is not None and close + 1 < len(text) and text[close + 1] == "(":
+        end = _find_link_destination_end(text, close + 2)
+        span = None if end is None else (close, end)
+    scan.link_spans[idx] = span
+    return span
 
 
 # A `]` after an even number of backslashes (none counts), so it is not escaped.
@@ -488,7 +634,12 @@ def _is_escaped(text: str, pos: int) -> bool:
     return backslashes % 2 == 1
 
 
-def _try_render_link(scan: _InlineScan, idx: int) -> tuple[str, int] | None:
+def _try_render_link(scan: _InlineScan, idx: int, *, image: bool = False) -> tuple[str, int] | None:
+    """Render a link at `idx`; with `image`, the link part of an image after its `!`.
+
+    An image becomes a plain link whose text is the alt text (the URL when the alt
+    text is empty); it never renders an `<img>`.
+    """
     text = scan.text
     span = _link_span(scan, idx)
     if span is None:
@@ -498,6 +649,8 @@ def _try_render_link(scan: _InlineScan, idx: int) -> tuple[str, int] | None:
     url = _unescape(url)
     title = None if title is None else _unescape(title)
     label_html = _render_inline(text[idx + 1 : close], allow_links=False)
+    if image and not label_html.strip():
+        label_html = html.escape(url)
     if not _is_safe_url(url):
         # Render label text only, skip the dangerous link
         return label_html, end + 1
@@ -559,6 +712,99 @@ def _quoted_title_end(text: str, pos: int) -> int | None:
     if after >= len(text) or text[after] != ")":
         return None
     return quote_end + 1
+
+
+# GFM extended autolink: `http://` or `https://`, a domain character, then anything
+# up to whitespace or `<`; trailing punctuation is trimmed afterwards.
+_BARE_URL_RE = re.compile(r"(?i:https?)://[\w-][^\s<]*")
+# A bare URL starts at the start of the text, after whitespace or after one of these.
+_BARE_URL_PRECEDERS = frozenset("*_~([\"'„‚“‘«»‹›")
+# Punctuation at the end of a bare URL belongs to the sentence, not to the URL.
+_BARE_URL_TRAILING = frozenset("?!.,:;*_~'\"“”„‚‘’»«›‹")
+_BARE_URL_BRACKETS = {")": "(", "]": "["}
+
+
+def _bare_url_end(text: str, idx: int) -> int | None:
+    """Return the index after a bare `http(s)://` URL starting at `idx`, if one does.
+
+    As in GFM, trailing punctuation is not part of the URL, and neither is a
+    trailing `)` or `]` without a matching opener inside the URL.
+    """
+    if text[idx] not in "hH" or (idx > 0 and not text[idx - 1].isspace() and text[idx - 1] not in _BARE_URL_PRECEDERS):
+        return None
+    match = _BARE_URL_RE.match(text, idx)
+    if match is None:
+        return None
+    end = match.end()
+    unmatched = {
+        closer: text.count(closer, idx, end) - text.count(opener, idx, end)
+        for closer, opener in _BARE_URL_BRACKETS.items()
+    }
+    while end > idx:
+        char = text[end - 1]
+        if char in _BARE_URL_TRAILING:
+            end -= 1
+        elif char in unmatched and unmatched[char] > 0:
+            unmatched[char] -= 1
+            end -= 1
+        else:
+            break
+    # The domain must survive the trimming, so `https://_` is no URL.
+    return end if end > text.index("://", idx) + 3 else None
+
+
+def _try_render_bare_url(text: str, idx: int, *, allow_links: bool) -> tuple[str, int] | None:
+    """Link a bare `http(s)://` URL; where links are not allowed it stays text, consumed whole."""
+    end = _bare_url_end(text, idx)
+    if end is None:
+        return None
+    url = text[idx:end]
+    if not allow_links or not _is_safe_url(url):
+        return html.escape(url), end
+    return f'<a href="{html.escape(url, quote=True)}">{html.escape(url)}</a>', end
+
+
+def _try_render_strikethrough(scan: _InlineScan, idx: int, *, allow_links: bool) -> tuple[str, int] | None:
+    """Render `~~text~~` as `<s>`, which Wagtail's `strikethrough` feature keeps (it drops `<del>`).
+
+    The opener must be followed and the closer preceded by non-whitespace; a run of
+    one or of three or more `~` neither opens nor closes.
+    """
+    text = scan.text
+    if not text.startswith("~~", idx) or text.startswith("~~~", idx):
+        return None
+    if idx > 0 and text[idx - 1] == "~" and not _is_escaped(text, idx - 1):
+        return None
+    if idx + 2 >= len(text) or text[idx + 2].isspace():
+        return None
+    end = _find_strikethrough_closer(scan, idx + 2)
+    if end is None:
+        return None
+    return f"<s>{_render_inline(text[idx + 2 : end], allow_links=allow_links)}</s>", end + 2
+
+
+def _find_strikethrough_closer(scan: _InlineScan, start: int) -> int | None:
+    """Return the index of the `~~` run that closes strikethrough, outside escapes,
+    code spans, autolinks, links and bare URLs."""
+    text = scan.text
+    if scan.search_failed("strike", "~", start):
+        return None
+    pos = start
+    while pos < len(text):
+        if (token_end := _inline_token_end(scan, pos)) is not None:
+            pos = token_end
+            continue
+        if text[pos] == "~":
+            run_end = pos
+            while run_end < len(text) and text[run_end] == "~":
+                run_end += 1
+            if run_end - pos == 2 and not text[pos - 1].isspace():
+                return pos
+            pos = run_end
+            continue
+        pos += 1
+    scan.record_failed_search("strike", "~", start)
+    return None
 
 
 _EMPHASIS_MARKERS = ("*", "_")

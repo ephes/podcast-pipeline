@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Render the rest of the common shownote Markdown. Bare URLs such as `https://example.org/a` become links, as on GitHub, with only `http` and `https`; punctuation at the end and an unmatched `)` stay outside the link, and URLs in code or link text are not linked twice. Fenced code blocks (```` ``` ```` or `~~~`) render escaped as `<pre><code>` instead of broken inline code. A line ending in two spaces or a backslash keeps its line break as `<br />` instead of losing it or leaving the backslash. `![Alt](url)` becomes a link with the alt text instead of `!` before a link, and `~~weg~~` becomes `<s>weg</s>`. In the CMS draft, Wagtail turns a code block into inline code without line breaks, and keeps `<s>` only where the `strikethrough` feature is on.
+
+- Update the development-only lock entry filelock 4.2.11 -> 4.4.2 for its advisories; soupsieve 2.10 for Python 3.11.0-3.11.4 remains as documented.
+
 - Render more shownote Markdown. `---`, `***`, `___` and `* * *` become `<hr>` instead of a `<p>---</p>` paragraph or, for `* * *`, a list item. `> Zitat` lines become a `<blockquote>`, and `>>` nests. Backslash escapes such as `\*nicht kursiv\*` keep the character literal instead of leaving the backslash in front of an `<em>`. `__fett__` and `_kursiv_` render like their `*` forms, while underscores next to letters or digits, as in `snake_case_name` or `1_000`, stay literal.
 
 - Keep terminal fields that fit their limit whole: `terminal_text` no longer cuts a value that is exactly at or just under the limit, and a cut value never exceeds the limit. Format characters above U+FFFF are escaped as `\UNNNNNNNN` instead of an ambiguous five-digit `\u` sequence.

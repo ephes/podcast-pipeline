@@ -132,7 +132,11 @@ def test_markdown_link_ends_at_first_unmatched_close_paren() -> None:
 
 
 def test_markdown_link_with_unbalanced_open_paren_stays_plain_text() -> None:
-    assert _inline("[x](https://example.com/a_(b and more") == ("[x](https://example.com/a_(b and more")
+    # No link to the label; the URL after `(` is a bare URL and links on its own.
+    assert _inline("[x](https://example.com/a_(b and more") == (
+        '[x](<a href="https://example.com/a_(b">https://example.com/a_(b</a> and more'
+    )
+    assert _inline("[x](/a_(b and more") == "[x](/a_(b and more"
 
 
 def test_markdown_link_rejects_javascript_scheme_with_balanced_parens() -> None:
@@ -562,7 +566,7 @@ def test_markdown_underscore_emphasis() -> None:
 def test_markdown_intraword_underscores_stay_literal() -> None:
     assert _inline("snake_case_name foo_bar_ 1_000_000 _ a _") == "snake_case_name foo_bar_ 1_000_000 _ a _"
     assert _inline("_foo_bar_") == "<em>foo_bar</em>"
-    assert _inline("https://x.example/a_b_c") == "https://x.example/a_b_c"
+    assert _inline("https://x.example/a_b_c") == '<a href="https://x.example/a_b_c">https://x.example/a_b_c</a>'
 
 
 def test_markdown_underscore_emphasis_skips_links_and_code() -> None:
@@ -598,6 +602,134 @@ def test_markdown_url_with_underscores_stays_whole_as_autolink() -> None:
     ],
 )
 def test_markdown_long_underscore_and_bracket_runs_render_quickly(markdown: str) -> None:
+    started = time.perf_counter()
+    markdown_to_deterministic_html(markdown)
+    assert time.perf_counter() - started < 5
+
+
+def test_markdown_bare_urls_become_links_without_trailing_punctuation() -> None:
+    assert _inline("Siehe https://example.org/a.") == (
+        'Siehe <a href="https://example.org/a">https://example.org/a</a>.'
+    )
+    assert _inline("https://x.org/a?b=1, weiter: http://y.org!") == (
+        '<a href="https://x.org/a?b=1">https://x.org/a?b=1</a>, weiter: <a href="http://y.org">http://y.org</a>!'
+    )
+    assert _inline("„https://x.org/z“") == '„<a href="https://x.org/z">https://x.org/z</a>“'
+
+
+def test_markdown_bare_url_keeps_balanced_parentheses() -> None:
+    url = "https://en.wikipedia.org/wiki/Python_(programming_language)"
+    assert _inline(f"({url})") == f'(<a href="{url}">{url}</a>)'
+    assert _inline("Mehr unter https://x.org/a)") == 'Mehr unter <a href="https://x.org/a">https://x.org/a</a>)'
+
+
+def test_markdown_bare_urls_in_code_and_links_are_not_linked_twice() -> None:
+    assert _inline("`https://code.org`") == "<code>https://code.org</code>"
+    assert _inline("[Mehr https://in.label](https://x.org)") == '<a href="https://x.org">Mehr https://in.label</a>'
+    assert _inline("[https://x.org](https://x.org)") == '<a href="https://x.org">https://x.org</a>'
+    assert _inline("<https://auto.org>") == '<a href="https://auto.org">https://auto.org</a>'
+
+
+def test_markdown_bare_url_needs_http_scheme_and_word_boundary() -> None:
+    assert _inline("javascript:alert(1) data:text/html,x ftp://x.org") == (
+        "javascript:alert(1) data:text/html,x ftp://x.org"
+    )
+    assert _inline("xhttps://nope.org https://_ https://") == "xhttps://nope.org https://_ https://"
+
+
+def test_markdown_bare_url_inside_emphasis_keeps_the_closer() -> None:
+    assert _inline("*https://em.org* und **https://strong.org**") == (
+        '<em><a href="https://em.org">https://em.org</a></em> und '
+        '<strong><a href="https://strong.org">https://strong.org</a></strong>'
+    )
+    assert _inline("_a https://x.org/b_c_ d_") == '<em>a <a href="https://x.org/b_c">https://x.org/b_c</a></em> d_'
+
+
+def test_markdown_fenced_code_renders_escaped_pre_block() -> None:
+    markdown = "Vorher\n```python\nx = 1 < 2 *nicht*\n\n  [a](b) `c`\n```\nNachher\n"
+    assert markdown_to_deterministic_html(markdown) == (
+        "<p>Vorher</p>\n<pre><code>x = 1 &lt; 2 *nicht*\n\n  [a](b) `c`\n</code></pre>\n<p>Nachher</p>\n"
+    )
+
+
+def test_markdown_tilde_fence_closes_only_on_a_long_enough_run() -> None:
+    assert markdown_to_deterministic_html("~~~~\n~~~\n```\n~~~~~\nweiter\n") == (
+        "<pre><code>~~~\n```\n</code></pre>\n<p>weiter</p>\n"
+    )
+
+
+def test_markdown_unclosed_fence_runs_to_the_end() -> None:
+    assert markdown_to_deterministic_html("```\ncode\n# kein Titel\n") == (
+        "<pre><code>code\n# kein Titel\n</code></pre>\n"
+    )
+
+
+def test_markdown_backtick_fence_info_with_backtick_is_no_fence() -> None:
+    assert _inline("``` a`b") == "<code></code><code> a</code>b"
+
+
+def test_markdown_fence_in_quote_and_list() -> None:
+    assert markdown_to_deterministic_html("> ```\n> *q*\n> ```\n") == (
+        "<blockquote>\n<pre><code>*q*\n</code></pre>\n</blockquote>\n"
+    )
+    # An indented fence in a list ends the list; its indentation is removed from the code lines.
+    assert markdown_to_deterministic_html("- item\n  ```\n  code\n    more\n  ```\n- next\n") == (
+        "<ul>\n<li>item</li>\n</ul>\n<pre><code>code\n  more\n</code></pre>\n<ul>\n<li>next</li>\n</ul>\n"
+    )
+
+
+def test_markdown_hard_line_breaks_render_br() -> None:
+    assert markdown_to_deterministic_html("eins  \nzwei\\\ndrei\n") == "<p>eins<br />\nzwei<br />\ndrei</p>\n"
+    assert markdown_to_deterministic_html("- a  \n  b\n- c\\\n  d\n") == (
+        "<ul>\n<li>a<br />\nb</li>\n<li>c<br />\nd</li>\n</ul>\n"
+    )
+    assert markdown_to_deterministic_html("> a  \n> b\n") == "<blockquote>\n<p>a<br />\nb</p>\n</blockquote>\n"
+
+
+def test_markdown_hard_break_is_ignored_at_the_end_of_a_block() -> None:
+    assert _inline("ende\\") == "ende\\"
+    assert _inline("ende  ") == "ende"
+    # A backslash before trailing spaces stays literal; the spaces make the break.
+    assert markdown_to_deterministic_html("a\\  \nb\n") == "<p>a\\<br />\nb</p>\n"
+    assert markdown_to_deterministic_html("a\\\\\nb\n") == "<p>a\\ b</p>\n"
+
+
+def test_markdown_hard_break_in_code_span_is_a_space() -> None:
+    assert _inline("a `x  \ny` b") == "a <code>x y</code> b"
+
+
+def test_markdown_image_becomes_link_with_alt_text() -> None:
+    assert _inline('![Alt *x*](https://img.org/a.png "T")') == (
+        '<a href="https://img.org/a.png" title="T">Alt <em>x</em></a>'
+    )
+    assert _inline("![](https://img.org/b.png)") == '<a href="https://img.org/b.png">https://img.org/b.png</a>'
+    assert _inline("![x](javascript:alert(1))") == "x"
+    assert _inline("\\![x](/p)") == '!<a href="/p">x</a>'
+
+
+def test_markdown_strikethrough_renders_s() -> None:
+    assert _inline("~~weg~~ bleibt") == "<s>weg</s> bleibt"
+    assert _inline("~~*a* [b](/c)~~") == '<s><em>a</em> <a href="/c">b</a></s>'
+
+
+def test_markdown_strikethrough_needs_double_tildes_next_to_text() -> None:
+    assert _inline("~nein~ ~~~nein~~~ ~~ nein~~ ~~nein ~~") == "~nein~ ~~~nein~~~ ~~ nein~~ ~~nein ~~"
+    assert _inline("\\~~nein~~") == "~~nein~~"
+    assert _inline("~~`a~~`~~") == "<s><code>a~~</code></s>"
+
+
+@pytest.mark.parametrize(
+    "markdown",
+    [
+        "*a " + " https://x.org/" * 50_000,
+        "https://x.org/" + ")" * 200_000,
+        "~~a " * 50_000,
+        "~~ *a https://x.org/~~ " * 20_000,
+        "a\\\n" * 50_000,
+        "```\n" + "x\n" * 100_000,
+    ],
+)
+def test_markdown_bare_urls_strikethrough_and_breaks_render_quickly(markdown: str) -> None:
     started = time.perf_counter()
     markdown_to_deterministic_html(markdown)
     assert time.perf_counter() - started < 5
