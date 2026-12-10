@@ -716,15 +716,17 @@ Bare URLs such as `https://example.org/a` become links, as on GitHub: only `http
 line, after whitespace or after `*`, `_`, `~`, `(`, `[` or a quote. Punctuation at the end (`?!.,:;*_~` and quotes) and a
 closing `)` or `]` without its opener in the URL stay outside the link, so `(siehe https://x.example/a).` and
 `https://en.wikipedia.org/wiki/Python_(programming_language)` both link the right URL. A URL that really ends in such a
-character, such as `https://x.example/_pfad_`, needs an autolink (`<https://x.example/_pfad_>`). URLs in code spans
-and in link text stay text. An image `![Alt](https://x.example/bild.png)` becomes a link with the alt text (the URL
-when the alt text is empty); the HTML never embeds images. `~~weg~~` becomes `<s>weg</s>`.
+character, such as `https://x.example/_pfad_`, needs an autolink (`<https://x.example/_pfad_>`) or an escaped last
+character (`_pfad\_`). A backtick ends a bare URL. URLs in code spans and in link text stay text. An image
+`![Alt](https://x.example/bild.png)` becomes a link with the alt text (the URL when the alt text is empty); the HTML
+never embeds images. `~~weg~~` becomes `<s>weg</s>`.
 
 A line of three or more backticks or tildes opens a code block that a line of at least as many of the same character
 closes (or the end of the text). Its lines render escaped in `<pre><code>`, so `*`, `[` or `<` inside stay as
-written; the language after the opening fence is dropped. A fence also ends an open list, even when it is indented
-under an item. A line ending in two spaces or a backslash continues after a line break (`<br />`) in paragraphs,
-list items and quotes; at the end of a paragraph the backslash stays.
+written; the language after the opening fence is dropped. A fence indented under a list item, or right after its
+marker (`` - ```bash ``), stays in that item; an unindented fence ends the list. A line ending in two spaces or a
+backslash continues after a line break (`<br />`) in paragraphs, list items and quotes; at the end of a paragraph the
+backslash stays.
 
 In the CMS draft, Wagtail's rich-text editor keeps only what its configured features allow: a code block arrives as
 inline code in a paragraph and loses its line breaks, and `<s>` survives only when the site enables the

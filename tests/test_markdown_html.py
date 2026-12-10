@@ -630,6 +630,18 @@ def test_markdown_bare_urls_in_code_and_links_are_not_linked_twice() -> None:
     assert _inline("<https://auto.org>") == '<a href="https://auto.org">https://auto.org</a>'
 
 
+def test_markdown_bare_url_resolves_escapes_and_leaves_labels_alone() -> None:
+    assert _inline("https://x.example/a\\_b") == '<a href="https://x.example/a_b">https://x.example/a_b</a>'
+    assert _inline("https://x.example/a\\_") == '<a href="https://x.example/a_">https://x.example/a_</a>'
+    assert _inline("[https://x.example/a\\_b](/p)") == '<a href="/p">https://x.example/a_b</a>'
+
+
+def test_markdown_bare_url_ends_before_a_code_span() -> None:
+    assert _inline("https://x.example/`code`") == (
+        '<a href="https://x.example/">https://x.example/</a><code>code</code>'
+    )
+
+
 def test_markdown_bare_url_needs_http_scheme_and_word_boundary() -> None:
     assert _inline("javascript:alert(1) data:text/html,x ftp://x.org") == (
         "javascript:alert(1) data:text/html,x ftp://x.org"
@@ -672,9 +684,22 @@ def test_markdown_fence_in_quote_and_list() -> None:
     assert markdown_to_deterministic_html("> ```\n> *q*\n> ```\n") == (
         "<blockquote>\n<pre><code>*q*\n</code></pre>\n</blockquote>\n"
     )
-    # An indented fence in a list ends the list; its indentation is removed from the code lines.
-    assert markdown_to_deterministic_html("- item\n  ```\n  code\n    more\n  ```\n- next\n") == (
-        "<ul>\n<li>item</li>\n</ul>\n<pre><code>code\n  more\n</code></pre>\n<ul>\n<li>next</li>\n</ul>\n"
+    # An indented fence belongs to the item; its indentation is removed from the code lines.
+    assert markdown_to_deterministic_html("- item\n  ```\n  code\n    more\n  ```\n  after\n- next\n") == (
+        "<ul>\n<li>item\n<pre><code>code\n  more\n</code></pre>\nafter\n</li>\n<li>next</li>\n</ul>\n"
+    )
+    # An unindented fence ends the list.
+    assert markdown_to_deterministic_html("- item\n```\ncode\n```\n") == (
+        "<ul>\n<li>item</li>\n</ul>\n<pre><code>code\n</code></pre>\n"
+    )
+
+
+def test_markdown_fence_right_after_list_marker_stays_in_the_item() -> None:
+    assert markdown_to_deterministic_html("- ```\n  code\n  ```\n- next\n") == (
+        "<ul>\n<li>\n<pre><code>code\n</code></pre>\n</li>\n<li>next</li>\n</ul>\n"
+    )
+    assert markdown_to_deterministic_html("- a\n  1. ~~~py\n     deep\n     ~~~\n  2. b\n") == (
+        "<ul>\n<li>a\n<ol>\n<li>\n<pre><code>deep\n</code></pre>\n</li>\n<li>b</li>\n</ol>\n</li>\n</ul>\n"
     )
 
 
@@ -690,12 +715,13 @@ def test_markdown_hard_break_is_ignored_at_the_end_of_a_block() -> None:
     assert _inline("ende\\") == "ende\\"
     assert _inline("ende  ") == "ende"
     # A backslash before trailing spaces stays literal; the spaces make the break.
-    assert markdown_to_deterministic_html("a\\  \nb\n") == "<p>a\\<br />\nb</p>\n"
+    assert markdown_to_deterministic_html("a\\  \nb\n") == "<p>a\\ <br />\nb</p>\n"
     assert markdown_to_deterministic_html("a\\\\\nb\n") == "<p>a\\ b</p>\n"
 
 
 def test_markdown_hard_break_in_code_span_is_a_space() -> None:
     assert _inline("a `x  \ny` b") == "a <code>x y</code> b"
+    assert _inline("a `x\\\ny` b") == "a <code>x\\ y</code> b"
 
 
 def test_markdown_image_becomes_link_with_alt_text() -> None:

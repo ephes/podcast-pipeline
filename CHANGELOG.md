@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Render the rest of the common shownote Markdown. Bare URLs such as `https://example.org/a` become links, as on GitHub, with only `http` and `https`; punctuation at the end and an unmatched `)` stay outside the link, and URLs in code or link text are not linked twice. Fenced code blocks (```` ``` ```` or `~~~`) render escaped as `<pre><code>` instead of broken inline code. A line ending in two spaces or a backslash keeps its line break as `<br />` instead of losing it or leaving the backslash. `![Alt](url)` becomes a link with the alt text instead of `!` before a link, and `~~weg~~` becomes `<s>weg</s>`. In the CMS draft, Wagtail turns a code block into inline code without line breaks, and keeps `<s>` only where the `strikethrough` feature is on.
+- Render the rest of the common shownote Markdown. Bare URLs such as `https://example.org/a` become links, as on GitHub, with only `http` and `https`; punctuation at the end and an unmatched `)` stay outside the link, and URLs in code or link text are not linked twice. Fenced code blocks (```` ``` ```` or `~~~`) render escaped as `<pre><code>` instead of broken inline code, also inside list items. A line ending in two spaces or a backslash keeps its line break as `<br />` instead of losing it or leaving the backslash. `![Alt](url)` becomes a link with the alt text instead of `!` before a link, and `~~weg~~` becomes `<s>weg</s>`. In the CMS draft, Wagtail turns a code block into inline code without line breaks, and keeps `<s>` only where the `strikethrough` feature is on.
 
 - Update the development-only lock entry filelock 4.2.11 -> 4.4.2 for its advisories; soupsieve 2.10 for Python 3.11.0-3.11.4 remains as documented.
 
