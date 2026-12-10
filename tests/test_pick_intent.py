@@ -247,8 +247,9 @@ def test_single_candidate_still_selects_without_prompt(tmp_path: Path) -> None:
         ("日" * 400, "80", ["日" * 40] * 8),
         ("a" * 400, "40", ["a" * 40] * 8),
         ("日" + "a" * 77 + "e\u0301" + "b" * 10, "80", ["日" + "a" * 77 + "e\u0301", "b" * 10]),
+        ("a" * 39 + "\u2764\ufe0f" + "b", "40", ["a" * 39 + "\u2764\ufe0f", "b"]),
     ],
-    ids=["wide", "narrow-terminal", "combining-mark"],
+    ids=["wide", "narrow-terminal", "combining-mark", "variation-selector"],
 )
 def test_view_rows_fit_the_terminal_width(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content: str, columns: str, rows: list[str]

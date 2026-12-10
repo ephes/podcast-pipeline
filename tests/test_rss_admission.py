@@ -290,3 +290,21 @@ def test_directory_snapshot_is_refused(tmp_path: Path) -> None:
             limit=1,
             timeout_seconds=2,
         )
+
+
+def test_snapshot_path_equal_to_output_is_refused_before_it_exists(tmp_path: Path) -> None:
+    snapshot = tmp_path / "feed.xml"
+    with pytest.raises(typer.BadParameter, match="different files"):
+        run_rss_examples(
+            feed_file=snapshot,
+            feed_url="https://feed.test/rss",
+            output=tmp_path / "." / "feed.xml",
+            limit=1,
+            timeout_seconds=2,
+        )
+    assert not snapshot.exists()
+
+
+def test_read_rss_examples_rejects_nonpositive_limit(tmp_path: Path) -> None:
+    with pytest.raises(ValueError, match="limit must be >= 1"):
+        rss.read_rss_examples(tmp_path / "missing.xml", feed_url="https://feed.test/rss", limit=0)

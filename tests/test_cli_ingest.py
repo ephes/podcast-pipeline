@@ -169,3 +169,28 @@ def test_cli_ingest_no_matches_preserves_yaml_bytes(tmp_path: Path) -> None:
     assert str(media.resolve()) in str(error.value)
     assert "*.wav" in str(error.value)
     assert store.layout.episode_yaml.read_bytes() == before
+
+
+def test_reingest_saved_symlink_does_not_hide_the_target_entry(tmp_path: Path) -> None:
+    store = EpisodeWorkspaceStore(tmp_path / "workspace")
+    media = tmp_path / "media"
+    media.mkdir()
+    (media / "B.flac").touch()
+    (media / "A.flac").symlink_to(media / "B.flac")
+    store.write_episode_yaml(
+        {
+            "episode_id": "ep_001",
+            "tracks": [
+                {"path": "A.flac", "track_id": "alias", "label": "Alias"},
+                {"path": "./B.flac", "track_id": "host", "label": "Host"},
+            ],
+        }
+    )
+
+    run_ingest(workspace=store.layout.root, reaper_media_dir=media, tracks_glob="*.flac")
+
+    tracks = store.read_episode_yaml()["tracks"]
+    assert [(t["path"], t["track_id"], t["label"]) for t in tracks] == [
+        ("A.flac", "alias", "Alias"),
+        ("B.flac", "host", "Host"),
+    ]

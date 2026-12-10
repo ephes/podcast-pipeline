@@ -163,6 +163,9 @@ def fetch_rss_examples(
 
 
 def read_rss_examples(path: Path, *, feed_url: str, limit: int, charset: str | None = None) -> list[RssEpisodeExample]:
+    if limit < 1:
+        raise ValueError("limit must be >= 1")
+    safe_rss_source(feed_url)
     try:
         # O_NONBLOCK keeps a FIFO swapped in for the snapshot from blocking the open.
         fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)

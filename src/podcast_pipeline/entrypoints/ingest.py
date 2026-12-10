@@ -67,15 +67,19 @@ def _index_existing_tracks(raw_tracks: object, media_dir: Path) -> dict[str, dic
         return {}
 
     media_dir = media_dir.resolve()
+    entries = [entry for entry in raw_tracks if isinstance(entry, dict)]
     mapping: dict[str, dict[str, Any]] = {}
-    for entry in raw_tracks:
-        if not isinstance(entry, dict):
-            continue
+    # Saved paths (also lexically normalized) win over resolved-path keys, so a saved
+    # symlink cannot hide the entry of the file it points to.
+    for entry in entries:
+        lexical = _lexical_track_path(entry.get("path"), media_dir)
+        if lexical is not None:
+            mapping.setdefault(lexical, entry)
+    for entry in entries:
         raw_path = entry.get("path")
         if not isinstance(raw_path, str) or not raw_path.strip():
             continue
-        raw_path = raw_path.strip()
-        for key in _track_path_keys(raw_path, media_dir):
+        for key in _track_path_keys(raw_path.strip(), media_dir):
             mapping.setdefault(key, entry)
     return mapping
 

@@ -129,9 +129,11 @@ _VIEW_ROWS = 8
 
 
 def _cell_width(shown: str) -> int:
-    # Combining marks join the previous character; wide East Asian characters take two cells.
+    # Marks (combining accents, variation selectors) join the previous character;
+    # wide East Asian characters take two cells.
     return sum(
-        0 if unicodedata.combining(char) else 2 if unicodedata.east_asian_width(char) in "WF" else 1 for char in shown
+        0 if unicodedata.category(char) in {"Mn", "Me"} else 2 if unicodedata.east_asian_width(char) in "WF" else 1
+        for char in shown
     )
 
 

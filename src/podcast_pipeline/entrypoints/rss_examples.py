@@ -37,7 +37,9 @@ def run_rss_examples(
         else:
             feed_file = feed_file.expanduser()
             output = output.expanduser()
-            if output.exists() and feed_file.exists() and feed_file.samefile(output):
+            # Compare resolved paths even when neither file exists yet, and file identity when both do.
+            same_path = feed_file.resolve() == output.resolve()
+            if same_path or (output.exists() and feed_file.exists() and feed_file.samefile(output)):
                 raise RssExamplesError("RSS input and output must be different files.")
             examples = read_rss_examples(feed_file, feed_url=feed_url, limit=limit, charset=feed_charset)
         written = write_rss_examples_jsonl(examples=examples, output_path=output)
