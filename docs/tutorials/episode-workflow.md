@@ -726,7 +726,8 @@ A source can be defined once and linked with different labels:
 Put each definition on its own line at document level. After a paragraph, leave a blank line before
 the first definition. Definitions can also precede their uses. The first definition wins, IDs ignore
 case, and the title is optional. Escape literal brackets and backticks in IDs with a backslash.
-A target can be wrapped in angle brackets, as in `[docs]: <https://example.org/guide>`.
+A target can be wrapped in angle brackets, as in `[docs]: <https://example.org/guide>`. A line with an
+unclosed or stray angle bracket stays visible text and does not claim the ID.
 Definitions disappear from the HTML. Unknown references keep their brackets, and a disallowed URL
 scheme leaves the label as text. Fenced code preserves the original Markdown.
 

@@ -416,10 +416,21 @@ def _consume_content_line(renderer: _BlockRenderer, line: str, raw: str) -> None
     ):
         key = _reference_key(definition)
         destination = definition["destination"]
-        if key and (not any(c.isspace() for c in destination) or _LINK_TITLE_RE.fullmatch(destination)):
+        if key and _is_definition_destination(destination):
             renderer.references.setdefault(key, destination)
             return
     renderer.add_paragraph_line(_source_line(line, raw))
+
+
+def _is_definition_destination(destination: str) -> bool:
+    """A URL without whitespace, optionally in `<…>`, then an optional quoted title."""
+    if any(c.isspace() for c in destination) and not _LINK_TITLE_RE.fullmatch(destination):
+        return False
+    url, _ = _split_link_title(destination)
+    if url.startswith("<") or url.endswith(">"):
+        # A malformed bracketed URL stays text and reserves no ID.
+        return len(url) > 2 and url.startswith("<") and url.endswith(">") and not any(c in "<>" for c in url[1:-1])
+    return True
 
 
 def _add_list_item(renderer: _BlockRenderer, body: str, indent: int, raw: str) -> bool:
@@ -661,7 +672,9 @@ def _inline_token_end(scan: _InlineScan, idx: int) -> int | None:
     if end is None and (target := _autolink_target(text, idx)) is not None:
         end = idx + len(target) + 2
     if end is None and (span := _link_span(scan, idx)) is not None:
-        end = span[1] + 1
+        # A link label renders nested reference links as text, so emphasis may close inside them.
+        if scan.allow_links or text[span[0] + 1] != "[":
+            end = span[1] + 1
     if end is None and scan.allow_links:
         end = _bare_url_end(text, idx)
     return end

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import html
 import time
 
 import pytest
@@ -986,3 +987,22 @@ def test_definition_cannot_interrupt_code_after_a_reference(before: bool) -> Non
     assert markdown_to_deterministic_html("\n\n".join(blocks)) == (
         '<p><a href="/r">A</a>(/url<code> [hidden]: /hidden end</code>) [Other][hidden]</p>\n'
     )
+
+
+@pytest.mark.parametrize("malformed", ["<./incomplete", "./incomplete>", "<>", "<./a<b>"])
+def test_malformed_bracketed_definition_stays_text_and_reserves_no_id(malformed: str) -> None:
+    assert _render("[Source][docs]", "", f"[docs]: {malformed}", "", "[docs]: ./guide") == (
+        f'<p><a href="./guide">Source</a></p>\n<p>[docs]: {html.escape(malformed, quote=False)}</p>\n'
+    )
+
+
+def test_bracketed_definition_destination_drops_its_brackets() -> None:
+    assert _render("[Source][docs]", "", '[docs]: <./guide> "Guide"') == (
+        '<p><a href="./guide" title="Guide">Source</a></p>\n'
+    )
+
+
+def test_emphasis_closes_inside_a_reference_link_nested_in_a_label() -> None:
+    expected = '<p><a href="/outer">Read <em>the [note</em>][note] first</a></p>\n'
+    assert _render("[Read *the [note*][note] first][outer]", "", "[outer]: /outer") == expected
+    assert _render("[Read *the [note*][note] first][outer]", "", "[outer]: /outer", "[note]: /other") == expected
