@@ -475,10 +475,20 @@ def _after_html_start(text: str, tag: str, pos: int) -> int:
     return pos
 
 
+def _child_namespace(parent: str, tag: str) -> str:
+    if parent == "html" and tag in {"svg", "math"}:
+        return tag
+    if parent == "svg" and tag in {"foreignobject", "desc", "title"}:
+        return "html"
+    if parent == "math" and tag in {"mi", "mo", "mn", "ms", "mtext"}:
+        return "html"
+    return parent
+
+
 def _source_tags(text: str, *, xml_elements: bool) -> Iterator[tuple[str, int, int]]:
     """Yield tag offsets, skipping declarations and the bodies of HTML raw-text elements."""
     pos = 0
-    foreign_roots: list[str] = []
+    contexts = [("", "xml" if xml_elements else "html")]
     while match := _TAG_OPEN.search(text, pos):
         pos = match.end()
         if match[1] is None:
@@ -488,15 +498,16 @@ def _source_tags(text: str, *, xml_elements: bool) -> Iterator[tuple[str, int, i
         if tag_end is None:
             break
         pos = tag_end.end()
-        foreign_root = tag in {"svg", "math"}
-        if tag_end[1] and (xml_elements or foreign_roots or foreign_root):
+        closing_tag, namespace = contexts[-1]
+        child_namespace = _child_namespace(namespace, tag)
+        if tag_end[1] and (namespace != "html" or child_namespace != "html"):
             continue
-        if foreign_root:
-            foreign_roots.append("/" + tag)
-        elif foreign_roots and tag == foreign_roots[-1]:
-            foreign_roots.pop()
         yield tag, match.start(), pos
-        if not (xml_elements or foreign_roots):
+        if tag == closing_tag:
+            contexts.pop()
+        elif child_namespace != namespace:
+            contexts.append(("/" + tag, child_namespace))
+        elif namespace == "html":
             pos = _after_html_start(text, tag, pos)
 
 

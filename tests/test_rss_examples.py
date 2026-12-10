@@ -227,6 +227,11 @@ def test_empty_xml_pre_only_protects_its_own_content() -> None:
     assert example.description_html == "<pre /> after"
 
 
+def test_pre_spans_html_inside_svg_foreign_object() -> None:
+    block = "<pre><svg><foreignObject><textarea>literal </pre></textarea></foreignObject></svg>    code</pre>"
+    assert normalize_html(f"{block}   after") == f"{block} after"
+
+
 def test_unclosed_pre_preserves_trailing_whitespace() -> None:
     assert normalize_html("  Code   follows <pre>    x\n\n\n") == "Code follows <pre>    x\n\n\n"
 
