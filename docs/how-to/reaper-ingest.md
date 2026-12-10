@@ -48,7 +48,9 @@ Details:
 - `tracks[].path` is stored relative to `sources.reaper_media_dir`; the audio stays in place.
 - `track_id` values are stable for a given path and must match `^[a-z][a-z0-9_]*$`.
 - The ingest heuristics convert filenames like `Ada-02.flac` into `track_id: ada_02` and `label: Ada 2`.
-- If you re-run ingest, existing `track_id`, `label`, and `role` values for matching paths are preserved.
+- On re-import, matching tracks keep their valid IDs, labels, roles and custom fields. If a new
+  filename generates an ID already in use, it gets the first free suffix starting at `_02`.
+  If two matching tracks already share an ID, the first in path order keeps it.
 - Without an explicit `auphonic.tracks` list, `podcast produce` sends these tracks to Auphonic as the stems of a
   multitrack production (tracks with a `mix`/`master`/`final`/`mixdown` role are skipped). Auphonic needs per-speaker
   stems that are synced, the same length and trimmed as in the project, so ingest the stems you exported from
