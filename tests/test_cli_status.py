@@ -298,3 +298,17 @@ def test_status_refuses_redirected_summary_directory(tmp_path: Path) -> None:
     assert "summaries/episode: inconsistent (summaries/episode is not a regular workspace directory)" in result.output
     assert "Replace `summaries/episode` with a regular directory inside the workspace" in result.output
     assert f"podcast draft --workspace {workspace}` to regenerate the episode summary." in result.output
+
+
+@pytest.mark.parametrize("redirected", ["summaries", "transcript"])
+def test_status_names_redirected_parent_before_probing_children(tmp_path: Path, redirected: str) -> None:
+    workspace = tmp_path / "episode"
+    workspace.mkdir()
+    (tmp_path / "outside").mkdir()
+    (workspace / redirected).symlink_to(tmp_path / "outside", target_is_directory=True)
+
+    result = CliRunner().invoke(app, ["status", "--workspace", str(workspace)])
+    assert result.exit_code == 0, result.output
+    assert f"summaries/episode: inconsistent ({redirected} is not a regular workspace directory)" in result.output
+    assert f"Replace `{redirected}` with a regular directory inside the workspace" in result.output
+    assert not (tmp_path / "outside" / "episode").exists()

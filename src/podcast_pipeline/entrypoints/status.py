@@ -418,8 +418,9 @@ def _episode_summary_check(layout: EpisodeWorkspaceLayout, inspection: _Inspecti
     regenerate = "Run `podcast draft --workspace {workspace}` to regenerate the episode summary."
     for directory in (layout.episode_summary_dir, layout.transcript_chunks_dir):
         # The draft loader follows a redirected directory that status refuses, so regenerating would not help.
-        if os.path.lexists(directory) and not inspection._is_real_directory(directory):
-            label = directory.relative_to(layout.root).as_posix()
+        redirected = _first_redirected_component(layout.root, directory)
+        if redirected is not None:
+            label = redirected.relative_to(layout.root).as_posix()
             return (
                 f"inconsistent ({label} is not a regular workspace directory)",
                 f"Replace `{label}` with a regular directory inside the workspace, then run"
@@ -441,6 +442,20 @@ def _episode_summary_check(layout: EpisodeWorkspaceLayout, inspection: _Inspecti
     ):
         return "inconsistent (completion receipt missing or artifacts do not match)", regenerate
     return "missing", regenerate
+
+
+def _first_redirected_component(root: Path, directory: Path) -> Path | None:
+    """Return the first existing component below root that is not a real directory, checked root-first."""
+    current = root
+    for part in directory.relative_to(root).parts:
+        current /= part
+        try:
+            mode = current.lstat().st_mode
+        except FileNotFoundError:
+            return None
+        if not stat.S_ISDIR(mode):
+            return current
+    return None
 
 
 def _chunk_checks(layout: EpisodeWorkspaceLayout, inspection: _Inspection) -> list[str]:
