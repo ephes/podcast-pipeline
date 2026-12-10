@@ -731,6 +731,10 @@ character (`_pfad\_`). A backtick ends a bare URL. URLs in code spans and in lin
 `![Alt](https://x.example/bild.png)` becomes a link with the alt text (the URL when the alt text is empty); the HTML
 never embeds images. `~~weg~~` becomes `<s>weg</s>`.
 
+For inline code, use the same number of backticks at both ends. For example, enclosing `` a`b `` in double
+backticks preserves the single backtick. Stars and link syntax inside stay literal, and a line break within the
+span becomes a space. An unmatched run stays visible.
+
 A line of three or more backticks or tildes opens a code block that a line of at least as many of the same character
 closes (or the end of the text). Its lines render escaped in `<pre><code>`, so `*`, `[` or `<` inside stay as
 written; the language after the opening fence is dropped. A fence indented under a list item, or right after its

@@ -75,7 +75,8 @@ def markdown_to_deterministic_html(markdown_text: str) -> str:
       when the alt text is empty), never an `<img>`
     - Links and autolinks only accept `http`, `https`, `mailto` and relative
       URLs; any other scheme renders as plain text
-    - Inline code: `` `code` ``
+    - Inline code: matching backtick runs of equal length enclose literal text.
+      Other run lengths inside are preserved. Unmatched runs render as text.
     - Backslash escapes: `\\` before ASCII punctuation keeps that character
       literal, so `\\*not em\\*`, `\\_`, `\\[` and `\\`` render as text; escapes
       also work in link labels, URLs and titles, but not in code spans or autolinks
@@ -427,6 +428,9 @@ def _list_start(num: str) -> str:
     return "".join(str(int(digit)) for digit in num).lstrip("0") or "0"
 
 
+_BACKTICK_RUN_RE = re.compile(r"`+")
+
+
 class _InlineScan:
     """Scan state for one `_render_inline` call; it is dropped when the call returns.
 
@@ -439,10 +443,26 @@ class _InlineScan:
         self.text = text
         # False in link labels: bare URLs are no tokens there, also for closer scans.
         self.allow_links = allow_links
+        self._backticks_by_length: dict[int, list[int]] | None = None
         self._close_brackets: list[int] | None = None
         self._failed_from: dict[tuple[str, str], int] = {}
         # `_link_span` results by start index, so an image's `!` and its `[` scan once.
         self.link_spans: dict[int, tuple[int, int] | None] = {}
+
+    def backtick_token(self, idx: int) -> tuple[int, int] | None:
+        """Return delimiter width and token end, consuming an unmatched opener whole."""
+        opener = _BACKTICK_RUN_RE.match(self.text, idx)
+        if opener is None:
+            return None
+        if self._backticks_by_length is None:
+            self._backticks_by_length = {}
+            for run in _BACKTICK_RUN_RE.finditer(self.text):
+                self._backticks_by_length.setdefault(run.end() - run.start(), []).append(run.start())
+        # An escape may have consumed the first tick of the opening run.
+        width = opener.end() - idx
+        starts = self._backticks_by_length.get(width, [])
+        pos = bisect.bisect_right(starts, idx)
+        return width, starts[pos] + width if pos < len(starts) else opener.end()
 
     def label_end(self, start: int) -> int | None:
         """Return the index of the first `]` at or after `start` that is not escaped."""
@@ -497,7 +517,7 @@ def _try_render_inline_token(scan: _InlineScan, idx: int, *, allow_links: bool) 
     text = scan.text
     rendered = _try_render_escape(text, idx)
     if rendered is None:
-        rendered = _try_render_code(text, idx)
+        rendered = _try_render_code(scan, idx)
     if rendered is None:
         rendered = _try_render_autolink(text, idx, allow_links=allow_links)
     if rendered is None and allow_links:
@@ -542,21 +562,16 @@ def _unescape(text: str) -> str:
     return "".join(out)
 
 
-def _code_span_end(text: str, idx: int) -> int | None:
-    """Return the index after the code span that starts at `idx`, if one does."""
-    if not text.startswith("`", idx):
+def _try_render_code(scan: _InlineScan, idx: int) -> tuple[str, int] | None:
+    token = scan.backtick_token(idx)
+    if token is None:
         return None
-    end = text.find("`", idx + 1)
-    return None if end == -1 else end + 1
-
-
-def _try_render_code(text: str, idx: int) -> tuple[str, int] | None:
-    end = _code_span_end(text, idx)
-    if end is None:
-        return None
+    width, end = token
+    if idx + width == end:
+        return scan.text[idx:end], end
     # A hard break inside a code span is a plain line ending, which renders as a
     # space; a backslash before it stays.
-    code = text[idx + 1 : end - 1].replace(_SPACES_BREAK, " ").replace(_BACKSLASH_BREAK, " ")
+    code = scan.text[idx + width : end - width].replace(_SPACES_BREAK, " ").replace(_BACKSLASH_BREAK, " ")
     return f"<code>{html.escape(code)}</code>", end
 
 
@@ -569,8 +584,8 @@ def _inline_token_end(scan: _InlineScan, idx: int) -> int | None:
     """
     text = scan.text
     end = _escape_end(text, idx)
-    if end is None:
-        end = _code_span_end(text, idx)
+    if end is None and (token := scan.backtick_token(idx)) is not None:
+        end = token[1]
     if end is None and (target := _autolink_target(text, idx)) is not None:
         end = idx + len(target) + 2
     if end is None and (span := _link_span(scan, idx)) is not None:

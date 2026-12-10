@@ -695,7 +695,7 @@ def test_markdown_unclosed_fence_runs_to_the_end() -> None:
 
 
 def test_markdown_backtick_fence_info_with_backtick_is_no_fence() -> None:
-    assert _inline("``` a`b") == "<code></code><code> a</code>b"
+    assert _inline("``` a`b") == "``` a`b"
 
 
 def test_markdown_fence_in_quote_and_list() -> None:
@@ -759,6 +759,21 @@ def test_markdown_hard_break_is_ignored_at_the_end_of_a_block() -> None:
     # A backslash before trailing spaces stays literal; the spaces make the break.
     assert markdown_to_deterministic_html("a\\  \nb\n") == "<p>a\\<br />\nb</p>\n"
     assert markdown_to_deterministic_html("a\\\\\nb\n") == "<p>a\\ b</p>\n"
+
+
+@pytest.mark.parametrize(
+    ("markdown", "expected"),
+    [
+        ("``a`b``", "<code>a`b</code>"),
+        ("*before ``a`b* [x](/p) <c> ```z`` after*", "<em>before <code>a`b* [x](/p) &lt;c&gt; ```z</code> after</em>"),
+        ("``a`  \nb``", "<code>a` b</code>"),
+        ("a ``x``` *ok* `y`", "a ``x``` <em>ok</em> <code>y</code>"),
+        (r"\``a`", "`<code>a</code>"),
+        (r"``a\``", "<code>a\\</code>"),
+    ],
+)
+def test_inline_code_pairs_equal_backtick_runs(markdown: str, expected: str) -> None:
+    assert _inline(markdown) == expected
 
 
 def test_markdown_hard_break_in_code_span_is_a_space() -> None:
