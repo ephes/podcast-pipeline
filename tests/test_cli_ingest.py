@@ -214,3 +214,18 @@ def test_reingest_does_not_collapse_dotdot_through_a_symlinked_directory(tmp_pat
     assert tracks["nested/B.flac"]["track_id"] == "guest"
     assert tracks["nested/B.flac"]["role"] == "guest"
     assert "role" not in tracks["B.flac"]
+
+
+def test_reingest_keeps_saved_symlink_id_when_another_symlink_shares_its_target(tmp_path: Path) -> None:
+    store = EpisodeWorkspaceStore(tmp_path / "workspace")
+    media = tmp_path / "media"
+    media.mkdir()
+    (media / "source.wav").touch()
+    (media / "B.flac").symlink_to(media / "source.wav")
+    (media / "A.flac").symlink_to(media / "source.wav")
+    store.write_episode_yaml({"episode_id": "ep_001", "tracks": [{"path": "B.flac", "track_id": "host"}]})
+
+    run_ingest(workspace=store.layout.root, reaper_media_dir=media, tracks_glob="*.flac")
+
+    tracks = {track["path"]: track["track_id"] for track in store.read_episode_yaml()["tracks"]}
+    assert tracks == {"A.flac": "host_02", "B.flac": "host"}

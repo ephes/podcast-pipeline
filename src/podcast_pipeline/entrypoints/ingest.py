@@ -117,18 +117,23 @@ def _build_tracks(
     media_dir: Path,
 ) -> list[dict[str, Any]]:
     matches: list[tuple[Path, str, dict[str, Any] | None]] = []
-    exact: set[Path] = set()
+    priority: dict[Path, int] = {}
     for path in track_paths:
         rel_path = path.relative_to(media_dir).as_posix()
         abs_key = path.resolve().as_posix()
         existing = _find_existing_track(existing_tracks, rel_path, abs_key)
         matches.append((path, rel_path, existing))
-        # media_dir is resolved, so a path that resolves to itself is no symlink alias.
-        if existing is not None and abs_key == path.as_posix():
-            exact.add(path)
+        if existing is None:
+            continue
+        # 0: saved under this very path; 1: reached without a symlink (media_dir is
+        # resolved); 2: a symlink alias that only resolves to the saved file.
+        if _lexical_track_path(existing.get("path"), media_dir) == rel_path:
+            priority[path] = 0
+        else:
+            priority[path] = 1 if abs_key == path.as_posix() else 2
 
     used_ids: set[str] = set()
-    reserved = _reserve_existing_track_ids(matches, exact, used_ids)
+    reserved = _reserve_existing_track_ids(matches, priority, used_ids)
 
     tracks: list[dict[str, Any]] = []
     for path, rel_path, existing in matches:
@@ -168,15 +173,14 @@ def _lexical_track_path(raw_path: object, media_dir: Path) -> str | None:
 
 def _reserve_existing_track_ids(
     matches: list[tuple[Path, str, dict[str, Any] | None]],
-    exact: set[Path],
+    priority: dict[Path, int],
     used_ids: set[str],
 ) -> dict[Path, str]:
-    # Files reached without a symlink reserve their saved IDs before symlink
-    # aliases that resolve to the same file.
+    # Lower priority values reserve their saved IDs first; ties keep path order.
     reserved: dict[Path, str] = {}
-    for exact_pass in (True, False):
+    for rank in (0, 1, 2):
         for path, _rel_path, existing in matches:
-            if (path in exact) != exact_pass or existing is None:
+            if existing is None or priority.get(path) != rank:
                 continue
             raw_id = existing.get("track_id")
             if isinstance(raw_id, str) and _TRACK_ID_RE.fullmatch(raw_id) and raw_id not in used_ids:
