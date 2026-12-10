@@ -12,7 +12,7 @@
 - `output` (string): normalized HTML used for few-shot prompting.
 - `title` (string): episode title.
 - `summary` (string or null): episode summary.
-- `link` (string or null): public episode URL.
+- `link` (string or null): public episode URL. Atom imports keep the alternate link `href` as written, so it may be a relative reference; `xml:base` is not resolved.
 - `published` (string or null): publication timestamp as provided by the source. Atom entries fall back to their last update time when the publication time is absent.
 
 ## RSS-only fields

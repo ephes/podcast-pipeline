@@ -14,7 +14,8 @@ Use these commands to fetch recent episodes and write JSONL files for few-shot s
   and inline `content`, with `summary` as a fallback. Plain text (the default) is escaped for
   HTML output. Inline `type="html"` preserves the embedded markup. External `content src`,
   XHTML and other content types are skipped. The entry ID maps to `guid`. The first alternate
-  link supplies its `href` as written (an omitted `rel` means alternate).
+  link supplies its `href` as written (an omitted `rel` means alternate); a relative `href` stays
+  relative because `xml:base` is not resolved.
 - Wagtail/CMS endpoints must return a list under `items`, `results`, or `pages`.
 
 ## RSS feed examples
