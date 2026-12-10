@@ -21,6 +21,14 @@ from podcast_pipeline.terminal_text import terminal_text
 from podcast_pipeline.workspace_store import EpisodeWorkspaceStore
 
 
+def _resume_hint(retry: list[str]) -> str:
+    command = shlex.join(retry)
+    if terminal_text(command, limit=len(command)) == command:
+        return f"Resume with {command}"
+    # Escaping would change the quoted path, so a pasted command would target another directory.
+    return "Resume by running the same pick command again with --resume."
+
+
 def run_pick(
     *,
     workspace: Path,
@@ -86,7 +94,7 @@ def run_pick(
         typer.echo(f"Pick incomplete: {completed}/{total} assets committed. Earlier receipts remain saved.", err=True)
         if not isinstance(exc, (typer.Abort, KeyboardInterrupt, EOFError)):
             typer.echo(f"Selection stopped: {terminal_text(str(exc))}", err=True)
-        typer.echo(f"Resume with {terminal_text(shlex.join(retry))}", err=True)
+        typer.echo(_resume_hint(retry), err=True)
         raise typer.Exit(1) from None
 
 

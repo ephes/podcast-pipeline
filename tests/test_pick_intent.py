@@ -402,3 +402,12 @@ def test_resume_after_replaced_manual_selection_is_deleted(tmp_path: Path) -> No
     result = runner.invoke(app, [*args, "--resume"])
     assert result.exit_code == 0, result.output
     assert store.read_state().assets[0].selected_candidate_id == candidates[1].candidate_id
+
+
+def test_interrupt_hint_does_not_print_an_escaped_workspace_path(tmp_path: Path) -> None:
+    store = EpisodeWorkspaceStore(tmp_path / "line\nbreak")
+    _candidates(store, "description")
+    result = CliRunner().invoke(app, ["pick", "--workspace", str(store.layout.root)])
+    assert result.exit_code == 1
+    assert "Resume by running the same pick command again with --resume." in result.output
+    assert "Resume with podcast pick" not in result.output
