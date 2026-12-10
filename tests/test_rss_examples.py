@@ -300,6 +300,26 @@ def test_template_boundary_separates_code_from_visible_prose() -> None:
     assert normalize_html(source) == "<template><pre>    code</template><p>two words</p>"
 
 
+@pytest.mark.parametrize(
+    "inner",
+    ['<p title="<pre>">two   words</p>', "<script>let s = '<pre>';  </script>", "<prefix>two   words</prefix>"],
+)
+def test_inert_templates_require_an_actual_pre_element(inner: str) -> None:
+    source = f"<template>{inner}</template>"
+    assert normalize_html(source) == f"<template>{normalize_html(inner)}</template>"
+
+
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        ("<svg><template /></svg>   words <pre>    x</pre>", "<svg><template /></svg> words <pre>    x</pre>"),
+        ("<div><pre>    x<svg><template /></svg></div>   words", "<div><pre>    x<svg><template /></svg></div> words"),
+    ],
+)
+def test_empty_foreign_templates_do_not_extend_preformatted_spans(source: str, expected: str) -> None:
+    assert normalize_html(source) == expected
+
+
 def test_unclosed_pre_preserves_trailing_whitespace() -> None:
     assert normalize_html("  Code   follows <pre>    x\n\n\n") == "Code follows <pre>    x\n\n\n"
 

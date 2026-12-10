@@ -443,13 +443,28 @@ def normalize_text(value: str) -> str:
     return text.strip()
 
 
+def _inert_body(node: Node) -> str:
+    # HTML template contents live in a separate fragment. Foreign elements named
+    # template have ordinary children (or are empty).
+    return node.inner_html if node.tag == "template" and node.first_child is None else ""
+
+
+def _template_contains_pre(body: str) -> bool:
+    if "<pre" not in body.lower():
+        return False
+    # Expose nested inert fragments while identifying elements. Only the
+    # original source is ever copied to the export.
+    visible = re.sub(r"(<\/?)template(?=[\t\n\f\r />])", r"\1section", body, flags=re.IGNORECASE | re.ASCII)
+    return bool(HTMLParser(visible, is_fragment=True).tags("pre"))
+
+
 def _implicit_pre_end(node: Node, text: str, opening_end: int) -> int:
     # HTML tree construction can place a pre *before* an earlier table. Use
     # only source belonging to the block, independent of DOM sibling order.
     newline = re.match(r"\r\n?|\n", text[opening_end : opening_end + 2])
     end = opening_end + (newline.end() if newline else 0)
     for child in node.traverse(include_text=True):
-        if child.tag == "template" and child.end_tag_range is None:
+        if child.end_tag_range is None and _inert_body(child):
             return len(text)
         for span in (child.source_range, child.end_tag_range):
             if span:
@@ -471,9 +486,9 @@ def _html_pre_spans(text: str) -> Iterator[tuple[int, int]]:
         assert opening is not None
         closing = node.end_tag_range
         if node.tag == "template":
-            end = closing[1] if closing else len(text)
-            if "<pre" not in text[opening[1] : end].lower():
+            if not _template_contains_pre(_inert_body(node)):
                 continue
+            end = closing[1] if closing else len(text)
         else:
             end = closing[1] if closing else _implicit_pre_end(node, text, opening[1])
         covered = end
