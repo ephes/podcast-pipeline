@@ -492,18 +492,20 @@ def selection_complete(layout: EpisodeWorkspaceLayout, state: EpisodeWorkspace, 
         else None
     )
     references = [ref for ref in state.provenance if _is_manual_selection_ref(ref, asset_id)]
-    receipt = layout.provenance_json_path(MANUAL_SELECTION_PROVENANCE_KIND, asset_id)
     formats = {fmt for fmt in TextFormat if os.path.lexists(layout.selected_text_path(asset_id, fmt))}
-    if not (picked or references or formats or os.path.lexists(receipt)):
+    if not (picked or references or formats):
         return False
 
-    error = ValueError(f"Inconsistent selection for {asset_id}. Inspect state.json and the saved selection.")
+    error = ValueError(
+        f"Inconsistent selection for {asset_id}. Inspect state.json and repair the saved selection before resuming."
+    )
     expected = None
     try:
         if references:
             if len(references) != 1 or asset is None or picked or asset_id in TAG_ASSET_IDS:
                 raise error
             fmt = custom_selection_format(asset_id)
+            receipt = layout.provenance_json_path(MANUAL_SELECTION_PROVENANCE_KIND, asset_id)
             if not _manual_receipt_matches(layout, receipt, references[0], fmt):
                 raise error
         elif picked:

@@ -8,6 +8,7 @@ import typer
 from typer.testing import CliRunner
 
 from podcast_pipeline import pick_core
+from podcast_pipeline.dashboard_context import DashboardContext
 from podcast_pipeline.domain.models import Candidate, EpisodeWorkspace, TextFormat
 from podcast_pipeline.entrypoints import pick
 from podcast_pipeline.entrypoints.cli import app
@@ -377,3 +378,27 @@ def test_resume_is_for_interactive_terminal_choices(tmp_path: Path, option: str)
     result = CliRunner().invoke(app, args)
     assert result.exit_code != 0
     assert "cannot be combined" in result.output
+
+
+def test_resume_after_replaced_manual_selection_is_deleted(tmp_path: Path) -> None:
+    store = EpisodeWorkspaceStore(tmp_path)
+    candidates = _candidates(store, "description")
+    pick_core.save_custom_selection(
+        store=store,
+        workspace=pick_core.load_workspace(store),
+        asset_id="description",
+        candidates=candidates,
+        text="Edit",
+    )
+    args = ["pick", "--workspace", str(tmp_path), "--asset-id", "description"]
+    runner = CliRunner()
+    replaced = runner.invoke(app, [*args, "--candidate-id", str(candidates[0].candidate_id)])
+    assert replaced.exit_code == 0, replaced.output
+    assert (
+        DashboardContext(workspace=tmp_path).delete_candidate("description", str(candidates[0].candidate_id)) is None
+    )
+    assert store.layout.provenance_json_path("manual_selection", "description").exists()
+
+    result = runner.invoke(app, [*args, "--resume"])
+    assert result.exit_code == 0, result.output
+    assert store.read_state().assets[0].selected_candidate_id == candidates[1].candidate_id
