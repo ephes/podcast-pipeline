@@ -100,7 +100,8 @@ def test_ingest_transcript_clears_stale_and_copies(tmp_path: Path) -> None:
 class _FakeRunner:
     """Fake DrafterCliRunner that returns canned responses based on prompt content."""
 
-    def __init__(self) -> None:
+    def __init__(self, candidates_per_asset: int = 1) -> None:
+        self.candidates_per_asset = candidates_per_asset
         self.call_count = 0
         self.prompts: list[str] = []
 
@@ -132,7 +133,8 @@ class _FakeRunner:
                 asset_id = "unknown"
             return {
                 "candidates": [
-                    {"asset_id": asset_id, "content": "fake-slug" if asset_id == "slug" else f"fake {asset_id}"},
+                    {"asset_id": asset_id, "content": "fake-slug" if asset_id == "slug" else f"fake {asset_id}"}
+                    for _ in range(self.candidates_per_asset)
                 ],
             }
         return {}
@@ -147,14 +149,52 @@ def _write_transcript_file(tmp_path: Path) -> Path:
     return transcript
 
 
+@pytest.mark.parametrize("dry_run", [True, False])
+@pytest.mark.parametrize("existing", [True, False])
+@pytest.mark.parametrize("count", [0, 11])
+def test_invalid_candidate_count_preserves_workspace(
+    tmp_path: Path, dry_run: bool, existing: bool, count: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from podcast_pipeline.entrypoints import draft_pipeline
+
+    def unexpected(**kwargs: object) -> None:
+        pytest.fail("draft started before validating count")
+
+    monkeypatch.setattr(draft_pipeline, "_run_llm_pipeline", unexpected)
+    monkeypatch.setattr(draft_pipeline, "run_summarize_demo", unexpected)
+    workspace = tmp_path / "workspace"
+    if existing:
+        _make_workspace(workspace)
+
+    def snapshot() -> dict[Path, bytes | None]:
+        return {p: p.read_bytes() if p.is_file() else None for p in workspace.rglob("*")}
+
+    before = snapshot()
+    with pytest.raises(ValueError, match="candidates_per_asset"):
+        run_draft_pipeline(
+            dry_run=dry_run,
+            workspace=workspace,
+            episode_id="ep",
+            transcript=_write_transcript_file(tmp_path),
+            chapters=None,
+            candidates_per_asset=count,
+            chunker_config=ChunkerConfig(),
+            summarizer_config=StubSummarizerConfig(),
+        )
+    assert workspace.exists() == existing
+    assert snapshot() == before
+
+
+@pytest.mark.parametrize("count", [1, 10])
 def test_run_draft_pipeline_non_dry_run_new_workspace(
+    count: int,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Full non-dry-run pipeline: new workspace, transcript → chunks → summary → candidates."""
     workspace = tmp_path / "ws"
     transcript = _write_transcript_file(tmp_path)
-    fake_runner = _FakeRunner()
+    fake_runner = _FakeRunner(count)
 
     # Patch DrafterCliRunner on the source module; _run_llm_pipeline
     # imports it locally so patching the origin is sufficient.
@@ -175,7 +215,7 @@ def test_run_draft_pipeline_non_dry_run_new_workspace(
         episode_id="test_ep",
         transcript=transcript,
         chapters=None,
-        candidates_per_asset=1,
+        candidates_per_asset=count,
         chunker_config=ChunkerConfig(),
         summarizer_config=StubSummarizerConfig(),
         timeout_seconds=None,
@@ -193,7 +233,7 @@ def test_run_draft_pipeline_non_dry_run_new_workspace(
         candidates_dir = store.layout.copy_candidates_dir / kind.value
         assert candidates_dir.exists(), f"Missing candidates for {kind.value}"
         json_files = list(candidates_dir.glob("candidate_*.json"))
-        assert len(json_files) >= 1
+        assert len(json_files) == count
 
     # Runner was called: chunks + episode summary + 13 asset types
     assert fake_runner.call_count > 0

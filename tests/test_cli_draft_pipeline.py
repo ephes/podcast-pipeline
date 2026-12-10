@@ -14,7 +14,25 @@ def _fixture_dir() -> Path:
     return Path(__file__).resolve().parent / "fixtures" / "pp_068"
 
 
-def test_cli_draft_dry_run_writes_pipeline_artifacts(tmp_path: Path) -> None:
+@pytest.mark.parametrize("count", [0, 11])
+def test_cli_draft_rejects_candidate_count_at_parse_time(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, count: int
+) -> None:
+    from podcast_pipeline.entrypoints import draft_pipeline
+
+    def unexpected(**kwargs: object) -> None:
+        pytest.fail("draft pipeline started")
+
+    monkeypatch.setattr(draft_pipeline, "run_draft_pipeline", unexpected)
+    workspace = tmp_path / "workspace"
+    result = CliRunner().invoke(app, ["draft", "--workspace", str(workspace), "--candidates", str(count)])
+    assert result.exit_code == 2
+    assert "--candidates" in result.output
+    assert not workspace.exists()
+
+
+@pytest.mark.parametrize("count", [1, 10])
+def test_cli_draft_dry_run_writes_pipeline_artifacts(tmp_path: Path, count: int) -> None:
     runner = CliRunner()
     workspace = tmp_path / "workspace"
 
@@ -32,7 +50,7 @@ def test_cli_draft_dry_run_writes_pipeline_artifacts(tmp_path: Path) -> None:
             "--chapters",
             str(_fixture_dir() / "chapters.txt"),
             "--candidates",
-            "2",
+            str(count),
         ],
     )
 
@@ -50,9 +68,9 @@ def test_cli_draft_dry_run_writes_pipeline_artifacts(tmp_path: Path) -> None:
     for kind in AssetKind:
         asset_dir = workspace / "copy" / "candidates" / kind.value
         assert asset_dir.exists()
-        assert len(list(asset_dir.glob("candidate_*.json"))) == 2
-        assert len(list(asset_dir.glob("candidate_*.md"))) == 2
-        assert len(list(asset_dir.glob("candidate_*.html"))) == 2
+        assert len(list(asset_dir.glob("candidate_*.json"))) == count
+        assert len(list(asset_dir.glob("candidate_*.md"))) == count
+        assert len(list(asset_dir.glob("candidate_*.html"))) == count
 
 
 def test_cli_draft_reports_agent_cli_timeout_without_traceback(

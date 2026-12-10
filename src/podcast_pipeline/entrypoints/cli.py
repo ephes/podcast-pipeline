@@ -171,7 +171,7 @@ def draft(
     ] = None,
     candidates_per_asset: Annotated[
         int,
-        typer.Option("--candidates", "-n", min=1, help="Candidates per asset."),
+        typer.Option("--candidates", "-n", min=1, max=MAX_CANDIDATES_PER_ASSET, help="Candidates per asset."),
     ] = 3,
     dry_run: Annotated[
         bool,
