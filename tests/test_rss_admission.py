@@ -236,9 +236,8 @@ def test_multibyte_xml_declaration_matches_online_export(
 
     client = httpx.AsyncClient
     monkeypatch.setattr(httpx, "AsyncClient", lambda **kw: client(transport=httpx.MockTransport(serve), **kw))
-    common = {"feed_url": "https://feed.test/rss", "limit": 1, "timeout_seconds": 2}
-    run_rss_examples(output=online, **common)
-    run_rss_examples(feed_file=snapshot, output=offline, **common)
+    run_rss_examples(feed_url="https://feed.test/rss", output=online, limit=1, timeout_seconds=2)
+    run_rss_examples(feed_file=snapshot, feed_url="https://feed.test/rss", output=offline, limit=1, timeout_seconds=2)
     assert offline.read_bytes() == online.read_bytes()
     assert json.loads(offline.read_bytes())["title"] == "日本語"
 

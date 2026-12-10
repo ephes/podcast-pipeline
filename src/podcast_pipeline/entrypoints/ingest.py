@@ -112,7 +112,7 @@ def _build_tracks(
     existing_tracks: dict[str, dict[str, Any]],
     media_dir: Path,
 ) -> list[dict[str, Any]]:
-    matches = []
+    matches: list[tuple[Path, str, dict[str, Any] | None]] = []
     exact: set[Path] = set()
     for path in track_paths:
         rel_path = path.relative_to(media_dir).as_posix()
@@ -122,18 +122,8 @@ def _build_tracks(
         if any(key in existing_tracks for key in (rel_path, _path_key(rel_path))):
             exact.add(path)
 
-    # Tracks saved under their own path reserve their IDs before tracks that only
-    # match through a resolved path, such as a new symlink to an existing file.
-    reserved: dict[Path, str] = {}
     used_ids: set[str] = set()
-    for exact_pass in (True, False):
-        for path, _rel_path, existing in matches:
-            if (path in exact) != exact_pass:
-                continue
-            raw_id = existing.get("track_id") if existing is not None else None
-            if isinstance(raw_id, str) and _TRACK_ID_RE.fullmatch(raw_id) and raw_id not in used_ids:
-                reserved[path] = raw_id
-                used_ids.add(raw_id)
+    reserved = _reserve_existing_track_ids(matches, exact, used_ids)
 
     tracks: list[dict[str, Any]] = []
     for path, rel_path, existing in matches:
@@ -152,6 +142,25 @@ def _build_tracks(
                 track.setdefault(key, value)
         tracks.append(track)
     return tracks
+
+
+def _reserve_existing_track_ids(
+    matches: list[tuple[Path, str, dict[str, Any] | None]],
+    exact: set[Path],
+    used_ids: set[str],
+) -> dict[Path, str]:
+    # Tracks saved under their own path reserve their IDs before tracks that only
+    # match through a resolved path, such as a new symlink to an existing file.
+    reserved: dict[Path, str] = {}
+    for exact_pass in (True, False):
+        for path, _rel_path, existing in matches:
+            if (path in exact) != exact_pass or existing is None:
+                continue
+            raw_id = existing.get("track_id")
+            if isinstance(raw_id, str) and _TRACK_ID_RE.fullmatch(raw_id) and raw_id not in used_ids:
+                reserved[path] = raw_id
+                used_ids.add(raw_id)
+    return reserved
 
 
 def _find_existing_track(
