@@ -376,8 +376,6 @@ def _parse_item(item: ElementTree.Element, *, feed_url: str) -> RssEpisodeExampl
     summary = _extract_first_text(
         item, (f"{_ITUNES}summary", f"{_ATOM}summary", "summary", f"{_ITUNES}subtitle", "subtitle")
     )
-    link = _extract_first_text(item, ("link",))
-    guid = _extract_first_text(item, ("guid",))
     published = _extract_first_text(
         item, ("pubDate", f"{_ATOM}published", "published", f"{_ATOM}updated", "updated", f"{_DC}date", "date")
     )
@@ -387,8 +385,8 @@ def _parse_item(item: ElementTree.Element, *, feed_url: str) -> RssEpisodeExampl
         title=normalize_text(title),
         description_html=description_html,
         summary=normalize_text(summary) if summary else None,
-        link=normalize_text(link) if link else None,
-        guid=normalize_text(guid) if guid else None,
+        link=_extract_first_text(item, ("link",)),
+        guid=_extract_first_text(item, ("guid",)),
         published=normalize_text(published) if published else None,
         feed_url=feed_url,
         keywords=_split_keywords(keywords),

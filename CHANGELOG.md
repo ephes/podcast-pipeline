@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- RSS example imports preserve XML-decoded GUIDs and links, keeping episodes distinct when their identifiers differ by literal entity text or internal whitespace.
+
 - Shownotes HTML resolves explicit Markdown reference links such as `[Source][docs]` against the first document-level definition, including definitions later in the text.
 
 - `podcast rss-examples --limit` counts distinct usable episodes in feed order. Identical repeats leave room for later episodes.

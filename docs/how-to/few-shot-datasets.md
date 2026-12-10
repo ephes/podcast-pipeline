@@ -43,6 +43,10 @@ Notes:
 
 - `--output` defaults to `datasets/rss_examples.jsonl` if you omit it.
 - `--limit` selects up to 25 distinct usable episodes by default, in feed order. Identical repeats count once.
+- RSS episode IDs use the GUID, falling back to the link and then the title. GUIDs and links keep their
+  XML-decoded text, including internal whitespace. For example, `A&amp;amp;B` and `A&amp;B` identify
+  different episodes. Rebuild and replace an older corpus if its GUIDs or links contain literal HTML
+  entities or internal whitespace that earlier imports normalized. A singly escaped ampersand keeps its ID.
 - `--timeout-seconds` sets the whole-transfer deadline (default 20 seconds).
 - RSS XML is capped at 8 MiB, 100,000 elements, 64 levels and 4 MiB of UTF-8 text/attribute values.
   DTD/entity declarations are refused. Parsing retains only one requested item subtree at a time;
