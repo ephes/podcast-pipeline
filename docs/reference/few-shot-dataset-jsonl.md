@@ -12,12 +12,15 @@
 - `output` (string): normalized HTML used for few-shot prompting.
 - `title` (string): episode title.
 - `summary` (string or null): episode summary.
-- `link` (string or null): public episode URL. Atom imports keep the alternate link `href` as written, so it may be a relative reference; `xml:base` is not resolved.
+- `link` (string or null): public episode URL. Atom imports resolve relative alternate links using the document URL and inherited `xml:base`. An unsupported or malformed target yields `null`.
 - `published` (string or null): publication timestamp as provided by the source. Atom entries fall back to their last update time when the publication time is absent.
 
 ## RSS-only fields
 
-- `guid` (string or null): RSS GUID or Atom entry ID. Atom imports use the same `rss` source and ID scheme.
+- `guid` (string or null): RSS GUID or Atom entry ID. For the same feed source, entries with an Atom ID keep their existing `example_id` on re-import.
+  Without an Atom ID, the resolved link supplies the identity, with the title as fallback. An unchanged absolute
+  link keeps its ID. Rebuild older corpora containing ID-less relative or unusable links as a whole, since those
+  examples can receive new IDs.
 - `feed_url` (string): canonical RSS source without userinfo, query or fragment (HTTPX host/default-port normalization).
 - `keywords` (list of strings): RSS keywords in their original order, followed by direct item categories in feed order.
   Atom entries use the `term` attribute of each direct Atom `category`. Each category is one value, including any
