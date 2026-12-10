@@ -906,12 +906,16 @@ production no longer exists in Auphonic, status names `podcast produce --restart
 a new paid production; run it only when you want that. The CMS line shows the
 episode ID, audio attachment flag and pending transcript flag from `cms/draft.json`.
 Use `podcast cms-draft` to create or finish the draft. Status suggests `podcast cms-publish`
-only when the checkpoint belongs to the CMS site (and `parent_id`, when configured) that
-`episode.yaml` and the global config name; otherwise the line ends with `configured site: no`.
+only when the checkpoint belongs to the CMS site that `episode.yaml` and the global config name;
+otherwise the line ends with `configured site: no`. A checkpoint stored for another `cms.parent_id`
+ends with `configured podcast: no` and status explains the reset. Without a configured
+`parent_id` the podcast cannot be checked offline (`configured podcast: unverified`);
+`cms-publish` confirms it before publishing.
 Check the preview and any manual steps in Wagtail before publishing. These lines describe local records.
 Status never contacts either service. A malformed CMS checkpoint is marked invalid and the
 rest of the checklist is still available. Its 64 KiB limit applies before the shared inspection budget,
-so an oversized checkpoint is reported invalid without ending the inspection.
+so an oversized checkpoint is reported invalid without ending the inspection. Reading `episode.yaml`
+for the CMS target counts against the budget too.
 
 `podcast status --workspace <episode>` is read-only. Status JSON must be coherent regular UTF-8
 workspace files (no symlink components), at most 8 MiB each and 64 JSON container levels deep.

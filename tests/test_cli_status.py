@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import os
 from pathlib import Path
 
 import pytest
@@ -113,11 +112,17 @@ def test_status_missing_production_needs_a_deliberate_restart(tmp_path: Path) ->
 
 
 @pytest.mark.parametrize(
-    "cms_config",
-    [None, "base_url: https://production.example", "base_url: https://example.org\n  parent_id: 7"],
+    "cms_config,line,step",
+    [
+        (None, ", configured site: no", "podcast cms-draft --workspace"),
+        ("base_url: https://production.example", ", configured site: no", "podcast cms-draft --workspace"),
+        ("base_url: https://example.org\n  parent_id: 7", ", configured podcast: no", "move cms/draft.json to a"),
+        ("base_url: https://example.org\n  parent_title: Other", ", configured podcast: unverified", "it confirms"),
+        ("base_url: https://example.org\n  parent_id: 8", "", "cms-publish --workspace"),
+    ],
 )
 def test_status_publish_hint_needs_the_configured_cms_target(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, cms_config: str | None
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, cms_config: str | None, line: str, step: str
 ) -> None:
     monkeypatch.setenv("PODCAST_PIPELINE_CONFIG", str(tmp_path / "no-global-config.yaml"))
     if cms_config is not None:
@@ -127,17 +132,36 @@ def test_status_publish_hint_needs_the_configured_cms_target(
     cms.write_text('{"base_url":"https://example.org","parent_id":8,"episode_id":42}')
     result = CliRunner().invoke(app, ["status", "--workspace", str(tmp_path)])
     assert result.exit_code == 0
-    assert "episode_id=42, audio_attached=true, transcript_pending=false, configured site: no" in result.output
-    assert "cms-publish" not in result.output
-    assert f"podcast cms-draft --workspace {tmp_path}" in result.output
+    assert f"episode_id=42, audio_attached=true, transcript_pending=false{line}\n" in result.output
+    assert step in result.output.replace("\n", " ")
+    assert ("cms-publish" in result.output) == (step in {"it confirms", "cms-publish --workspace"})
 
 
-def test_status_oversized_cms_checkpoint_does_not_exhaust_the_budget(tmp_path: Path) -> None:
+def test_status_oversized_cms_checkpoint_does_not_exhaust_the_budget(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from podcast_pipeline.entrypoints import status
+
     cms = tmp_path / "cms/draft.json"
     cms.parent.mkdir()
-    with cms.open("wb") as handle:
-        os.truncate(handle.fileno(), 40 * 1024 * 1024)  # sparse: larger than the 32 MiB status budget
+    cms.write_bytes(b" " * (64 * 1024 + 1))
+    monkeypatch.setattr(status, "MAX_STATUS_TOTAL_BYTES", 64 * 1024 - 1)
     result = CliRunner().invoke(app, ["status", "--workspace", str(tmp_path)])
     assert result.exit_code == 0
     assert "Checklist:" in result.output
     assert "cms/draft.json: invalid" in result.output
+
+
+def test_status_reads_episode_yaml_within_the_budget(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from podcast_pipeline.entrypoints import status
+
+    monkeypatch.setenv("PODCAST_PIPELINE_CONFIG", str(tmp_path / "no-global-config.yaml"))
+    (tmp_path / "episode.yaml").write_text("episode_id: ep\ncms:\n  base_url: https://example.org\n")
+    cms = tmp_path / "cms/draft.json"
+    cms.parent.mkdir()
+    cms.write_text('{"base_url":"https://example.org","episode_id":42}')
+    monkeypatch.setattr(status, "MAX_STATUS_TOTAL_BYTES", cms.stat().st_size)
+    result = CliRunner().invoke(app, ["status", "--workspace", str(tmp_path)])
+    assert result.exit_code == 1
+    assert "inspection incomplete" in result.output
+    assert "cms-publish" not in result.output
