@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Shownotes HTML preserves literal backticks inside inline code delimited by longer backtick runs.
+
+- Shownotes HTML scans an unclosed link destination once, however many opening brackets share its closing bracket.
+
 - RSS example imports ignore extension items and unrelated fields with RSS names. Known extension fields such as Content descriptions and iTunes keywords work with any XML prefix. A comment-only description falls back to the next usable description. Episodes without one do not count toward the import limit.
 
 - Few-shot selection keeps distinct multiline input/output pairs in tag prompts. New selections generate new IDs for examples without an explicit ID. Saved prompt payloads retain the example text.

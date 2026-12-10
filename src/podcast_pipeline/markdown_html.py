@@ -75,7 +75,8 @@ def markdown_to_deterministic_html(markdown_text: str) -> str:
       when the alt text is empty), never an `<img>`
     - Links and autolinks only accept `http`, `https`, `mailto` and relative
       URLs; any other scheme renders as plain text
-    - Inline code: `` `code` ``
+    - Inline code: matching backtick runs of equal length enclose literal text.
+      Other run lengths inside are preserved. Unmatched runs render as text.
     - Backslash escapes: `\\` before ASCII punctuation keeps that character
       literal, so `\\*not em\\*`, `\\_`, `\\[` and `\\`` render as text; escapes
       also work in link labels, URLs and titles, but not in code spans or autolinks
@@ -427,10 +428,13 @@ def _list_start(num: str) -> str:
     return "".join(str(int(digit)) for digit in num).lstrip("0") or "0"
 
 
+_BACKTICK_RUN_RE = re.compile(r"`+")
+
+
 class _InlineScan:
     """Scan state for one `_render_inline` call; it is dropped when the call returns.
 
-    It indexes the unescaped `]` positions once and remembers the earliest start
+    It caches link-label ends and remembers the earliest start
     from which a closer search failed, so many `[` or emphasis openers without a
     closer cost one scan of the text instead of one each.
     """
@@ -439,17 +443,56 @@ class _InlineScan:
         self.text = text
         # False in link labels: bare URLs are no tokens there, also for closer scans.
         self.allow_links = allow_links
-        self._close_brackets: list[int] | None = None
+        self._backticks_by_length: dict[int, list[int]] | None = None
+        self._label_ends: dict[int, int | None] = {}
         self._failed_from: dict[tuple[str, str], int] = {}
         # `_link_span` results by start index, so an image's `!` and its `[` scan once.
         self.link_spans: dict[int, tuple[int, int] | None] = {}
+        # Destination ends by label-closing `]`: openers that share a closing bracket
+        # share its destination, so it is scanned once, also when it never closes.
+        self.destination_ends: dict[int, int | None] = {}
+
+    def backtick_token(self, idx: int) -> tuple[int, int] | None:
+        """Return delimiter width and token end, consuming an unmatched opener whole."""
+        opener = _BACKTICK_RUN_RE.match(self.text, idx)
+        if opener is None:
+            return None
+        if self._backticks_by_length is None:
+            self._backticks_by_length = {}
+            for run in _BACKTICK_RUN_RE.finditer(self.text):
+                self._backticks_by_length.setdefault(run.end() - run.start(), []).append(run.start())
+        # An escape may have consumed the first tick of the opening run.
+        width = opener.end() - idx
+        starts = self._backticks_by_length.get(width, [])
+        pos = bisect.bisect_right(starts, idx)
+        return width, starts[pos] + width if pos < len(starts) else opener.end()
 
     def label_end(self, start: int) -> int | None:
-        """Return the index of the first `]` at or after `start` that is not escaped."""
-        if self._close_brackets is None:
-            self._close_brackets = [m.end() - 1 for m in _UNESCAPED_CLOSE_BRACKET_RE.finditer(self.text)]
-        pos = bisect.bisect_left(self._close_brackets, start)
-        return self._close_brackets[pos] if pos < len(self._close_brackets) else None
+        """Find the first closing bracket outside escapes, inline code and autolinks."""
+        pos = start
+        pending = [start]
+        while pos < len(self.text):
+            if pos in self._label_ends:
+                end = self._label_ends[pos]
+                break
+            if self.text[pos] == "]":
+                end = pos
+                break
+            if self.text[pos] == "[":
+                # A label starting here will see the same closing bracket.
+                pending.append(pos + 1)
+            if (escaped := _escape_end(self.text, pos)) is not None:
+                pos = escaped
+            elif (token := self.backtick_token(pos)) is not None:
+                pos = token[1]
+            elif (target := _autolink_target(self.text, pos)) is not None:
+                pos += len(target) + 2
+            else:
+                pos += 1
+        else:
+            end = None
+        self._label_ends.update(dict.fromkeys(pending, end))
+        return end
 
     def search_failed(self, kind: str, marker: str, start: int) -> bool:
         """Whether a `kind` closer search for `marker` already failed from `start` or earlier."""
@@ -497,7 +540,7 @@ def _try_render_inline_token(scan: _InlineScan, idx: int, *, allow_links: bool) 
     text = scan.text
     rendered = _try_render_escape(text, idx)
     if rendered is None:
-        rendered = _try_render_code(text, idx)
+        rendered = _try_render_code(scan, idx)
     if rendered is None:
         rendered = _try_render_autolink(text, idx, allow_links=allow_links)
     if rendered is None and allow_links:
@@ -542,21 +585,16 @@ def _unescape(text: str) -> str:
     return "".join(out)
 
 
-def _code_span_end(text: str, idx: int) -> int | None:
-    """Return the index after the code span that starts at `idx`, if one does."""
-    if not text.startswith("`", idx):
+def _try_render_code(scan: _InlineScan, idx: int) -> tuple[str, int] | None:
+    token = scan.backtick_token(idx)
+    if token is None:
         return None
-    end = text.find("`", idx + 1)
-    return None if end == -1 else end + 1
-
-
-def _try_render_code(text: str, idx: int) -> tuple[str, int] | None:
-    end = _code_span_end(text, idx)
-    if end is None:
-        return None
+    width, end = token
+    if idx + width == end:
+        return scan.text[idx:end], end
     # A hard break inside a code span is a plain line ending, which renders as a
     # space; a backslash before it stays.
-    code = text[idx + 1 : end - 1].replace(_SPACES_BREAK, " ").replace(_BACKSLASH_BREAK, " ")
+    code = scan.text[idx + width : end - width].replace(_SPACES_BREAK, " ").replace(_BACKSLASH_BREAK, " ")
     return f"<code>{html.escape(code)}</code>", end
 
 
@@ -569,8 +607,8 @@ def _inline_token_end(scan: _InlineScan, idx: int) -> int | None:
     """
     text = scan.text
     end = _escape_end(text, idx)
-    if end is None:
-        end = _code_span_end(text, idx)
+    if end is None and (token := scan.backtick_token(idx)) is not None:
+        end = token[1]
     if end is None and (target := _autolink_target(text, idx)) is not None:
         end = idx + len(target) + 2
     if end is None and (span := _link_span(scan, idx)) is not None:
@@ -600,11 +638,12 @@ def _is_safe_url(url: str) -> bool:
 
 
 # CommonMark URI autolink: a scheme of 2-32 characters, a colon, no spaces or `<>`.
-_URI_AUTOLINK_RE = re.compile(r"[A-Za-z][A-Za-z0-9+.\-]{1,31}:[^\s<>]*")
+_URI_AUTOLINK = r"[A-Za-z][A-Za-z0-9+.\-]{1,31}:[^\s<>]*"
 _EMAIL_AUTOLINK_RE = re.compile(
     r"[A-Za-z0-9.!#$%&'*+/=?^_`{|}~\-]+@[A-Za-z0-9](?:[A-Za-z0-9\-]{0,61}[A-Za-z0-9])?"
     r"(?:\.[A-Za-z0-9](?:[A-Za-z0-9\-]{0,61}[A-Za-z0-9])?)*"
 )
+_AUTOLINK_RE = re.compile(rf"<({_URI_AUTOLINK}|{_EMAIL_AUTOLINK_RE.pattern})>")
 # Characters an address may keep unencoded in a `mailto:` URI (RFC 6068 `some-delims`
 # plus unreserved); `&`, `=`, `#`, `?`, `/` and `%` are percent-encoded.
 _MAILTO_SAFE = "@!$'*+.-_~"
@@ -612,15 +651,8 @@ _MAILTO_SAFE = "@!$'*+.-_~"
 
 def _autolink_target(text: str, idx: int) -> str | None:
     """Return the target of a `<…>` autolink at `idx` (any scheme), if one starts there."""
-    if not text.startswith("<", idx):
-        return None
-    close = text.find(">", idx + 1)
-    if close == -1:
-        return None
-    target = text[idx + 1 : close]
-    if _EMAIL_AUTOLINK_RE.fullmatch(target) is None and _URI_AUTOLINK_RE.fullmatch(target) is None:
-        return None
-    return target
+    match = _AUTOLINK_RE.match(text, idx)
+    return match[1] if match else None
 
 
 def _try_render_autolink(text: str, idx: int, *, allow_links: bool) -> tuple[str, int] | None:
@@ -662,14 +694,12 @@ def _link_span(scan: _InlineScan, idx: int) -> tuple[int, int] | None:
     close = scan.label_end(idx + 1)
     span = None
     if close is not None and close + 1 < len(text) and text[close + 1] == "(":
-        end = _find_link_destination_end(text, close + 2)
+        if close not in scan.destination_ends:
+            scan.destination_ends[close] = _find_link_destination_end(text, close + 2)
+        end = scan.destination_ends[close]
         span = None if end is None else (close, end)
     scan.link_spans[idx] = span
     return span
-
-
-# A `]` after an even number of backslashes (none counts), so it is not escaped.
-_UNESCAPED_CLOSE_BRACKET_RE = re.compile(r"(?<!\\)(?:\\\\)*\]")
 
 
 def _is_escaped(text: str, pos: int) -> bool:
