@@ -148,7 +148,11 @@ See `reference/few-shot-dataset-jsonl.md` for the full field list.
 ## Output preservation
 
 Both `podcast rss-examples` and `podcast cms-examples` serialize the complete dataset
-before writing a unique temporary file beside the requested output. They flush and
+before writing a unique temporary file beside the requested output. A corpus can contain
+up to 10,000 output records and 8 MiB in total, with at most 256 KiB per JSONL line.
+These byte limits include JSON escapes, UTF-8 multibyte characters and the final newline
+of each record. If a record exceeds a limit, the command reports its one-based output
+position and the limit, and preserves any existing file. They flush and
 sync that file before atomically replacing the output. Serialization, temporary-file
 write, or replacement failures preserve an existing corpus unchanged and remove the
 temporary file. Successful exports use UTF-8, sorted JSON keys, and one newline per

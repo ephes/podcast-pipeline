@@ -13,13 +13,11 @@ from hashlib import sha256
 from pathlib import Path
 from typing import Any
 
+from podcast_pipeline.example_corpus import MAX_CORPUS_BYTES, MAX_CORPUS_LINE_BYTES, MAX_CORPUS_RECORDS
 from podcast_pipeline.prompting import FewShotExample
 
 _TOKEN_RE = re.compile(r"[^\W_]+")
 _TAG_SPLIT_RE = re.compile(r"[;,]")
-MAX_CORPUS_BYTES = 8 * 1024 * 1024
-MAX_CORPUS_LINE_BYTES = 256 * 1024
-MAX_CORPUS_RECORDS = 10_000
 
 
 @dataclass(frozen=True)

@@ -8,7 +8,7 @@ import math
 import os
 import re
 import stat
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from hashlib import sha256
 from pathlib import Path
@@ -18,7 +18,7 @@ from xml.etree import ElementTree
 
 import httpx
 
-from podcast_pipeline.workspace_store import atomic_write_text
+from podcast_pipeline.example_corpus import write_example_corpus
 
 
 class RssExamplesError(RuntimeError):
@@ -259,16 +259,20 @@ def write_rss_examples_jsonl(
     output_path: Path,
 ) -> int:
     """Publish unique records atomically and return the number written."""
-    records: dict[str, str] = {}
+    return write_example_corpus(_unique_records(examples), output_path, error_type=RssExamplesError)
+
+
+def _unique_records(examples: Sequence[RssEpisodeExample]) -> Iterator[dict[str, Any]]:
+    seen: dict[str, dict[str, Any]] = {}
     for example in examples:
         record = example.to_record()
         example_id = record["example_id"]
-        line = json.dumps(record, ensure_ascii=False, sort_keys=True) + "\n"
-        previous = records.setdefault(example_id, line)
-        if previous != line:
-            raise RssExamplesError(f"Conflicting RSS examples for ID {example_id}.")
-    atomic_write_text(output_path.expanduser(), "".join(records.values()))
-    return len(records)
+        if example_id in seen:
+            if seen[example_id] != record:
+                raise RssExamplesError(f"Conflicting RSS examples for ID {example_id}.")
+            continue
+        seen[example_id] = record
+        yield record
 
 
 MAX_RSS_BYTES = 8 * 1024 * 1024

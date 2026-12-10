@@ -11,8 +11,8 @@ from typing import Any
 
 import httpx
 
+from podcast_pipeline.example_corpus import write_example_corpus
 from podcast_pipeline.rss_examples import normalize_html, normalize_text
-from podcast_pipeline.workspace_store import atomic_write_text
 
 
 class CmsExamplesError(RuntimeError):
@@ -187,11 +187,7 @@ def write_cms_examples_jsonl(
     examples: Sequence[CmsEpisodeExample],
     output_path: Path,
 ) -> None:
-    output_path = output_path.expanduser()
-    content = "".join(
-        json.dumps(example.to_record(), ensure_ascii=False, sort_keys=True) + "\n" for example in examples
-    )
-    atomic_write_text(output_path, content)
+    write_example_corpus((example.to_record() for example in examples), output_path, error_type=CmsExamplesError)
 
 
 def _fetch_cms_json(*, api_url: str, timeout_seconds: float, limit: int) -> Any:
