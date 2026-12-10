@@ -339,8 +339,9 @@ def _atom_inline(entry: ElementTree.Element, name: str, *, as_html: bool = False
     if element is None or len(element) or "src" in element.attrib:
         return None
     kind = element.get("type", "text")
-    value = (element.text or "").strip()
+    value = element.text or ""
     if kind == "text":
+        value = value.strip()
         return (normalize_html(html.escape(value, quote=False)) if as_html else value) or None
     if kind == "html":
         return normalize_html(value) or None
@@ -488,9 +489,11 @@ def normalize_html(value: str) -> str:
 
     blocks = _PreformattedBlocks(text)
     try:
-        blocks.feed(text)
-    except (ValueError, AssertionError):
-        # HTMLParser can reject malformed declarations and numeric attribute references.
+        # Only tag positions matter. Mask entity openers in the parser copy so
+        # even numeric references in attributes are never decoded.
+        blocks.feed(text.replace("&", "_"))
+    except AssertionError:
+        # Older HTMLParser versions reject malformed marked sections.
         return text
     parts: list[str] = []
     pos = 0

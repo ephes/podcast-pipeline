@@ -74,3 +74,12 @@ def test_prefixed_atom_entries_share_distinct_selection() -> None:
         ("one", "<b>&amp;</b>"),
         ("two", "&lt;literal&gt;"),
     ]
+
+
+def test_inline_html_with_unclosed_pre_preserves_trailing_whitespace() -> None:
+    feed = (
+        '<feed xmlns="http://www.w3.org/2005/Atom"><entry><title>T</title>'
+        '<content type="html">&lt;pre&gt;  code\t\n\n\n</content></entry></feed>'
+    )
+    example = rss.parse_rss_examples(feed, feed_url="https://feed.test/feed", limit=1)[0]
+    assert example.description_html == "<pre>  code\t\n\n\n"

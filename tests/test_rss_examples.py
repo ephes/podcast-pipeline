@@ -172,6 +172,13 @@ def test_pre_tag_in_attribute_does_not_change_prose_handling() -> None:
     assert normalize_html('<p title="<pre>">two   words</p>') == '<p title="<pre>">two words</p>'
 
 
+def test_pre_detection_leaves_numeric_attribute_entities_opaque() -> None:
+    paragraph = '<p title="&#' + "9" * 5000 + ';">'
+    assert (
+        normalize_html(f"{paragraph}two   words</p><pre>  code</pre>") == f"{paragraph}two words</p><pre>  code</pre>"
+    )
+
+
 def test_unclosed_pre_preserves_trailing_whitespace() -> None:
     assert normalize_html("  Code   follows <pre>    x\n\n\n") == "Code follows <pre>    x\n\n\n"
 
