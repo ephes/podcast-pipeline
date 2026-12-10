@@ -244,6 +244,22 @@ def test_math_html_annotation_does_not_close_outer_pre(encoding: str) -> None:
     assert normalize_html(f"{block}   after") == f"{block} after"
 
 
+@pytest.mark.parametrize(
+    "graphic",
+    [
+        "<svg><title><title>literal </pre></title></title></svg>",
+        '<math><annotation-xml encoding="text/plain"><svg><foreignObject><textarea>literal </pre></textarea>'
+        "</foreignObject></svg></annotation-xml></math>",
+        '<math><annotation-xml encoding="text/html" data-note="&#'
+        + "0" * 5000
+        + '65;"><textarea>literal </pre></textarea></annotation-xml></math>',
+    ],
+)
+def test_foreign_content_cannot_close_a_surrounding_pre(graphic: str) -> None:
+    block = f"<pre>{graphic}    code</pre>"
+    assert normalize_html(f"{block}   after") == f"{block} after"
+
+
 def test_unclosed_pre_preserves_trailing_whitespace() -> None:
     assert normalize_html("  Code   follows <pre>    x\n\n\n") == "Code follows <pre>    x\n\n\n"
 

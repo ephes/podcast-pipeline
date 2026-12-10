@@ -11,7 +11,6 @@ import stat
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from hashlib import sha256
-from html.parser import HTMLParser
 from pathlib import Path
 from time import monotonic
 from typing import Any
@@ -476,38 +475,10 @@ def _after_html_start(text: str, tag: str, pos: int) -> int:
     return pos
 
 
-class _AnnotationEncoding(HTMLParser):
-    is_html = False
-
-    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
-        for name, value in attrs:
-            if name == "encoding":
-                self.is_html = (value or "").lower() in {"text/html", "application/xhtml+xml"}
-                break
-
-
-def _child_namespace(parent: str, tag: str, text: str, start: int, end: int) -> str:
-    if parent == "html" and tag in {"svg", "math"}:
-        return tag
-    if parent == "svg" and tag in {"foreignobject", "desc", "title"}:
-        return "html"
-    if parent == "math" and tag in {"mi", "mo", "mn", "ms", "mtext"}:
-        return "html"
-    if parent == "math" and tag == "annotation-xml":
-        encoding = _AnnotationEncoding()
-        try:
-            encoding.feed(text[start:end])
-        except ValueError:
-            return parent
-        if encoding.is_html:
-            return "html"
-    return parent
-
-
-def _source_tags(text: str, *, xml_elements: bool) -> Iterator[tuple[str, int, int]]:
-    """Yield tag offsets, skipping declarations and the bodies of HTML raw-text elements."""
+def _source_tags(text: str, *, xml_elements: bool) -> Iterator[tuple[str, int, int, int]]:
+    """Yield pre tags with their source offsets and enclosing SVG/MathML depth."""
     pos = 0
-    contexts = [("", "xml" if xml_elements else "html")]
+    foreign: list[str] = []
     while match := _TAG_OPEN.search(text, pos):
         pos = match.end()
         if match[1] is None:
@@ -517,27 +488,30 @@ def _source_tags(text: str, *, xml_elements: bool) -> Iterator[tuple[str, int, i
         if tag_end is None:
             break
         pos = tag_end.end()
-        closing_tag, namespace = contexts[-1]
-        child_namespace = _child_namespace(namespace, tag, text, match.start(), pos)
-        if tag_end[1] and (namespace != "html" or child_namespace != "html"):
+        if tag_end[1] and (xml_elements or foreign or tag in {"svg", "math"}):
             continue
-        yield tag, match.start(), pos
-        if tag == closing_tag:
-            contexts.pop()
-        elif child_namespace != namespace or closing_tag == "/" + tag:
-            contexts.append(("/" + tag, child_namespace))
-        elif namespace == "html":
+        if tag in {"svg", "math"}:
+            foreign.append("/" + tag)
+        elif foreign and tag == foreign[-1]:
+            foreign.pop()
+        elif tag in {"pre", "/pre"}:
+            yield tag, match.start(), pos, len(foreign)
+        elif not xml_elements:
             pos = _after_html_start(text, tag, pos)
 
 
 def _preformatted_spans(text: str, *, xml_elements: bool) -> Iterator[tuple[int, int]]:
-    depth = start = 0
-    for tag, tag_start, tag_end in _source_tags(text, xml_elements=xml_elements):
+    # A tag inside embedded SVG or MathML cannot close a pre surrounding that
+    # graphic. Its contents already belong to the same protected source span.
+    depth = start = container = 0
+    for tag, tag_start, tag_end, foreign_depth in _source_tags(text, xml_elements=xml_elements):
+        if depth and foreign_depth != container:
+            continue
         if tag == "pre":
             if depth == 0:
-                start = tag_start
+                start, container = tag_start, foreign_depth
             depth += 1
-        elif tag == "/pre" and depth:
+        elif depth:
             depth -= 1
             if depth == 0:
                 yield start, tag_end
