@@ -475,6 +475,21 @@ def _implicit_pre_end(node: Node, opening_end: int, eof: int) -> int:
         node = parent
 
 
+def _descendant_end(node: Node) -> int:
+    end = 0
+    stack = [node.first_child] if node.first_child is not None else []
+    while stack:
+        child = stack.pop()
+        if child.next is not None:
+            stack.append(child.next)
+        for source_range in (child.source_range, child.end_tag_range):
+            if source_range:
+                end = max(end, source_range[1])
+        if child.first_child is not None:
+            stack.append(child.first_child)
+    return end
+
+
 def _html_pre_spans(text: str) -> Iterator[tuple[int, int]]:
     document = HTMLParser(text, is_fragment=True, positions=True)
     # Template bodies are inert source markup, separate from rendered prose.
@@ -494,6 +509,9 @@ def _html_pre_spans(text: str) -> Iterator[tuple[int, int]]:
             end = closing[1] if closing else len(text)
         else:
             end = closing[1] if closing else _implicit_pre_end(node, opening[1], len(text))
+            # Misnested end tags (e.g. </form>) can leave later text inside the
+            # pre; its own content always belongs to the preserved span.
+            end = max(end, _descendant_end(node))
         covered = end
         yield start, covered
 
@@ -517,13 +535,14 @@ def _preformatted_spans(text: str, *, xml_elements: bool) -> Iterator[tuple[int,
 
 
 def _normalize_html_space(text: str) -> str:
-    text = text.replace("\r\n", "\n").replace("\r", "\n").replace("\xa0", " ")
+    text = text.replace("\xa0", " ")
     return _BLANK_LINES_RE.sub("\n\n", _INLINE_SPACE_RE.sub(" ", text))
 
 
 def normalize_html(value: str, *, xml_elements: bool = False) -> str:
     # XML decoding is complete. Copy HTML entity syntax from the source.
-    text = _remove_html_comments(value)
+    # Line endings are normalized before comments are removed, as before.
+    text = _remove_html_comments(value.replace("\r\n", "\n").replace("\r", "\n"))
     folded = text.lower()
     if "<pre" not in folded and not (xml_elements and ":pre" in folded):
         return _normalize_html_space(text).strip()

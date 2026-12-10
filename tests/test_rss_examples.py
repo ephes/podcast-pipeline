@@ -285,6 +285,15 @@ def test_pre_before_table_row_preserves_source_order() -> None:
     assert normalize_html(source) == source
 
 
+def test_misnested_form_end_keeps_remaining_pre_content() -> None:
+    source = "<form><pre>    first</form>\n\n\n\tsecond\n"
+    assert normalize_html(f"  {source}") == source
+
+
+def test_line_endings_normalize_before_comment_removal() -> None:
+    assert normalize_html("a\r<!-- c -->\nb") == "a\n\nb"
+
+
 def test_pre_inside_nested_templates_keeps_whitespace() -> None:
     block = "<template><template><pre>    code\t\n\n\n</pre></template></template>"
     assert normalize_html(f"before   code {block}   after") == f"before code {block} after"
