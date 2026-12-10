@@ -22,7 +22,8 @@
 - `keywords` (list of strings): RSS keywords in their original order, followed by direct item categories in feed order.
   Atom entries use the `term` attribute of each direct Atom `category`. Each category is one value, including any
   spaces or commas. Empty values are skipped and the first occurrence of each distinct string is kept.
-  Tag-asset few-shot prompts use these as the published tags.
+  Tag-asset few-shot prompts render each tag on one line. The comma-separated iTunes prompt omits
+  terms containing a comma. The original terms remain available for topic matching.
 
 ## CMS-only fields
 

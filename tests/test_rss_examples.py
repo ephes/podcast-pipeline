@@ -623,3 +623,17 @@ def test_episode_categories_rank_exported_examples(feed: str, expected: tuple[st
     assert [record.keywords for record in records] == [(), expected]
     (selected,) = select_few_shot_records(examples=records, topics=["Data Science"], limit=1)
     assert selected.example_id == second.example_id()
+
+
+def test_oversized_episode_category_preserves_previous_corpus(tmp_path: Path) -> None:
+    category = "ü" * (128 * 1024)
+    feed = (
+        "<rss><channel><item><title>A</title><description>B</description>"
+        f"<category>{category}</category></item></channel></rss>"
+    )
+    episodes = parse_rss_examples(feed, feed_url="https://feed.example/", limit=1)
+    output = tmp_path / "examples.jsonl"
+    output.write_bytes(b"previous corpus\n")
+    with pytest.raises(RssExamplesError, match="line limit"):
+        write_rss_examples_jsonl(examples=episodes, output_path=output)
+    assert output.read_bytes() == b"previous corpus\n"

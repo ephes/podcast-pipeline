@@ -381,3 +381,19 @@ def test_write_selected_tags_rejects_line_breaks(tmp_path: Path, bad_tag: str) -
     assert error is not None and "line breaks" in error
     assert unchanged is state
     assert not store.layout.selected_text_path("cms_tags", TextFormat.markdown).exists()
+
+
+@pytest.mark.parametrize(
+    ("asset", "expected"),
+    [
+        ("itunes_keywords", "Data Science"),
+        ("cms_tags", "- Art, Design\n- Data Science"),
+        ("audio_tags", "- Art, Design\n- Data Science"),
+    ],
+)
+def test_category_examples_fit_tag_output(asset: str, expected: str) -> None:
+    record = FewShotExampleRecord(
+        example_id="rss_1", input_text="A", output_text="B", keywords=("Art, Design", "Data\nScience")
+    )
+    (shot,) = tag_few_shots(asset, settings=TagSettings(examples=(record,)), topics=[])
+    assert shot.output_text == expected

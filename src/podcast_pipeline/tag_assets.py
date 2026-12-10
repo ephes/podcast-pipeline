@@ -268,11 +268,15 @@ def tag_cap_error(asset_id: str, count: int, max_tags: int) -> str | None:
     return None
 
 
-def _record_tags(record: FewShotExampleRecord, asset_id: str) -> tuple[str, ...]:
-    # CMS exports carry Wagtail tags; RSS exports carry itunes:keywords.
+def _record_tags(record: FewShotExampleRecord, asset_id: str) -> Iterable[str]:
     if asset_id == AssetKind.cms_tags.value:
-        return record.tags or record.keywords
-    return record.keywords or record.tags
+        tags = record.tags or record.keywords
+    else:
+        tags = record.keywords or record.tags
+    for tag in tags:
+        if asset_id == AssetKind.itunes_keywords.value and "," in tag:
+            continue
+        yield " ".join(tag.splitlines())
 
 
 def _tag_key(value: str) -> str:
