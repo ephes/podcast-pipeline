@@ -932,7 +932,9 @@ The three chunk counts include only canonical filenames (e.g. `chunk_0002.txt`,
 to the scan budget but does not count as metadata. The summary count can be zero while pairs
 await processing. Status lists IDs missing
 text or metadata and summaries without a complete source pair. A pair awaiting its summary
-appears under **Ready for summary**. This filename check does not validate file contents.
+appears under **Ready for summary**. Consecutive IDs are shown as ranges such as
+`chunk_0001-chunk_0100`, and long lists continue on indented lines. This filename check does not
+validate file contents.
 Directories, symlinks and special files matching an artifact name leave that evidence missing
 unless a regular file also matches.
 Invalid state blocks selection readiness; invalid review evidence stops status with a concise error.

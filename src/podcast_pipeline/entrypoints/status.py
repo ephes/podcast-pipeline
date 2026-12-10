@@ -387,6 +387,10 @@ def _glob_count(path: Path, pattern: str, inspection: _Inspection) -> int:
     return sum(1 for _ in inspection.paths(path, pattern, regular_only=True))
 
 
+# Ranges of chunk IDs per output line, so a line stays well below the 1,000-character output cap.
+_CHUNK_RANGES_PER_LINE = 20
+
+
 def _chunk_ids(directory: Path, suffix: str, inspection: _Inspection) -> set[int]:
     ids: set[int] = set()
     for path in inspection.paths(directory, f"chunk_*{suffix}", regular_only=True):
@@ -415,8 +419,25 @@ def _chunk_checks(layout: EpisodeWorkspaceLayout, inspection: _Inspection) -> li
         ("Ready for summary", pairs - summaries),
     ):
         if ids:
-            lines.append(_format_check(label, ", ".join(f"chunk_{chunk_id:04d}" for chunk_id in sorted(ids))))
+            lines.extend(_format_chunk_ids(label, ids))
     return lines
+
+
+def _format_chunk_ids(label: str, ids: set[int]) -> list[str]:
+    """Render consecutive IDs as ranges, wrapped so no line reaches the output length cap."""
+    ranges: list[str] = []
+    ordered = sorted(ids)
+    start = previous = ordered[0]
+    for chunk_id in [*ordered[1:], None]:
+        if chunk_id is not None and chunk_id == previous + 1:
+            previous = chunk_id
+            continue
+        ranges.append(f"chunk_{start:04d}" if start == previous else f"chunk_{start:04d}-chunk_{previous:04d}")
+        if chunk_id is not None:
+            start = previous = chunk_id
+    lines = [ranges[i : i + _CHUNK_RANGES_PER_LINE] for i in range(0, len(ranges), _CHUNK_RANGES_PER_LINE)]
+    first, *rest = lines
+    return [_format_check(label, ", ".join(first)), *(f"    {', '.join(line)}" for line in rest)]
 
 
 def _candidate_assets(layout: EpisodeWorkspaceLayout, inspection: _Inspection) -> set[str]:
