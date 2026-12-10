@@ -296,23 +296,27 @@ def test_status_refuses_redirected_summary_directory(tmp_path: Path) -> None:
     result = CliRunner().invoke(app, ["status", "--workspace", str(workspace)])
     assert result.exit_code == 0, result.output
     assert "summaries/episode: inconsistent (summaries/episode is not a regular workspace directory)" in result.output
-    assert "Replace `summaries/episode` with a regular directory inside the workspace" in result.output
-    assert f"podcast draft --workspace {workspace}` to regenerate the episode summary." in result.output
+    assert "Replace `summaries/episode` with regular directories inside the workspace" in result.output
+    assert "podcast draft" not in result.output
 
 
-@pytest.mark.parametrize("redirected", ["summaries", "transcript"])
-def test_status_names_redirected_parent_before_probing_children(tmp_path: Path, redirected: str) -> None:
+@pytest.mark.parametrize("redirected", [("summaries",), ("transcript",), ("summaries", "transcript")])
+def test_status_names_redirected_parents_before_probing_children(tmp_path: Path, redirected: tuple[str, ...]) -> None:
     workspace = tmp_path / "episode"
     workspace.mkdir()
-    (tmp_path / "outside").mkdir()
-    (workspace / redirected).symlink_to(tmp_path / "outside", target_is_directory=True)
+    for name in redirected:
+        (tmp_path / f"outside-{name}").mkdir()
+        (workspace / name).symlink_to(tmp_path / f"outside-{name}", target_is_directory=True)
 
     result = CliRunner().invoke(app, ["status", "--workspace", str(workspace)])
     assert result.exit_code == 0, result.output
-    assert f"summaries/episode: inconsistent ({redirected} is not a regular workspace directory)" in result.output
-    assert f"Replace `{redirected}` with a regular directory inside the workspace" in result.output
-    assert not (tmp_path / "outside" / "episode").exists()
-    if redirected == "transcript":
+    labels = ", ".join(f"`{name}`" for name in sorted(redirected))
+    assert f"Replace {labels} with regular directories inside the workspace" in result.output
+    assert "podcast draft" not in result.output
+    assert "podcast transcribe" not in result.output
+    if "transcript" in redirected:
         expected = "transcript/transcript.txt: inconsistent (transcript is not a regular workspace directory)"
         assert expected in result.output
-        assert "podcast transcribe" not in result.output
+    first = "summaries" if "summaries" in redirected else "transcript"
+    assert f"summaries/episode: inconsistent ({first} is not a regular workspace directory)" in result.output
+    assert not any(list((tmp_path / f"outside-{name}").iterdir()) for name in redirected)

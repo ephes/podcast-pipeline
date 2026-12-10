@@ -928,8 +928,10 @@ The `summaries/episode` line shows `ok` when the completion receipt matches the 
 chunk manifest and all three summary files (JSON, Markdown and HTML). An empty workspace
 shows `missing`. A partial export, an older summary without a receipt, or changed files
 show `inconsistent`. Run `podcast draft --workspace <episode>` to regenerate the summary.
-If `summaries/episode`, `transcript/chunks` or one of their parents is a symlink or not a directory, status
-reports `inconsistent` and asks you to replace it with a regular directory before regenerating.
+If `transcript`, `transcript/chunks`, `summaries/episode` or one of their parents is a symlink
+or not a directory, status reports `inconsistent`, names each such component, and asks you to
+replace them with regular directories (restoring the transcript if needed) before it suggests
+`podcast transcribe` or `podcast draft` again.
 Status only reads the evidence. These reads count toward its 8 MiB per-file and 32 MiB
 total limits. If either prevents verification, status reports an incomplete inspection.
 

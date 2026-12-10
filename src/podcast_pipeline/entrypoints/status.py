@@ -234,19 +234,19 @@ def _build_checklist(
         ],
     )
 
+    # Generating commands follow redirected directories that status refuses, so repairing them comes first.
+    redirects = _redirected_components(layout)
     transcript_path = layout.transcript_dir / "transcript.txt"
-    transcript_redirect = _first_redirected_component(layout.root, layout.transcript_dir)
-    transcript_ok = transcript_redirect is None and transcript_path.exists()
-    if transcript_redirect is not None:
-        label = transcript_redirect.relative_to(layout.root).as_posix()
-        transcript_status = f"inconsistent ({label} is not a regular workspace directory)"
+    transcript_ok = layout.transcript_dir not in redirects and transcript_path.exists()
+    if layout.transcript_dir in redirects:
+        transcript_status = _redirect_status(layout, redirects[layout.transcript_dir])
     else:
         transcript_status = "ok" if transcript_ok else "missing"
     checklist.append(_format_check("transcript/transcript.txt", transcript_status))
 
     checklist.extend(_chunk_checks(layout, inspection))
 
-    summary_status, summary_step = _episode_summary_check(layout, inspection)
+    summary_status = _episode_summary_check(layout, inspection, redirects)
     checklist.append(_format_check("summaries/episode", summary_status))
 
     required_assets = _required_asset_ids()
@@ -280,12 +280,19 @@ def _build_checklist(
         next_steps.append("Fix invalid state.json before updating selections.")
 
     workspace_arg = shlex.quote(str(layout.root))
-    if not transcript_ok and transcript_redirect is None:
-        next_steps.append(f"Run `podcast transcribe --workspace {workspace_arg}` to generate the transcript.")
-    if summary_step is not None:
-        next_steps.append(summary_step.format(workspace=workspace_arg))
-    elif missing_candidates:
-        next_steps.append(f"Run `podcast draft --workspace {workspace_arg}` to generate copy candidates.")
+    if redirects:
+        labels = ", ".join(sorted({f"`{_workspace_label(layout, path)}`" for path in redirects.values()}))
+        next_steps.append(
+            f"Replace {labels} with regular directories inside the workspace (restore the transcript if needed),"
+            " then run `podcast status` again."
+        )
+    else:
+        if not transcript_ok:
+            next_steps.append(f"Run `podcast transcribe --workspace {workspace_arg}` to generate the transcript.")
+        if summary_status != "ok":
+            next_steps.append(f"Run `podcast draft --workspace {workspace_arg}` to regenerate the episode summary.")
+        elif missing_candidates:
+            next_steps.append(f"Run `podcast draft --workspace {workspace_arg}` to generate copy candidates.")
     if pending_selections:
         next_steps.append(f"Run `podcast pick --workspace {workspace_arg}` to select final copy.")
 
@@ -419,24 +426,43 @@ def _chunk_ids(directory: Path, suffix: str, inspection: _Inspection) -> set[int
     return ids
 
 
-def _episode_summary_check(layout: EpisodeWorkspaceLayout, inspection: _Inspection) -> tuple[str, str | None]:
-    """Verify the summary like `podcast draft` does, returning the status and its next step (if any)."""
-    regenerate = "Run `podcast draft --workspace {workspace}` to regenerate the episode summary."
+def _redirected_components(layout: EpisodeWorkspaceLayout) -> dict[Path, Path]:
+    """Map each generated directory to its first existing component that is not a real directory, root-first."""
+    redirects: dict[Path, Path] = {}
+    for directory in (layout.transcript_dir, layout.transcript_chunks_dir, layout.episode_summary_dir):
+        current = layout.root
+        for part in directory.relative_to(layout.root).parts:
+            current /= part
+            try:
+                mode = current.lstat().st_mode
+            except FileNotFoundError:
+                break
+            if not stat.S_ISDIR(mode):
+                redirects[directory] = current
+                break
+    return redirects
+
+
+def _workspace_label(layout: EpisodeWorkspaceLayout, path: Path) -> str:
+    return path.relative_to(layout.root).as_posix()
+
+
+def _redirect_status(layout: EpisodeWorkspaceLayout, component: Path) -> str:
+    return f"inconsistent ({_workspace_label(layout, component)} is not a regular workspace directory)"
+
+
+def _episode_summary_check(
+    layout: EpisodeWorkspaceLayout, inspection: _Inspection, redirects: dict[Path, Path]
+) -> str:
+    """Verify the summary like `podcast draft` does, without probing below a redirected directory."""
     for directory in (layout.episode_summary_dir, layout.transcript_chunks_dir):
-        # The draft loader follows a redirected directory that status refuses, so regenerating would not help.
-        redirected = _first_redirected_component(layout.root, directory)
-        if redirected is not None:
-            label = redirected.relative_to(layout.root).as_posix()
-            return (
-                f"inconsistent ({label} is not a regular workspace directory)",
-                f"Replace `{label}` with a regular directory inside the workspace, then run"
-                " `podcast draft --workspace {workspace}` to regenerate the episode summary.",
-            )
+        if directory in redirects:
+            return _redirect_status(layout, redirects[directory])
     summary = load_complete_episode_summary(
         layout, read_bytes=inspection.summary_bytes, digest_file=inspection.summary_digest
     )
     if summary is not None:
-        return "ok", None
+        return "ok"
     if any(
         os.path.lexists(path)
         for path in (
@@ -446,22 +472,8 @@ def _episode_summary_check(layout: EpisodeWorkspaceLayout, inspection: _Inspecti
             layout.episode_summary_html_path(),
         )
     ):
-        return "inconsistent (completion receipt missing or artifacts do not match)", regenerate
-    return "missing", regenerate
-
-
-def _first_redirected_component(root: Path, directory: Path) -> Path | None:
-    """Return the first existing component below root that is not a real directory, checked root-first."""
-    current = root
-    for part in directory.relative_to(root).parts:
-        current /= part
-        try:
-            mode = current.lstat().st_mode
-        except FileNotFoundError:
-            return None
-        if not stat.S_ISDIR(mode):
-            return current
-    return None
+        return "inconsistent (completion receipt missing or artifacts do not match)"
+    return "missing"
 
 
 def _chunk_checks(layout: EpisodeWorkspaceLayout, inspection: _Inspection) -> list[str]:
