@@ -988,11 +988,18 @@ def test_definition_cannot_interrupt_code_after_a_reference(before: bool) -> Non
     )
 
 
-@pytest.mark.parametrize("malformed", ["<./incomplete", "<>", "<./a<b>", "<./guide\\>"])
-def test_malformed_bracketed_definition_stays_text_and_reserves_no_id(malformed: str) -> None:
+@pytest.mark.parametrize(
+    ("malformed", "visible"),
+    [
+        ("<./incomplete", "&lt;./incomplete"),
+        ("<>", "&lt;&gt;"),
+        ("<./a<b>", "&lt;./a&lt;b&gt;"),
+        ("<./guide\\>", "&lt;./guide&gt;"),
+    ],
+)
+def test_malformed_bracketed_definition_stays_text_and_reserves_no_id(malformed: str, visible: str) -> None:
     rendered = _render("[Source][docs]", "", f"[docs]: {malformed}", "", "[docs]: ./guide")
-    assert rendered.startswith('<p><a href="./guide">Source</a></p>\n<p>[docs]: &lt;')
-    assert rendered.count("<p>") == 2
+    assert rendered == f'<p><a href="./guide">Source</a></p>\n<p>[docs]: {visible}</p>\n'
 
 
 def test_bracketed_definition_destination_drops_its_brackets() -> None:
