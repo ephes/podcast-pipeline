@@ -83,7 +83,8 @@ GUIDs such as `episode-1`. Repeat exports from a canonical source keep stable ID
 Within one export, only the first copy of an identical record is written, and repeats do not count
 toward `--limit`. If records with the same ID differ in any field before the export has selected
 `--limit` distinct episodes, the exporter reports the hashed ID and leaves the prior corpus in place.
-Items after the limit is reached are not read, so a later conflicting copy does not stop the export.
+Items after that point are skipped for selection and conflict checks, so a later conflicting copy
+does not stop the export; the whole document is still parsed and held to the XML limits.
 
 Regenerate existing RSS corpora with `podcast rss-examples` and replace old files rather than
 combining old and new identifiers. Record schema version remains 1. Sources distinguished only by
