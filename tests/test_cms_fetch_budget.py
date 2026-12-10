@@ -304,10 +304,17 @@ def test_pagination_budget_failure_preserves_corpus(
 
 
 @pytest.mark.parametrize(
-    ("target", "userinfo"), [("cms.example", ""), ("cms.example", "user:test@"), ("cdn.cms.example", "user:test@")]
+    ("source", "target", "userinfo"),
+    [
+        ("cms.example", "cms.example", ""),
+        ("cms.example", "cms.example", ":@"),
+        ("cms.example", "cms.example", "user:test@"),
+        ("cms.example", "cdn.cms.example", "user:test@"),
+        ("cms", "cms.local", ""),
+    ],
 )
 def test_pagination_continues_at_redirect_target_with_effective_offset(
-    monkeypatch: pytest.MonkeyPatch, target: str, userinfo: str
+    monkeypatch: pytest.MonkeyPatch, source: str, target: str, userinfo: str
 ) -> None:
     requests: list[httpx.URL] = []
 
@@ -321,8 +328,8 @@ def test_pagination_continues_at_redirect_target_with_effective_offset(
                     "Set-Cookie": "page_session=test; Path=/pages",
                 },
             )
-        assert ("authorization" in request.headers) == (bool(userinfo) and target == "cms.example")
-        assert ("page_session=test" in request.headers.get("cookie", "")) == (target == "cms.example")
+        assert ("authorization" in request.headers) == (userinfo == "user:test@" and target == source)
+        assert ("page_session=test" in request.headers.get("cookie", "")) == (target == source)
         assert request.url.params["limit"] == "1"
         offset = request.url.params.get_list("offset")[-1]
         item = {"title": offset, "description": "Notes"}
@@ -333,10 +340,26 @@ def test_pagination_continues_at_redirect_target_with_effective_offset(
     monkeypatch.setattr(
         cms_examples.httpx, "Client", lambda **kw: client_class(**kw, transport=httpx.MockTransport(handler))
     )
-    examples = cms_examples.fetch_cms_examples(api_url=f"https://{userinfo}cms.example/alias?filter=y", limit=2)
+    examples = cms_examples.fetch_cms_examples(api_url=f"https://{userinfo}{source}/alias?filter=y", limit=2)
     assert [example.title for example in examples] == ["4", "5"]
     assert [url.path for url in requests] == ["/alias", "/pages", "/pages"]
     assert requests[-1].params.get_list("offset") == ["5"]
     assert requests[-1].params["tag"] == "x"
     assert "filter" not in requests[-1].params
-    assert all(example.api_url == "https://cms.example/alias" for example in examples)
+    assert all(example.api_url == f"https://{source}/alias" for example in examples)
+
+
+def test_schemeless_cms_url_has_content_free_error(tmp_path: Path) -> None:
+    result = CliRunner().invoke(
+        app,
+        [
+            "cms-examples",
+            "--api-url",
+            "cms.example/pages?token=private-test-value",
+            "--output",
+            str(tmp_path / "out.jsonl"),
+        ],
+    )
+    assert result.exit_code == 2
+    assert "absolute HTTP or HTTPS URL" in result.output
+    assert "private-test-value" not in result.output

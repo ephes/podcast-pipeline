@@ -231,7 +231,9 @@ def test_export_strips_url_credentials_from_records_selection_and_diagnostics(
     public_url = "https://link-user:link-password@example.com/episode?key=link-token#link-fragment"
     calls: list[str] = []
 
-    def read(client: httpx.Client, request: httpx.Request, byte_limit: int) -> tuple[bytes, httpx.Request]:
+    def read(
+        client: httpx.Client, request: httpx.Request, byte_limit: int, cookies_by_host: object
+    ) -> tuple[bytes, httpx.Request]:
         calls.append(str(request.url.copy_remove_param("limit")))
         return json.dumps(
             {"items": [{"id": 42, "title": "Episode", "description": "<p>Notes</p>", "url": public_url}]}
@@ -280,7 +282,9 @@ def test_ambiguous_or_deep_cms_json_preserves_export(
     from podcast_pipeline import cms_examples
     from podcast_pipeline.entrypoints.cli import app
 
-    monkeypatch.setattr(cms_examples, "_read_cms_response", lambda client, request, byte_limit: (body, request))
+    monkeypatch.setattr(
+        cms_examples, "_read_cms_response", lambda client, request, byte_limit, cookies_by_host: (body, request)
+    )
     output = tmp_path / "examples.jsonl"
     output.write_bytes(b"previous corpus\n")
     result = CliRunner().invoke(app, ["cms-examples", "--api-url", "https://cms.example/api", "--output", str(output)])
