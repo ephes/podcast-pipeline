@@ -312,6 +312,7 @@ def test_status_names_redirected_parents_before_probing_children(tmp_path: Path,
     assert result.exit_code == 0, result.output
     labels = ", ".join(f"`{name}`" for name in sorted(redirected))
     assert f"Replace {labels} with regular directories inside the workspace" in result.output
+    assert f"podcast status --workspace {workspace}` again." in result.output
     assert "podcast draft" not in result.output
     assert "podcast transcribe" not in result.output
     if "transcript" in redirected:

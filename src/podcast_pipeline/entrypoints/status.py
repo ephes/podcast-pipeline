@@ -284,7 +284,7 @@ def _build_checklist(
         labels = ", ".join(sorted({f"`{_workspace_label(layout, path)}`" for path in redirects.values()}))
         next_steps.append(
             f"Replace {labels} with regular directories inside the workspace (restore the transcript if needed),"
-            " then run `podcast status` again."
+            f" then run `podcast status --workspace {workspace_arg}` again."
         )
     else:
         if not transcript_ok:
