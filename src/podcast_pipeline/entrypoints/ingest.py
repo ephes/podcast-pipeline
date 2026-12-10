@@ -43,7 +43,7 @@ def run_ingest(
             saved_tracks = episode_yaml.get("tracks", [])
             tracks, retained = _build_tracks(track_paths, saved_tracks, media_dir)
             if dry_run:
-                typer.echo(f"Workspace: {workspace}")
+                typer.echo(f"Workspace: {_printable(workspace)}")
                 _print_track_changes(saved_tracks, tracks, retained)
                 return
 
@@ -78,7 +78,7 @@ def _print_track_changes(
 
 def _printable(value: object) -> str:
     # Escape control characters so one track always prints as one line.
-    return "".join(char if char.isprintable() else repr(char)[1:-1] for char in str(value))
+    return "".join(char if char.isprintable() and char != "\\" else repr(char)[1:-1] for char in str(value))
 
 
 def _collect_track_paths(media_dir: Path, tracks_glob: str) -> list[Path]:
