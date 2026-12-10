@@ -429,7 +429,13 @@ def _chunk_ids(directory: Path, suffix: str, inspection: _Inspection) -> set[int
 def _redirected_components(layout: EpisodeWorkspaceLayout) -> dict[Path, Path]:
     """Map each generated directory to its first existing component that is not a real directory, root-first."""
     redirects: dict[Path, Path] = {}
-    for directory in (layout.transcript_dir, layout.transcript_chunks_dir, layout.episode_summary_dir):
+    generated = (
+        layout.transcript_dir,
+        layout.transcript_chunks_dir,
+        layout.chunk_summaries_dir,
+        layout.episode_summary_dir,
+    )
+    for directory in generated:
         current = layout.root
         for part in directory.relative_to(layout.root).parts:
             current /= part

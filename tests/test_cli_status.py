@@ -322,3 +322,15 @@ def test_status_names_redirected_parents_before_probing_children(tmp_path: Path,
     first = "summaries" if "summaries" in redirected else "transcript"
     assert f"summaries/episode: inconsistent ({first} is not a regular workspace directory)" in result.output
     assert not any(list((tmp_path / f"outside-{name}").iterdir()) for name in redirected)
+
+
+def test_status_refuses_redirected_chunk_summary_directory(tmp_path: Path) -> None:
+    workspace = tmp_path / "episode"
+    (workspace / "summaries").mkdir(parents=True)
+    (tmp_path / "outside").mkdir()
+    (workspace / "summaries" / "chunks").symlink_to(tmp_path / "outside", target_is_directory=True)
+
+    result = CliRunner().invoke(app, ["status", "--workspace", str(workspace)])
+    assert result.exit_code == 0, result.output
+    assert "Replace `summaries/chunks` with regular directories inside the workspace" in result.output
+    assert "podcast draft" not in result.output
