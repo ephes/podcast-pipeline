@@ -351,7 +351,8 @@ def _parse_atom_entry(entry: ElementTree.Element, *, feed_url: str) -> RssEpisod
         (
             href
             for el in entry.iterfind(f"{_ATOM}link")
-            if el.get("rel", "alternate") == "alternate" and (href := el.get("href", "").strip())
+            if el.get("rel", "alternate") in {"alternate", "http://www.iana.org/assignments/relation/alternate"}
+            and (href := el.get("href", "").strip())
         ),
         None,
     )

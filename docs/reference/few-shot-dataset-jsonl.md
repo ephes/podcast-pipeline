@@ -13,7 +13,7 @@
 - `title` (string): episode title.
 - `summary` (string or null): episode summary.
 - `link` (string or null): public episode URL.
-- `published` (string or null): publication timestamp as provided by the source.
+- `published` (string or null): publication timestamp as provided by the source. Atom entries fall back to their last update time when the publication time is absent.
 
 ## RSS-only fields
 

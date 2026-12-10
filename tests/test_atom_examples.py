@@ -26,6 +26,7 @@ def test_import_atom_snapshot(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -
     )
     assert result.exit_code == 0, result.output
     one, two = [json.loads(line) for line in output.read_text().splitlines()]
+    assert two["published"] == "2026-12-10"
     assert one["example_id"] != two["example_id"]
     assert (one["guid"], one["title"], one["link"]) == (
         "urn:episode:one",
