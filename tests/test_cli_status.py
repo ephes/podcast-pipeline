@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
+import pytest
 from typer.testing import CliRunner
 
 from podcast_pipeline.entrypoints.cli import app
@@ -57,7 +59,9 @@ def test_status_guides_real_copy_workflow(tmp_path: Path) -> None:
     assert "stub" in runner.invoke(app, ["draft-candidates", "--help"]).output.lower()
 
 
-def test_status_shows_recorded_production_and_cms_steps(tmp_path: Path) -> None:
+def test_status_shows_recorded_production_and_cms_steps(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("PODCAST_PIPELINE_CONFIG", str(tmp_path / "no-global-config.yaml"))
+    (tmp_path / "episode.yaml").write_text("episode_id: ep\ncms:\n  base_url: https://example.org\n")
     state = tmp_path / "state.json"
     state.write_text('{"episode_id":"ep","root_dir":".","auphonic_production_uuid":"old"}')
     cms = tmp_path / "cms/draft.json"
@@ -84,3 +88,56 @@ def test_status_shows_recorded_production_and_cms_steps(tmp_path: Path) -> None:
     assert "uuid=new, last_known_state=done, outputs_downloaded_at=2026-12-10T00:00:00" in result.output
     assert "podcast produce --workspace" not in result.output
     assert "podcast cms-publish --workspace" in result.output
+
+
+def test_status_asks_for_the_transcript_even_when_chunks_exist(tmp_path: Path) -> None:
+    chunks = tmp_path / "transcript/chunks"
+    chunks.mkdir(parents=True)
+    (chunks / "chunk_001.txt").write_text("text")
+    (chunks / "chunk_001.json").write_text("{}")
+    result = CliRunner().invoke(app, ["status", "--workspace", str(tmp_path)])
+    assert result.exit_code == 0
+    assert f"podcast transcribe --workspace {tmp_path}" in result.output
+
+
+def test_status_missing_production_needs_a_deliberate_restart(tmp_path: Path) -> None:
+    (tmp_path / "state.json").write_text(
+        '{"episode_id":"ep","root_dir":".","auphonic_production_uuid":"gone",'
+        '"auphonic_productions":[{"uuid":"gone","last_known_state":"missing"}]}'
+    )
+    result = CliRunner().invoke(app, ["status", "--workspace", str(tmp_path)])
+    assert result.exit_code == 0
+    assert "uuid=gone, last_known_state=missing" in result.output
+    assert f"podcast produce --restart --workspace {tmp_path}" in result.output
+    assert f"run `podcast produce --workspace {tmp_path}`" not in result.output
+
+
+@pytest.mark.parametrize(
+    "cms_config",
+    [None, "base_url: https://production.example", "base_url: https://example.org\n  parent_id: 7"],
+)
+def test_status_publish_hint_needs_the_configured_cms_target(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, cms_config: str | None
+) -> None:
+    monkeypatch.setenv("PODCAST_PIPELINE_CONFIG", str(tmp_path / "no-global-config.yaml"))
+    if cms_config is not None:
+        (tmp_path / "episode.yaml").write_text(f"episode_id: ep\ncms:\n  {cms_config}\n")
+    cms = tmp_path / "cms/draft.json"
+    cms.parent.mkdir()
+    cms.write_text('{"base_url":"https://example.org","parent_id":8,"episode_id":42}')
+    result = CliRunner().invoke(app, ["status", "--workspace", str(tmp_path)])
+    assert result.exit_code == 0
+    assert "episode_id=42, audio_attached=true, transcript_pending=false, configured site: no" in result.output
+    assert "cms-publish" not in result.output
+    assert f"podcast cms-draft --workspace {tmp_path}" in result.output
+
+
+def test_status_oversized_cms_checkpoint_does_not_exhaust_the_budget(tmp_path: Path) -> None:
+    cms = tmp_path / "cms/draft.json"
+    cms.parent.mkdir()
+    with cms.open("wb") as handle:
+        os.truncate(handle.fileno(), 40 * 1024 * 1024)  # sparse: larger than the 32 MiB status budget
+    result = CliRunner().invoke(app, ["status", "--workspace", str(tmp_path)])
+    assert result.exit_code == 0
+    assert "Checklist:" in result.output
+    assert "cms/draft.json: invalid" in result.output

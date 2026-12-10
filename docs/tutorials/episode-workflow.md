@@ -901,12 +901,17 @@ it. Each command takes `--workspace <episode>`. The separate `draft-candidates` 
 generates placeholder text for testing.
 
 Status shows the current Auphonic UUID, last known state and recorded download time from
-`state.json`. Use `podcast produce` to start or resume production. The CMS line shows the
+`state.json`. Use `podcast produce` to start or resume production. When the recorded
+production no longer exists in Auphonic, status names `podcast produce --restart`, which starts
+a new paid production; run it only when you want that. The CMS line shows the
 episode ID, audio attachment flag and pending transcript flag from `cms/draft.json`.
-Use `podcast cms-draft` to create or finish the draft. Check the preview and any manual
-steps in Wagtail before running `podcast cms-publish`. These lines describe local records.
+Use `podcast cms-draft` to create or finish the draft. Status suggests `podcast cms-publish`
+only when the checkpoint belongs to the CMS site (and `parent_id`, when configured) that
+`episode.yaml` and the global config name; otherwise the line ends with `configured site: no`.
+Check the preview and any manual steps in Wagtail before publishing. These lines describe local records.
 Status never contacts either service. A malformed CMS checkpoint is marked invalid and the
-rest of the checklist is still available. Its 64 KiB limit and the shared inspection budget apply.
+rest of the checklist is still available. Its 64 KiB limit applies before the shared inspection budget,
+so an oversized checkpoint is reported invalid without ending the inspection.
 
 `podcast status --workspace <episode>` is read-only. Status JSON must be coherent regular UTF-8
 workspace files (no symlink components), at most 8 MiB each and 64 JSON container levels deep.
