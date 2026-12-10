@@ -11,6 +11,7 @@ import stat
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from hashlib import sha256
+from html.parser import HTMLParser
 from pathlib import Path
 from time import monotonic
 from typing import Any
@@ -475,13 +476,31 @@ def _after_html_start(text: str, tag: str, pos: int) -> int:
     return pos
 
 
-def _child_namespace(parent: str, tag: str) -> str:
+class _AnnotationEncoding(HTMLParser):
+    is_html = False
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        for name, value in attrs:
+            if name == "encoding":
+                self.is_html = (value or "").lower() in {"text/html", "application/xhtml+xml"}
+                break
+
+
+def _child_namespace(parent: str, tag: str, text: str, start: int, end: int) -> str:
     if parent == "html" and tag in {"svg", "math"}:
         return tag
     if parent == "svg" and tag in {"foreignobject", "desc", "title"}:
         return "html"
     if parent == "math" and tag in {"mi", "mo", "mn", "ms", "mtext"}:
         return "html"
+    if parent == "math" and tag == "annotation-xml":
+        encoding = _AnnotationEncoding()
+        try:
+            encoding.feed(text[start:end])
+        except ValueError:
+            return parent
+        if encoding.is_html:
+            return "html"
     return parent
 
 
@@ -499,13 +518,13 @@ def _source_tags(text: str, *, xml_elements: bool) -> Iterator[tuple[str, int, i
             break
         pos = tag_end.end()
         closing_tag, namespace = contexts[-1]
-        child_namespace = _child_namespace(namespace, tag)
+        child_namespace = _child_namespace(namespace, tag, text, match.start(), pos)
         if tag_end[1] and (namespace != "html" or child_namespace != "html"):
             continue
         yield tag, match.start(), pos
         if tag == closing_tag:
             contexts.pop()
-        elif child_namespace != namespace:
+        elif child_namespace != namespace or closing_tag == "/" + tag:
             contexts.append(("/" + tag, child_namespace))
         elif namespace == "html":
             pos = _after_html_start(text, tag, pos)

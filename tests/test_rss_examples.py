@@ -232,6 +232,18 @@ def test_pre_spans_html_inside_svg_foreign_object() -> None:
     assert normalize_html(f"{block}   after") == f"{block} after"
 
 
+def test_nested_svg_keeps_outer_title_in_svg() -> None:
+    source = "<svg><svg></svg><title /></svg><pre>    code</pre>"
+    assert normalize_html(source) == source
+
+
+@pytest.mark.parametrize("encoding", ["text/html", "application/xhtml+xml"])
+def test_math_html_annotation_does_not_close_outer_pre(encoding: str) -> None:
+    annotation = f'<annotation-xml encoding="{encoding}"><textarea>literal </pre></textarea></annotation-xml>'
+    block = f"<pre><math>{annotation}</math>    code</pre>"
+    assert normalize_html(f"{block}   after") == f"{block} after"
+
+
 def test_unclosed_pre_preserves_trailing_whitespace() -> None:
     assert normalize_html("  Code   follows <pre>    x\n\n\n") == "Code follows <pre>    x\n\n\n"
 
