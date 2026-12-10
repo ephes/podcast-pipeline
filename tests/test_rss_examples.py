@@ -179,6 +179,16 @@ def test_pre_detection_leaves_numeric_attribute_entities_opaque() -> None:
     )
 
 
+def test_pre_end_tag_in_textarea_is_literal_text() -> None:
+    block = "<pre><textarea>literal </pre></textarea>\n    code</pre>"
+    assert normalize_html(f"{block}   after") == f"{block} after"
+
+
+@pytest.mark.parametrize("block", ["<pre>  code</pre>", "<pre>  code\t\n"])
+def test_unknown_declaration_keeps_prose_cleanup_and_pre_whitespace(block: str) -> None:
+    assert normalize_html(f"  before   <![unknown]>  {block}") == f"before <![unknown]> {block}"
+
+
 def test_unclosed_pre_preserves_trailing_whitespace() -> None:
     assert normalize_html("  Code   follows <pre>    x\n\n\n") == "Code follows <pre>    x\n\n\n"
 

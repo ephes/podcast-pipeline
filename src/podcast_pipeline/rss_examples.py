@@ -446,6 +446,19 @@ def normalize_text(value: str) -> str:
 class _PreformattedBlocks(HTMLParser):
     """Locate pre elements in the original HTML without reserializing tags or entities."""
 
+    # Older HTMLParser versions only recognize script and style as literal text.
+    if not hasattr(HTMLParser, "RCDATA_CONTENT_ELEMENTS"):
+        CDATA_CONTENT_ELEMENTS = (  # type: ignore[misc]
+            "script",
+            "style",
+            "textarea",
+            "title",
+            "xmp",
+            "iframe",
+            "noembed",
+            "noframes",
+        )
+
     def __init__(self, source: str) -> None:
         super().__init__(convert_charrefs=False)
         self.newlines = re.finditer("\n", source)
@@ -487,14 +500,17 @@ def normalize_html(value: str) -> str:
     if "<pre" not in text.lower():
         return _normalize_html_space(text).strip()
 
+    # Only tag positions matter. Mask entity openers in the parser copy so
+    # even numeric references in attributes are never decoded.
+    markup = text.replace("&", "_")
     blocks = _PreformattedBlocks(text)
     try:
-        # Only tag positions matter. Mask entity openers in the parser copy so
-        # even numeric references in attributes are never decoded.
-        blocks.feed(text.replace("&", "_"))
+        blocks.feed(markup)
     except AssertionError:
-        # Older HTMLParser versions reject malformed marked sections.
-        return text
+        # Older HTMLParser versions reject unknown marked sections. Treat them
+        # as bogus declarations while retaining source offsets for every tag.
+        blocks = _PreformattedBlocks(text)
+        blocks.feed(markup.replace("<![", "<!_"))
     parts: list[str] = []
     pos = 0
     for start, end in blocks.spans:
