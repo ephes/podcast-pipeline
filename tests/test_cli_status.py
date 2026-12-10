@@ -230,3 +230,48 @@ def test_status_lists_every_chunk_id_as_wrapped_ranges(tmp_path: Path) -> None:
         f"chunk_{10**18}-chunk_{10**18 + 1}",
     ]
     assert " ".join(line.strip() for line in listed).split(", ") == expected
+
+
+def test_status_verifies_episode_summary_and_guides_repair(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from podcast_pipeline.domain.intermediate_formats import EpisodeSummary
+    from podcast_pipeline.entrypoints import status
+    from podcast_pipeline.summarization_stub import write_episode_summary_artifacts
+    from podcast_pipeline.workspace_store import EpisodeWorkspaceLayout
+
+    layout = EpisodeWorkspaceLayout(root=tmp_path)
+    runner = CliRunner()
+    args = ["status", "--workspace", str(tmp_path)]
+    hint = f"Run `podcast draft --workspace {tmp_path}` to regenerate the episode summary."
+    assert "summaries/episode: missing" in runner.invoke(app, args).output
+
+    layout.transcript_chunks_dir.mkdir(parents=True)
+    chunks = layout.transcript_chunks_dir / "complete.json"
+    chunks.write_text('{"generation": 1}')
+    summary = EpisodeSummary(summary_markdown="Episode notes")
+    write_episode_summary_artifacts(layout=layout, episode_summary=summary)
+    marker = layout.episode_summary_dir / "complete.json"
+    for artifact in (marker, layout.episode_summary_html_path(), chunks):
+        if artifact == marker:
+            marker.unlink()
+        else:
+            artifact.write_text("changed")
+        result = runner.invoke(app, args)
+        assert result.exit_code == 0, result.output
+        assert "summaries/episode: inconsistent" in result.output
+        assert hint in result.output
+        if artifact == marker:
+            assert not marker.exists()
+        else:
+            assert artifact.read_text() == "changed"
+        write_episode_summary_artifacts(layout=layout, episode_summary=summary)
+        result = runner.invoke(app, args)
+        assert result.exit_code == 0, result.output
+        assert "summaries/episode: ok" in result.output
+        assert hint not in result.output
+
+    total = chunks.stat().st_size + sum(path.stat().st_size for path in layout.episode_summary_dir.iterdir())
+    monkeypatch.setattr(status, "MAX_STATUS_TOTAL_BYTES", total - 1)
+    result = runner.invoke(app, args)
+    assert result.exit_code == 1
+    assert "Status inspection incomplete" in result.output
+    assert "Checklist:" not in result.output

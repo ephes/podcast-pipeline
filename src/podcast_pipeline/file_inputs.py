@@ -81,7 +81,7 @@ def read_regular_utf8(path: Path, *, max_bytes: int, dir_fd: int | None = None) 
     return read_regular_bytes(path, max_bytes=max_bytes, dir_fd=dir_fd).decode("utf-8")
 
 
-def read_workspace_utf8(root: Path, reference: Path, *, max_bytes: int) -> str:
+def read_workspace_bytes(root: Path, reference: Path, *, max_bytes: int) -> bytes:
     """Anchor each component to owned directory descriptors, refusing symlinks/swaps."""
     if reference.is_absolute() or ".." in reference.parts or not reference.parts:
         raise ValueError("Expected a relative workspace file")
@@ -96,10 +96,14 @@ def read_workspace_utf8(root: Path, reference: Path, *, max_bytes: int) -> str:
             stack.callback(os.close, child)
             directories.append((parent, Path(part), child))
             parent = child
-        text = read_regular_utf8(Path(reference.name), max_bytes=max_bytes, dir_fd=parent)
+        data = read_regular_bytes(Path(reference.name), max_bytes=max_bytes, dir_fd=parent)
         for containing, name, fd in directories:
             named = os.stat(name, dir_fd=containing, follow_symlinks=False)
             opened = os.fstat(fd)
             if not stat.S_ISDIR(named.st_mode) or (named.st_dev, named.st_ino) != (opened.st_dev, opened.st_ino):
                 raise ValueError("Workspace directory changed during read")
-        return text
+        return data
+
+
+def read_workspace_utf8(root: Path, reference: Path, *, max_bytes: int) -> str:
+    return read_workspace_bytes(root, reference, max_bytes=max_bytes).decode("utf-8")

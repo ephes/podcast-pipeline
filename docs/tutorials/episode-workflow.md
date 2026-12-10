@@ -924,6 +924,13 @@ a missing transcript, `podcast draft` to generate episode copy, and `podcast pic
 it. Each command takes `--workspace <episode>`. The separate `draft-candidates` command
 generates placeholder text for testing.
 
+The `summaries/episode` line shows `ok` when the completion receipt matches the current
+chunk manifest and all three summary files (JSON, Markdown and HTML). An empty workspace
+shows `missing`. A partial export, an older summary without a receipt, or changed files
+show `inconsistent`. Run `podcast draft --workspace <episode>` to regenerate the summary.
+Status only reads the evidence. These reads count toward its 8 MiB per-file and 32 MiB
+total limits. If either prevents verification, status reports an incomplete inspection.
+
 Status shows the current Auphonic UUID, last known state and recorded download time from
 `state.json`. Use `podcast produce` to start or resume production. When the recorded
 production no longer exists in Auphonic, status names `podcast produce --restart`, which starts

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `podcast status` now verifies episode summaries against the same completion receipt as `podcast draft` and identifies summaries that need regeneration.
+
 - RSS example imports preserve XML-decoded GUIDs and links, keeping episodes distinct when their identifiers differ by literal entity text or internal whitespace.
 
 - RSS and CMS example exports enforce the few-shot reader’s line, file and record limits before replacing the output.

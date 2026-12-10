@@ -5,6 +5,7 @@ import json
 import re
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Protocol, TypeVar
 
 from podcast_pipeline import summary_inputs
 from podcast_pipeline.control_json import load_control_json
@@ -247,11 +248,23 @@ def write_episode_summary_artifacts(
     return json_path, md_path, html_path
 
 
-def load_complete_episode_summary(layout: EpisodeWorkspaceLayout) -> EpisodeSummary | None:
+_T_co = TypeVar("_T_co", covariant=True)
+
+
+class _BoundedReader(Protocol[_T_co]):
+    def __call__(self, path: Path, *, max_bytes: int) -> _T_co: ...
+
+
+def load_complete_episode_summary(
+    layout: EpisodeWorkspaceLayout,
+    *,
+    read_bytes: _BoundedReader[bytes] = read_regular_bytes,
+    digest_file: _BoundedReader[str] = sha256_regular_file,
+) -> EpisodeSummary | None:
     """Return the model from the exact JSON bytes bound by a complete receipt."""
     try:
         marker = load_control_json(
-            read_regular_bytes(layout.episode_summary_dir / "complete.json", max_bytes=_SUMMARY_MARKER_BYTES)
+            read_bytes(layout.episode_summary_dir / "complete.json", max_bytes=_SUMMARY_MARKER_BYTES)
         )
         if not isinstance(marker, dict) or type(marker.get("version")) is not int or marker["version"] != 1:
             return None
@@ -261,16 +274,14 @@ def load_complete_episode_summary(layout: EpisodeWorkspaceLayout) -> EpisodeSumm
         files = marker.get("files")
         if not isinstance(files, dict) or set(files) != {json_path.name, markdown_path.name, html_path.name}:
             return None
-        chunks_digest = sha256_regular_file(
-            layout.transcript_chunks_dir / "complete.json", max_bytes=CHUNK_MANIFEST_MAX_BYTES
-        )
+        chunks_digest = digest_file(layout.transcript_chunks_dir / "complete.json", max_bytes=CHUNK_MANIFEST_MAX_BYTES)
         if marker.get("chunks_sha256") != chunks_digest:
             return None
-        summary_json = read_regular_bytes(json_path, max_bytes=summary_inputs.MAX_SUMMARY_BYTES)
+        summary_json = read_bytes(json_path, max_bytes=summary_inputs.MAX_SUMMARY_BYTES)
         if files[json_path.name] != hashlib.sha256(summary_json).hexdigest():
             return None
         for path, limit in ((markdown_path, _SUMMARY_MARKDOWN_BYTES), (html_path, _SUMMARY_HTML_BYTES)):
-            if files[path.name] != sha256_regular_file(path, max_bytes=limit):
+            if files[path.name] != digest_file(path, max_bytes=limit):
                 return None
         return EpisodeSummary.model_validate(load_control_json(summary_json))
     except (OSError, ValueError, RecursionError):
