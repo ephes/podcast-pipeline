@@ -786,6 +786,16 @@ def test_backtick_in_autolink_inside_link_label_stays_literal() -> None:
     )
 
 
+def test_literal_angle_brackets_in_link_labels_render_quickly() -> None:
+    # Each invalid autolink must fail locally, even with a distant closing angle bracket.
+    links = "[<](/a) " * 40_000
+    code = "x" * 12_000_000
+    started = time.perf_counter()
+    rendered = markdown_to_deterministic_html(f"{links}`{code}`>")
+    assert time.perf_counter() - started < 5
+    assert rendered.count('<a href="/a">&lt;</a>') == 40_000
+
+
 def test_markdown_hard_break_in_code_span_is_a_space() -> None:
     assert _inline("a `x  \ny` b") == "a <code>x y</code> b"
     assert _inline("a `x\\\ny` b") == "a <code>x\\ y</code> b"

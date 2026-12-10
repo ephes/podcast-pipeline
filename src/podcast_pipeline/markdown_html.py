@@ -635,11 +635,12 @@ def _is_safe_url(url: str) -> bool:
 
 
 # CommonMark URI autolink: a scheme of 2-32 characters, a colon, no spaces or `<>`.
-_URI_AUTOLINK_RE = re.compile(r"[A-Za-z][A-Za-z0-9+.\-]{1,31}:[^\s<>]*")
+_URI_AUTOLINK = r"[A-Za-z][A-Za-z0-9+.\-]{1,31}:[^\s<>]*"
 _EMAIL_AUTOLINK_RE = re.compile(
     r"[A-Za-z0-9.!#$%&'*+/=?^_`{|}~\-]+@[A-Za-z0-9](?:[A-Za-z0-9\-]{0,61}[A-Za-z0-9])?"
     r"(?:\.[A-Za-z0-9](?:[A-Za-z0-9\-]{0,61}[A-Za-z0-9])?)*"
 )
+_AUTOLINK_RE = re.compile(rf"<({_URI_AUTOLINK}|{_EMAIL_AUTOLINK_RE.pattern})>")
 # Characters an address may keep unencoded in a `mailto:` URI (RFC 6068 `some-delims`
 # plus unreserved); `&`, `=`, `#`, `?`, `/` and `%` are percent-encoded.
 _MAILTO_SAFE = "@!$'*+.-_~"
@@ -647,15 +648,8 @@ _MAILTO_SAFE = "@!$'*+.-_~"
 
 def _autolink_target(text: str, idx: int) -> str | None:
     """Return the target of a `<…>` autolink at `idx` (any scheme), if one starts there."""
-    if not text.startswith("<", idx):
-        return None
-    close = text.find(">", idx + 1)
-    if close == -1:
-        return None
-    target = text[idx + 1 : close]
-    if _EMAIL_AUTOLINK_RE.fullmatch(target) is None and _URI_AUTOLINK_RE.fullmatch(target) is None:
-        return None
-    return target
+    match = _AUTOLINK_RE.match(text, idx)
+    return match[1] if match else None
 
 
 def _try_render_autolink(text: str, idx: int, *, allow_links: bool) -> tuple[str, int] | None:
