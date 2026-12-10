@@ -93,6 +93,7 @@ class _ExampleTarget:
         self.depth = 0
         self.elements = 0
         self.text_bytes = 0
+        self.atom = False
         self.in_channel = False
         self.found_channel = False
         self.builder: ElementTree.TreeBuilder | None = None
@@ -104,12 +105,16 @@ class _ExampleTarget:
         if self.elements > MAX_XML_ELEMENTS or self.depth > MAX_XML_DEPTH:
             raise RssExamplesError("RSS XML element/depth limit exceeded.")
         self._charge_text(sum(len(k.encode()) + len(v.encode()) for k, v in attrs.items()))
-        if self.depth == 1 and tag != "rss":
-            raise RssExamplesError("RSS feed requires an unnamespaced rss root (expected RSS 2.0).")
-        if self.depth == 2 and tag == "channel" and not self.found_channel:
+        if self.depth == 1:
+            self.atom = tag == f"{_ATOM}feed"
+            if not self.atom and tag != "rss":
+                raise RssExamplesError("Unsupported feed root (expected RSS 2.0 or Atom 1.0).")
+        if not self.atom and self.depth == 2 and tag == "channel" and not self.found_channel:
             self.in_channel = True
             self.found_channel = True
-        if self.in_channel and self.depth == 3 and tag == "item" and len(self.examples_by_id) < self.limit:
+        is_entry = self.atom and self.depth == 2 and tag == f"{_ATOM}entry"
+        is_item = self.in_channel and self.depth == 3 and tag == "item"
+        if (is_entry or is_item) and len(self.examples_by_id) < self.limit:
             self.builder = ElementTree.TreeBuilder()
         if self.builder is not None:
             self.builder.start(tag, attrs)
@@ -117,10 +122,11 @@ class _ExampleTarget:
     def end(self, tag: str) -> None:
         if self.builder is not None:
             self.builder.end(tag)
-            if self.depth == 3:
+            if self.depth == (2 if self.atom else 3):
                 item = self.builder.close()
                 self.builder = None
-                example = _parse_item(item, feed_url=self.feed_url)
+                parse = _parse_atom_entry if self.atom else _parse_item
+                example = parse(item, feed_url=self.feed_url)
                 if example is not None:
                     example_id = example.example_id()
                     if self.examples_by_id.setdefault(example_id, example) != example:
@@ -143,7 +149,7 @@ class _ExampleTarget:
         raise RssExamplesError("RSS DTD/entity declarations are unsupported.")
 
     def close(self) -> None:
-        if not self.found_channel:
+        if not self.atom and not self.found_channel:
             raise RssExamplesError("RSS feed missing an unnamespaced channel directly under rss (expected RSS 2.0).")
         if not self.examples_by_id:
             raise RssExamplesError("RSS feed returned no usable episodes.")
@@ -321,6 +327,44 @@ _CONTENT = "{http://purl.org/rss/1.0/modules/content/}"
 _ITUNES = "{http://www.itunes.com/dtds/podcast-1.0.dtd}"
 _ATOM = "{http://www.w3.org/2005/Atom}"
 _DC = "{http://purl.org/dc/elements/1.1/}"
+
+
+def _atom_inline(entry: ElementTree.Element, name: str, *, as_html: bool = False) -> str | None:
+    element = entry.find(f"{_ATOM}{name}")
+    if element is None or len(element) or "src" in element.attrib:
+        return None
+    kind = element.get("type", "text")
+    value = (element.text or "").strip()
+    if kind == "text":
+        return (normalize_html(html.escape(value, quote=False)) if as_html else value) or None
+    if kind == "html":
+        return normalize_html(value) or None
+    return None
+
+
+def _parse_atom_entry(entry: ElementTree.Element, *, feed_url: str) -> RssEpisodeExample | None:
+    title = _atom_inline(entry, "title")
+    description = _atom_inline(entry, "content", as_html=True) or _atom_inline(entry, "summary", as_html=True)
+    if not title or not description:
+        return None
+    link = next(
+        (
+            href
+            for el in entry.iterfind(f"{_ATOM}link")
+            if el.get("rel", "alternate") in {"alternate", "http://www.iana.org/assignments/relation/alternate"}
+            and (href := el.get("href", "").strip())
+        ),
+        None,
+    )
+    return RssEpisodeExample(
+        title=title,
+        description_html=description,
+        summary=_atom_inline(entry, "summary"),
+        link=link,
+        guid=entry.findtext(f"{_ATOM}id", "").strip() or None,
+        published=_extract_first_text(entry, (f"{_ATOM}published", f"{_ATOM}updated")),
+        feed_url=feed_url,
+    )
 
 
 def _parse_item(item: ElementTree.Element, *, feed_url: str) -> RssEpisodeExample | None:

@@ -12,12 +12,12 @@
 - `output` (string): normalized HTML used for few-shot prompting.
 - `title` (string): episode title.
 - `summary` (string or null): episode summary.
-- `link` (string or null): public episode URL.
-- `published` (string or null): publication timestamp as provided by the source.
+- `link` (string or null): public episode URL. Atom imports keep the alternate link `href` as written, so it may be a relative reference; `xml:base` is not resolved.
+- `published` (string or null): publication timestamp as provided by the source. Atom entries fall back to their last update time when the publication time is absent.
 
 ## RSS-only fields
 
-- `guid` (string or null): RSS GUID.
+- `guid` (string or null): RSS GUID or Atom entry ID. Atom imports use the same `rss` source and ID scheme.
 - `feed_url` (string): canonical RSS source without userinfo, query or fragment (HTTPX host/default-port normalization).
 - `keywords` (list of strings): comma-separated `<itunes:keywords>` split into terms; empty when the item has none.
   Tag-asset few-shot prompts use these as the published tags.
