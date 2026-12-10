@@ -189,6 +189,19 @@ def test_unknown_declaration_keeps_prose_cleanup_and_pre_whitespace(block: str) 
     assert normalize_html(f"  before   <![unknown]>  {block}") == f"before <![unknown]> {block}"
 
 
+@pytest.mark.parametrize(
+    "inner",
+    [
+        "<svg><![CDATA[1 > </pre>]]></svg>",
+        "<textarea>literal </ textarea> </pre></textarea>",
+        "<textarea>literal </pre></textarea/>",
+    ],
+)
+def test_literal_end_tags_do_not_cut_pre_short(inner: str) -> None:
+    block = f"<pre>{inner}\n    code</pre>"
+    assert normalize_html(f"  <![unknown]>  {block}   after") == f"<![unknown]> {block} after"
+
+
 def test_unclosed_pre_preserves_trailing_whitespace() -> None:
     assert normalize_html("  Code   follows <pre>    x\n\n\n") == "Code follows <pre>    x\n\n\n"
 

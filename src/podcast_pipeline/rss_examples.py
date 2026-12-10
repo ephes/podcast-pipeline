@@ -11,7 +11,6 @@ import stat
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from hashlib import sha256
-from html.parser import HTMLParser
 from pathlib import Path
 from time import monotonic
 from typing import Any
@@ -443,50 +442,66 @@ def normalize_text(value: str) -> str:
     return text.strip()
 
 
-class _PreformattedBlocks(HTMLParser):
-    """Locate pre elements in the original HTML without reserializing tags or entities."""
+# Scan source offsets only. A quoted attribute can contain any apparent tag.
+_TAG_OPEN = re.compile(r"<(!\[CDATA\[|[!?]|/?[a-zA-Z][^\t\n\f\r />]*)")
+# Consume attribute values as units so a '>' inside quotes cannot end the tag.
+_TAG_END = re.compile(
+    r"""
+    (?:
+        [^=>]++                          # tag syntax before a value or the end
+        | = [\t\n\f\r ]*+
+          (?: "[^"]*+(?:"|\Z) | '[^']*+(?:'|\Z) | [^\t\n\f\r >]*+ )
+    )*+ >
+    """,
+    re.VERBOSE,
+)
+_LITERAL_END = {
+    tag: re.compile(rf"</{tag}(?=[\t\n\f\r />])", re.ASCII | re.IGNORECASE)
+    for tag in ("script", "style", "textarea", "title", "xmp", "iframe", "noembed", "noframes")
+}
 
-    # Older HTMLParser versions only recognize script and style as literal text.
-    if not hasattr(HTMLParser, "RCDATA_CONTENT_ELEMENTS"):
-        CDATA_CONTENT_ELEMENTS = (  # type: ignore[misc]
-            "script",
-            "style",
-            "textarea",
-            "title",
-            "xmp",
-            "iframe",
-            "noembed",
-            "noframes",
-        )
 
-    def __init__(self, source: str) -> None:
-        super().__init__(convert_charrefs=False)
-        self.newlines = re.finditer("\n", source)
-        self.line = 1
-        self.line_start = 0
-        self.depth = 0
-        self.start: int | None = None
-        self.spans: list[tuple[int, int]] = []
-
-    def _offset(self) -> int:
-        line, column = self.getpos()
-        while self.line < line:
-            self.line_start = next(self.newlines).end()
-            self.line += 1
-        return self.line_start + column
-
-    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+def _pre_tags(text: str) -> Iterator[tuple[str, int]]:
+    pos = 0
+    while match := _TAG_OPEN.search(text, pos):
+        tag = match[1].lower()
+        if tag in {"![cdata[", "!", "?"}:
+            delimiter = "]]>" if tag == "![cdata[" else ">"
+            end = text.find(delimiter, match.end())
+            if end < 0:
+                break
+            pos = end + len(delimiter)
+            continue
+        tag_end = _TAG_END.match(text, match.end())
+        if tag_end is None:
+            break
+        pos = tag_end.end()
         if tag == "pre":
-            if self.depth == 0:
-                self.start = self._offset()
-            self.depth += 1
+            yield tag, match.start()
+        elif tag == "/pre":
+            yield tag, pos
+        elif tag == "plaintext":
+            break
+        elif tag in _LITERAL_END:
+            closing = _LITERAL_END[tag].search(text, pos)
+            if closing is None:
+                break
+            pos = closing.start()
 
-    def handle_endtag(self, tag: str) -> None:
-        if tag == "pre" and self.start is not None:
-            self.depth -= 1
-            if self.depth == 0:
-                self.spans.append((self.start, self._offset()))
-                self.start = None
+
+def _preformatted_spans(text: str) -> Iterator[tuple[int, int]]:
+    depth = start = 0
+    for tag, offset in _pre_tags(text):
+        if tag == "pre":
+            if depth == 0:
+                start = offset
+            depth += 1
+        elif depth:
+            depth -= 1
+            if depth == 0:
+                yield start, offset
+    if depth:
+        yield start, len(text)
 
 
 def _normalize_html_space(text: str) -> str:
@@ -500,27 +515,13 @@ def normalize_html(value: str) -> str:
     if "<pre" not in text.lower():
         return _normalize_html_space(text).strip()
 
-    # Only tag positions matter. Mask entity openers in the parser copy so
-    # even numeric references in attributes are never decoded.
-    markup = text.replace("&", "_")
-    blocks = _PreformattedBlocks(text)
-    try:
-        blocks.feed(markup)
-    except AssertionError:
-        # Older HTMLParser versions reject unknown marked sections. Treat them
-        # as bogus declarations while retaining source offsets for every tag.
-        blocks = _PreformattedBlocks(text)
-        blocks.feed(markup.replace("<![", "<!_"))
     parts: list[str] = []
     pos = 0
-    for start, end in blocks.spans:
+    for start, end in _preformatted_spans(text):
         parts.extend((_normalize_html_space(text[pos:start]), text[start:end]))
         pos = end
-    if blocks.start is not None:
-        parts.extend((_normalize_html_space(text[pos : blocks.start]), text[blocks.start :]))
-        return "".join(parts).lstrip()
-    parts.append(_normalize_html_space(text[pos:]))
-    return "".join(parts).strip()
+    parts.append(_normalize_html_space(text[pos:]).rstrip())
+    return "".join(parts).lstrip()
 
 
 def _remove_html_comments(text: str) -> str:
