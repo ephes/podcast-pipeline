@@ -465,7 +465,7 @@ class _InlineScan:
         return width, starts[pos] + width if pos < len(starts) else opener.end()
 
     def label_end(self, start: int) -> int | None:
-        """Find the first closing bracket outside escapes and inline code."""
+        """Find the first closing bracket outside escapes, inline code and autolinks."""
         pos = start
         pending = [start]
         while pos < len(self.text):
@@ -482,6 +482,8 @@ class _InlineScan:
                 pos = escaped
             elif (token := self.backtick_token(pos)) is not None:
                 pos = token[1]
+            elif (target := _autolink_target(self.text, pos)) is not None:
+                pos += len(target) + 2
             else:
                 pos += 1
         else:

@@ -780,6 +780,12 @@ def test_code_in_link_label_preserves_inner_link_syntax() -> None:
     assert _inline("[``a`b [docs](/inside)``](/outside)") == '<a href="/outside"><code>a`b [docs](/inside)</code></a>'
 
 
+def test_backtick_in_autolink_inside_link_label_stays_literal() -> None:
+    assert _inline("[<https://example.org/a`b>](/outside) and `tail`") == (
+        '<a href="/outside">&lt;https://example.org/a`b&gt;</a> and <code>tail</code>'
+    )
+
+
 def test_markdown_hard_break_in_code_span_is_a_space() -> None:
     assert _inline("a `x  \ny` b") == "a <code>x y</code> b"
     assert _inline("a `x\\\ny` b") == "a <code>x\\ y</code> b"
