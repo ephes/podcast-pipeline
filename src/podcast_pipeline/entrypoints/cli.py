@@ -339,12 +339,15 @@ def pick(
         UUID | None,
         typer.Option(help="Candidate id to select (requires --asset-id)."),
     ] = None,
+    resume: Annotated[bool, typer.Option(help="Continue terminal picking, skipping verified selections.")] = False,
     web: Annotated[
         bool,
         typer.Option(help="Open a local web UI for full-text candidate comparison."),
     ] = False,
 ) -> None:
     """Select a candidate per asset and write copy/selected outputs."""
+    if resume and (web or candidate_id is not None):
+        raise typer.BadParameter("--resume cannot be combined with --web or --candidate-id")
     if web:
         if candidate_id is not None:
             raise typer.BadParameter("--candidate-id is not supported with --web")
@@ -354,7 +357,7 @@ def pick(
     else:
         from podcast_pipeline.entrypoints.pick import run_pick
 
-        run_pick(workspace=workspace, asset_id=asset_id, candidate_id=candidate_id)
+        run_pick(workspace=workspace, asset_id=asset_id, candidate_id=candidate_id, resume=resume)
 
 
 @app.command()

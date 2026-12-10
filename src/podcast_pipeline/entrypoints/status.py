@@ -28,13 +28,13 @@ from podcast_pipeline.entrypoints.cms_draft import CMS_RECOVERY_MAX_BYTES, parse
 from podcast_pipeline.file_inputs import read_workspace_utf8
 from podcast_pipeline.pick_core import (
     custom_selection_format,
+    has_conflicting_selection_format,
     has_manual_selection_provenance,
-    normalize_custom_selection_text,
+    selected_content_agrees,
 )
 from podcast_pipeline.review_loop_engine import LoopOutcome, parse_loop_protocol_state, unique_json_members
 from podcast_pipeline.review_loop_engine import LoopProtocolState as _ProtocolState
-from podcast_pipeline.tag_assets import TAG_ASSET_IDS, render_selected_tags_markdown
-from podcast_pipeline.tag_parsing import itunes_keyword_delimiter_error, parse_tag_list
+from podcast_pipeline.tag_assets import TAG_ASSET_IDS
 from podcast_pipeline.terminal_text import terminal_text
 from podcast_pipeline.workspace_store import EpisodeWorkspaceLayout, WorkspaceStoreError, _parse_yaml_mapping
 
@@ -444,27 +444,9 @@ def _selected_text_agrees(
     layout: EpisodeWorkspaceLayout, inspection: _Inspection, asset_id: str, fmt: TextFormat, expected: str | None
 ) -> bool:
     text = inspection.read_text(layout.selected_text_path(asset_id, fmt))
-    if not text.strip() or _has_conflicting_format(layout, asset_id, fmt):
+    if not text.strip() or has_conflicting_selection_format(layout, asset_id, fmt):
         return False
-    if expected is not None:
-        if text == (expected if expected.endswith("\n") else expected + "\n"):
-            return True
-        return (
-            asset_id in TAG_ASSET_IDS
-            and fmt == TextFormat.markdown
-            and text == render_selected_tags_markdown(asset_id, parse_tag_list(expected))
-        )
-    if asset_id in TAG_ASSET_IDS:
-        tags = parse_tag_list(text)
-        if asset_id == AssetKind.itunes_keywords.value and itunes_keyword_delimiter_error(tags) is not None:
-            return False
-        return fmt == TextFormat.markdown and text == render_selected_tags_markdown(asset_id, tags)
-    return text == normalize_custom_selection_text(asset_id, text) + "\n"
-
-
-def _has_conflicting_format(layout: EpisodeWorkspaceLayout, asset_id: str, fmt: TextFormat) -> bool:
-    allowed = {fmt, TextFormat.html} if fmt == TextFormat.markdown else {fmt}
-    return any(layout.selected_text_path(asset_id, other).exists() for other in TextFormat if other not in allowed)
+    return selected_content_agrees(asset_id, fmt, text, expected)
 
 
 def _format_check(label: str, status: str) -> str:

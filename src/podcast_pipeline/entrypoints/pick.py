@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import shlex
 import shutil
 import unicodedata
 from pathlib import Path
@@ -14,6 +15,7 @@ from podcast_pipeline.pick_core import (
     load_candidates,
     load_workspace,
     save_candidate_selection,
+    selection_complete,
 )
 from podcast_pipeline.terminal_text import terminal_text
 from podcast_pipeline.workspace_store import EpisodeWorkspaceStore
@@ -24,6 +26,7 @@ def run_pick(
     workspace: Path,
     asset_id: str | None,
     candidate_id: UUID | None,
+    resume: bool = False,
 ) -> None:
     if candidate_id is not None and asset_id is None:
         raise typer.BadParameter("--candidate-id requires --asset-id")
@@ -41,9 +44,18 @@ def run_pick(
 
     typer.echo(f"Workspace: {terminal_text(str(workspace))}")
     completed = 0
+    retry = ["podcast", "pick", "--workspace", str(workspace), "--resume"]
+    if asset_id is not None:
+        retry.extend(["--asset-id", asset_id])
     total = len(candidates_by_asset)
     try:
         for asset_key in sorted(candidates_by_asset):
+            if resume:
+                with store.publication_lock():
+                    if selection_complete(layout, load_workspace(store), asset_key):
+                        typer.echo(f"Skipped {terminal_text(asset_key)}: already selected.")
+                        completed += 1
+                        continue
             candidates = candidates_by_asset[asset_key]
             generations = {c.candidate_id: candidate_generation(layout=layout, candidate=c) for c in candidates}
             existing = assets_by_id.get(asset_key)
@@ -60,6 +72,7 @@ def run_pick(
                 candidates=candidates,
                 selected_format=chosen.format,
                 selected_text=chosen.content,
+                require_unselected=resume,
                 expected_generation=generations[chosen.candidate_id],
             )
             assets_by_id = {asset.asset_id: asset for asset in workspace_state.assets}
@@ -69,12 +82,11 @@ def run_pick(
                 f"Selected {terminal_text(asset_key)}: {terminal_text(str(selected_path))} "
                 f"(candidate={chosen.candidate_id})"
             )
-    except (typer.Abort, KeyboardInterrupt, EOFError):
+    except (KeyboardInterrupt, Exception) as exc:
         typer.echo(f"Pick incomplete: {completed}/{total} assets committed. Earlier receipts remain saved.", err=True)
-        raise typer.Exit(1) from None
-    except Exception as exc:
-        typer.echo(f"Pick incomplete: {completed}/{total} assets committed. Earlier receipts remain saved.", err=True)
-        typer.echo(f"Selection stopped: {terminal_text(str(exc))}", err=True)
+        if not isinstance(exc, (typer.Abort, KeyboardInterrupt, EOFError)):
+            typer.echo(f"Selection stopped: {terminal_text(str(exc))}", err=True)
+        typer.echo(f"Resume with {terminal_text(shlex.join(retry))}", err=True)
         raise typer.Exit(1) from None
 
 

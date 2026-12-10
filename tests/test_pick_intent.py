@@ -267,3 +267,113 @@ def test_view_rows_fit_the_terminal_width(
     assert result.exit_code == 1, result.output
     page = result.output.split("Viewing candidate 1\n")[1].split("Show next page?")[0]
     assert page.splitlines()[: len(rows)] == rows
+
+
+def test_resume_after_interrupt_preserves_manual_edit_and_only_commits_pending_asset(tmp_path: Path) -> None:
+    store = EpisodeWorkspaceStore(tmp_path / "episode with spaces")
+    first = Candidate(asset_id="description", content="Original")
+    store.write_candidate(first)
+    _candidates(store, "shownotes")
+    runner = CliRunner()
+    args = ["pick", "--workspace", str(store.layout.root)]
+    interrupted = runner.invoke(app, args)
+    assert interrupted.exit_code == 1
+    assert f"Resume with podcast pick --workspace '{store.layout.root}' --resume" in interrupted.output
+
+    pick_core.save_custom_selection(
+        store=store,
+        workspace=store.read_state(),
+        asset_id="description",
+        candidates=[first],
+        text="Manually edited",
+        based_on=first,
+    )
+    receipt = store.layout.provenance_json_path("manual_selection", "description")
+    paths = [store.layout.selected_text_path("description", fmt) for fmt in (TextFormat.markdown, TextFormat.html)]
+
+    def snapshot(files: list[Path]) -> dict[Path, tuple[int, bytes]]:
+        return {p: (p.stat().st_ino, p.read_bytes()) for p in files}
+
+    preserved = snapshot([receipt, *paths])
+    result = runner.invoke(app, [*args, "--resume"], input="2\n")
+    assert result.exit_code == 0, result.output
+    assert result.output.count("Selected shownotes:") == 1
+    assert snapshot([receipt, *paths]) == preserved
+    files = [receipt, store.layout.state_json, *store.layout.copy_selected_dir.iterdir()]
+    completed = snapshot(files)
+    result = runner.invoke(app, [*args, "--resume"])
+    assert result.exit_code == 0, result.output
+    assert result.output.count("already selected") == 2
+    assert snapshot(files) == completed
+
+
+@pytest.mark.parametrize("damage", ["missing", "content", "extra_format", "missing_state", "receipt"])
+def test_resume_refuses_inconsistent_selection(tmp_path: Path, damage: str) -> None:
+    store = EpisodeWorkspaceStore(tmp_path)
+    candidate = Candidate(asset_id="description", content="Saved")
+    store.write_candidate(candidate)
+    args = ["pick", "--workspace", str(tmp_path), "--asset-id", "description"]
+    runner = CliRunner()
+    assert runner.invoke(app, args).exit_code == 0
+    selected = store.layout.selected_text_path("description", TextFormat.markdown)
+    if damage == "missing":
+        selected.unlink()
+    elif damage == "content":
+        selected.write_text("changed")
+    elif damage == "extra_format":
+        store.layout.selected_text_path("description", TextFormat.plain).write_text("extra")
+    elif damage == "missing_state":
+        store.layout.state_json.unlink()
+    else:
+        pick_core.save_custom_selection(
+            store=store, workspace=store.read_state(), asset_id="description", candidates=[candidate], text="Edited"
+        )
+        store.layout.provenance_json_path("manual_selection", "description").write_text("{}")
+    result = runner.invoke(app, [*args, "--resume"])
+    assert result.exit_code == 1
+    assert "Inconsistent selection for description" in result.output
+    assert "--resume --asset-id description" in result.output
+    assert "Selected description:" not in result.output
+
+
+def test_resume_preserves_concurrent_selection(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    store = EpisodeWorkspaceStore(tmp_path)
+    candidates = _candidates(store, "description")
+
+    def prompt(*args: Any, **kwargs: Any) -> int:
+        pick_core.save_custom_selection(
+            store=store,
+            workspace=pick_core.load_workspace(store),
+            asset_id="description",
+            candidates=candidates,
+            text="New edit",
+        )
+        return 2
+
+    monkeypatch.setattr(typer, "prompt", prompt)
+    result = CliRunner().invoke(app, ["pick", "--workspace", str(tmp_path), "--resume"])
+    assert result.exit_code == 1
+    assert "description was saved while choosing" in result.output
+    assert store.read_selected_text("description", TextFormat.markdown) == "New edit\n"
+
+
+def test_resume_preserves_curated_tags_without_candidate_marker(tmp_path: Path) -> None:
+    store = EpisodeWorkspaceStore(tmp_path)
+    _candidates(store, "audio_tags")
+    _, error = pick_core.write_selected_tags(
+        store=store, workspace_state=pick_core.load_workspace(store), asset_id="audio_tags", tags=[], max_tags=12
+    )
+    assert error is None
+    result = CliRunner().invoke(app, ["pick", "--workspace", str(tmp_path), "--resume"])
+    assert result.exit_code == 0, result.output
+    assert "Skipped audio_tags" in result.output
+
+
+@pytest.mark.parametrize("option", ["--candidate-id", "--web"])
+def test_resume_is_for_interactive_terminal_choices(tmp_path: Path, option: str) -> None:
+    args = ["pick", "--workspace", str(tmp_path), "--resume", option]
+    if option == "--candidate-id":
+        args += ["00000000-0000-0000-0000-000000000001", "--asset-id", "description"]
+    result = CliRunner().invoke(app, args)
+    assert result.exit_code != 0
+    assert "cannot be combined" in result.output

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Resume an interrupted terminal selection with `podcast pick --workspace <ep> --resume`. Verified selections and manual edits are preserved. Inconsistent selections are reported by asset ID.
+
 - Check a local few-shot dataset before drafting with `podcast check-examples FILE`. It reports valid records and distinct example IDs.
 
 - Preview added, retained and removed Reaper tracks with `podcast ingest --dry-run` before applying a new track glob.
