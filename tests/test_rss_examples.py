@@ -336,6 +336,20 @@ def test_mixed_xml_preserves_only_html_pre_elements() -> None:
     assert ">two words<" in example.description_html
 
 
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        (
+            "<div><pre>    x<svg><template></svg></div>   two   words",
+            "<div><pre>    x<svg><template></svg></div> two words",
+        ),
+        ("<pre><template/><!DOCTYPE    html>", "<pre><template/><!DOCTYPE    html>"),
+    ],
+)
+def test_implicit_pre_end_uses_the_surrounding_fragment(source: str, expected: str) -> None:
+    assert normalize_html(source) == expected
+
+
 def test_unclosed_pre_preserves_trailing_whitespace() -> None:
     assert normalize_html("  Code   follows <pre>    x\n\n\n") == "Code follows <pre>    x\n\n\n"
 

@@ -459,16 +459,26 @@ def _template_contains_pre(body: str) -> bool:
 
 
 def _implicit_pre_end(node: Node, text: str, opening_end: int) -> int:
-    # HTML tree construction can place a pre *before* an earlier table. Use
-    # only source belonging to the block, independent of DOM sibling order.
+    ancestor = node
+    while True:
+        sibling = ancestor.next
+        if sibling is not None and sibling.source_range:
+            boundary = sibling.source_range[0]
+            if boundary >= opening_end:
+                return boundary
+            # A table can foster-parent its pre before the table in DOM order,
+            # even though its source follows the table opener.
+            break
+        parent = ancestor.parent
+        if parent is None:
+            return len(text)
+        if parent.end_tag_range and parent.end_tag_range[0] >= opening_end:
+            return parent.end_tag_range[0]
+        ancestor = parent
+
     newline = re.match(r"\r\n?|\n", text[opening_end : opening_end + 2])
     end = opening_end + (newline.end() if newline else 0)
     for child in node.traverse(include_text=True):
-        if child.tag == "template" and child.end_tag_range is None and child.source_range:
-            # Even discarded tokens (e.g. a doctype) are part of the original
-            # unclosed template. An empty foreign <template/> ends at its tag.
-            if not text.startswith("/>", child.source_range[1] - 2) or _inert_body(child):
-                return len(text)
         for span in (child.source_range, child.end_tag_range):
             if span:
                 end = max(end, span[1])
