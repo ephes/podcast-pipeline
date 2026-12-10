@@ -320,6 +320,22 @@ def test_empty_foreign_templates_do_not_extend_preformatted_spans(source: str, e
     assert normalize_html(source) == expected
 
 
+def test_open_pre_keeps_discarded_source_inside_an_unclosed_template() -> None:
+    source = "<pre><template><!DOCTYPE    html>"
+    assert normalize_html(source) == source
+
+
+def test_mixed_xml_preserves_only_html_pre_elements() -> None:
+    xml = (
+        '<rss xmlns:h="http://www.w3.org/1999/xhtml" xmlns:f="urn:other"><channel><item><title>T</title>'
+        "<description><h:div><h:pre><h:code>    x\n\n\n\ty</h:code></h:pre></h:div>"
+        "<f:pre>two   words</f:pre></description></item></channel></rss>"
+    )
+    example = parse_rss_examples(xml, feed_url="https://feed.example/", limit=1)[0]
+    assert ">    x\n\n\n\ty<" in example.description_html
+    assert ">two words<" in example.description_html
+
+
 def test_unclosed_pre_preserves_trailing_whitespace() -> None:
     assert normalize_html("  Code   follows <pre>    x\n\n\n") == "Code follows <pre>    x\n\n\n"
 
