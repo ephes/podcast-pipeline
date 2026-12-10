@@ -854,3 +854,135 @@ def test_markdown_bare_urls_strikethrough_and_breaks_render_quickly(markdown: st
     started = time.perf_counter()
     markdown_to_deterministic_html(markdown)
     assert time.perf_counter() - started < 5
+
+
+def test_explicit_references_share_the_first_document_definition() -> None:
+    assert _render(
+        "# [Quelle][Q]",
+        "> *[Details][q]*",
+        '[q]: ./folge?a=1&b=2 "A & B"',
+        "[q]: /unused",
+        "- [Mehr][q]",
+    ) == (
+        '<h1><a href="./folge?a=1&amp;b=2" title="A &amp; B">Quelle</a></h1>\n'
+        '<blockquote>\n<p><em><a href="./folge?a=1&amp;b=2" title="A &amp; B">Details</a></em></p>\n</blockquote>\n'
+        '<ul>\n<li><a href="./folge?a=1&amp;b=2" title="A &amp; B">Mehr</a></li>\n</ul>\n'
+    )
+
+
+def test_reference_definitions_follow_block_boundaries() -> None:
+    assert _render(
+        "- ```",
+        "[q]: /code",
+        "[a][q]",
+        "  ```",
+        "  [q]: /list",
+        "> [q]: /quote",
+        "`[a][q]` [a][q]",
+        "",
+        "[q]: /doc",
+        "~~~",
+        "[q]: /still-code",
+    ) == (
+        "<ul>\n<li>\n<pre><code>[q]: /code\n[a][q]\n</code></pre>\n[q]: /list\n</li>\n</ul>\n"
+        "<blockquote>\n<p>[q]: /quote</p>\n</blockquote>\n"
+        '<p><code>[a][q]</code> <a href="/doc">a</a></p>\n<pre><code>[q]: /still-code\n</code></pre>\n'
+    )
+
+
+def test_missing_and_disallowed_reference_destinations() -> None:
+    assert _render("[Quelle][q] [*Klick*][bad]", "[q]:", "", r"[bad]: javascript\:alert(1)", "[bad]: /ok") == (
+        "<p>[Quelle][q] <em>Klick</em> [q]:</p>\n"
+    )
+
+
+def test_multiline_code_keeps_definition_in_paragraph() -> None:
+    assert _render("vor `code", "[docs]: /hidden", "ende`", "[Other][docs]", "", "[yes]: /ok", "[Yes][yes]") == (
+        '<p>vor <code>code [docs]: /hidden ende</code> [Other][docs]</p>\n<p><a href="/ok">Yes</a></p>\n'
+    )
+
+
+def test_reference_links_match_balanced_and_escaped_brackets() -> None:
+    assert _render(r"[note [Guide][g]] [Guide [2026]][g] [Year][a\]b]", "", "[g]: /g", r"[a\]b]: /year") == (
+        '<p>[note <a href="/g">Guide</a>] <a href="/g">Guide [2026]</a> <a href="/year">Year</a></p>\n'
+    )
+    assert _render(r"[Guide][a\]", r"[a\]: /guide") == "<p>[Guide][a] [a]: /guide</p>\n"
+
+
+def test_reference_destinations_in_angle_brackets() -> None:
+    assert _render("[Guide][g] [Bad][b]", "", '[g]: <https://example.org/a?x=1&y=2> "Guide"', "[b]: <data:bad>") == (
+        '<p><a href="https://example.org/a?x=1&amp;y=2" title="Guide">Guide</a> Bad</p>\n'
+    )
+
+
+def test_definition_shaped_line_in_prose_or_link_title_stays_visible() -> None:
+    assert _render("before", "[doc]: /path", "[Docs][doc]") == "<p>before [doc]: /path [Docs][doc]</p>\n"
+    assert _render('[before](/a "title', "[doc]: /path", 'end")', "[Docs][doc]") == (
+        '<p><a href="/a" title="title [doc]: /path end">before</a> [Docs][doc]</p>\n'
+    )
+
+
+def test_reference_label_delimiters_stay_in_their_inline_tokens() -> None:
+    assert _render('[A](/a "tick `") [Docs][doc] `code`', "", "[doc]: /path") == (
+        '<p><a href="/a" title="tick `">A</a> <a href="/path">Docs</a> <code>code</code></p>\n'
+    )
+    assert _render("[Read <https://example.org/a[b>][doc]", "[Use `x](oops)`][doc]", "", "[doc]: /path") == (
+        '<p><a href="/path">Read &lt;https://example.org/a[b&gt;</a> '
+        '<a href="/path">Use <code>x](oops)</code></a></p>\n'
+    )
+
+
+def test_reference_syntax_inside_complete_inline_link_title_is_literal() -> None:
+    assert _render('[A](/a "x ][doc]")', "", "[doc]: /path") == '<p><a href="/a" title="x ][doc]">A</a></p>\n'
+
+
+def test_code_span_across_inline_brackets_leaves_a_reference_link() -> None:
+    # The code span binds before the brackets, so no inline link closes inside it.
+    assert _render('[A `](/a "tick `][doc]")', "", "[doc]: /path") == (
+        '<p><a href="/path">A <code>](/a &quot;tick </code></a>&quot;)</p>\n'
+    )
+
+
+@pytest.mark.parametrize("before", [False, True])
+def test_multiline_code_in_reference_label_keeps_definition_literal(before: bool) -> None:
+    lines = ["[Explain `some code", "[hidden]: /hidden", "continues`][ref]", "[Other][hidden]"]
+    lines = ["[ref]: /ref", *lines] if before else [*lines, "", "[ref]: /ref"]
+    assert _render(*lines) == (
+        '<p><a href="/ref">Explain <code>some code [hidden]: /hidden continues</code></a> [Other][hidden]</p>\n'
+    )
+
+
+def test_document_definitions_and_nested_reference_labels_scale() -> None:
+    n = 4000
+    started = time.perf_counter()
+    assert (
+        _render(*(line for i in range(n) for line in ("[x](unclosed", "", f"[d{i}]: /path")))
+        == "<p>[x](unclosed</p>\n" * n
+    )
+    assert _render("[Label [inner](][doc] " * n, "", "[doc]: /path").count('href="/path"') == n
+    assert time.perf_counter() - started < 5
+
+
+def test_only_escaped_backticks_belong_to_reference_ids() -> None:
+    assert _render("[r`]: /inner", "", "[A][r`]") == "<p>[r`]: /inner</p>\n<p>[A][r`]</p>\n"
+    assert _render(r"[r\`]: /inner", "[outer]: /outer", r"[Guide [intro][r\`]][outer] `code`") == (
+        '<p><a href="/outer">Guide [intro][r`]</a> <code>code</code></p>\n'
+    )
+
+
+def test_code_in_unresolved_reference_and_nested_label_preserves_definition_line() -> None:
+    assert _render("[A][missing`]", "[hidden]: /hidden", "end`", "[Other][hidden]") == (
+        "<p>[A][missing<code>] [hidden]: /hidden end</code> [Other][hidden]</p>\n"
+    )
+    assert _render("[outer]: /outer", "[Outer [A][r`]", "[hidden]: /hidden", "end`]][outer]") == (
+        '<p><a href="/outer">Outer [A][r<code>] [hidden]: /hidden end</code>]</a></p>\n'
+    )
+
+
+@pytest.mark.parametrize("before", [False, True])
+def test_definition_cannot_interrupt_code_after_a_reference(before: bool) -> None:
+    paragraph = "[A][r](/url`\n[hidden]: /hidden\nend`)\n[Other][hidden]"
+    blocks = ["[r]: /r", paragraph] if before else [paragraph, "[r]: /r"]
+    assert markdown_to_deterministic_html("\n\n".join(blocks)) == (
+        '<p><a href="/r">A</a>(/url<code> [hidden]: /hidden end</code>) [Other][hidden]</p>\n'
+    )
