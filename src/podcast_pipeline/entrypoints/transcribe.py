@@ -196,7 +196,8 @@ def _publish_canonical_transcription(
                     ],
                 )
             )
-        except (FileNotFoundError, WorkspaceStoreError) as exc:
+        except Exception as exc:
+            # Only failures to lock or read the YAML; check and rollback errors propagate.
             if yaml_read:
                 raise
             raise typer.BadParameter(

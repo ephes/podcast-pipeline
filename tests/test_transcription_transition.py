@@ -304,7 +304,7 @@ def test_changed_audio_refuses_publication_and_retry_uses_new_source(
     assert store.read_episode_yaml()["title"] == "Edited during retry"
 
 
-@pytest.mark.parametrize("change", ["unknown-user", "yaml-removed"])
+@pytest.mark.parametrize("change", ["unknown-user", "yaml-removed", "yaml-binary", "yaml-directory"])
 def test_unconfirmable_selection_refuses_publication_with_a_conflict(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, change: str
 ) -> None:
@@ -318,8 +318,12 @@ def test_unconfirmable_selection_refuses_publication_with_a_conflict(
     def transcriber(*, args: list[str], **kwargs: Any) -> None:
         target = Path(args[args.index("--output-dir") + 1])
         (target / "transcript.txt").write_text("Audio A")
-        if change == "yaml-removed":
+        if change.startswith("yaml-"):
             store.layout.episode_yaml.unlink()
+            if change == "yaml-binary":
+                store.layout.episode_yaml.write_bytes(b"title: \xff\n")
+            elif change == "yaml-directory":
+                store.layout.episode_yaml.mkdir()
         else:
             with store.update_episode_yaml() as data:
                 data["inputs"]["transcription_audio"] = "~synthetic-unknown-user-4711/mix.wav"
@@ -329,7 +333,7 @@ def test_unconfirmable_selection_refuses_publication_with_a_conflict(
     result = CliRunner().invoke(app, args)
     assert result.exit_code == 2, result.output
     message = (
-        "Cannot read episode.yaml" if change == "yaml-removed" else "Cannot confirm the transcription audio source"
+        "Cannot read episode.yaml" if change.startswith("yaml-") else "Cannot confirm the transcription audio source"
     )
     assert message in result.output
     assert {p: p.read_bytes() for p in previous} == previous
