@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `podcast cms-draft` selects automatic audio formats from the current Auphonic download receipt and checks all recorded byte lengths before contacting the CMS.
+
 - In the terminal picker, `d N M` shows the line differences between two candidates before selection.
 
 - Atom example exports resolve relative episode links against the feed URL and inherited `xml:base`. Re-imports retain example IDs for entries with an Atom ID.

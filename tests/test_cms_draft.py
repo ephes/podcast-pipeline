@@ -1334,3 +1334,92 @@ def test_cms_plan_requires_nonblank_saved_chapter_titles(tmp_path: Path, monkeyp
     state_path.write_text(json.dumps(state), encoding="utf-8")
 
     assert _plan(tmp_path, monkeypatch, workspace).audio.chaptermarks == "00:00:00 Intro\n00:01:30 Main topic"
+
+
+def _production_history(workspace: Path, *records: dict[str, Any]) -> None:
+    state = {
+        "schema_version": 1,
+        "episode_id": workspace.name,
+        "root_dir": str(workspace),
+        "auphonic_production_uuid": "latest",
+        "auphonic_productions": records,
+    }
+    (workspace / "state.json").write_text(json.dumps(state), encoding="utf-8")
+
+
+def _finished_record(receipt: dict[str, int]) -> dict[str, Any]:
+    return {
+        "uuid": "latest",
+        "last_known_state": "done",
+        "outputs_downloaded_at": "2026-12-10T12:00:00Z",
+        "output_receipt": receipt,
+    }
+
+
+@pytest.mark.parametrize("extra", [False, True])
+def test_receipt_selects_same_audio_for_preview_and_upload(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fake: FakeCast, capsys: pytest.CaptureFixture[str], extra: bool
+) -> None:
+    workspace = _workspace(tmp_path)
+    outputs = workspace / "auphonic/outputs"
+    stem = "fresh" if extra else "pp_73"
+    mp3 = outputs / f"{stem}.mp3"
+    mp3.write_bytes(b"fresh mp3")
+    receipt = {mp3.relative_to(workspace).as_posix(): 9}
+    if extra:
+        (outputs / "fresh.m4a").write_bytes(b"m4a")
+        receipt["auphonic/outputs/fresh.m4a"] = 3
+    previous = {**_finished_record({"auphonic/outputs/pp_73.opus": 4}), "uuid": "old", "status": "superseded"}
+    _production_history(workspace, previous, _finished_record(receipt))
+    _config(tmp_path, monkeypatch)
+    _all_endpoints(fake)
+
+    cms_entry.run_cms_draft(workspace=workspace, dry_run=True)
+    preview = json.loads(capsys.readouterr().out)
+    assert preview["audio_upload"]["file"] == {"mp3": str(mp3)}
+    assert preview["extra_audio_files"] == ({"m4a": str(outputs / "fresh.m4a")} if extra else {})
+    _run(workspace)
+    assert fake.audios[83]["file"] == (b"mp3", mp3.name.encode())
+    assert fake.audios[83].get("added", []) == ([(b"m4a", b"fresh.m4a")] if extra else [])
+
+
+@pytest.mark.parametrize(
+    ("relative", "size", "error"),
+    [
+        ("auphonic/outputs/missing.txt", 1, "missing.txt"),
+        ("auphonic/outputs/pp_73.mp3", 99, "changed size"),
+        ("auphonic/outputs/pp_73.opus", 0, "changed size"),
+        ("episode.yaml", 0, "outside"),
+        ("/outside.mp3", 0, "absolute"),
+    ],
+)
+def test_invalid_receipt_stops_before_cms(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fake: FakeCast, relative: str, size: int, error: str
+) -> None:
+    workspace = _workspace(tmp_path)
+    _production_history(workspace, _finished_record({"auphonic/outputs/pp_73.mp3": 12, relative: size}))
+    _config(tmp_path, monkeypatch)
+    with pytest.raises(typer.BadParameter, match=error):
+        _run(workspace)
+    assert not fake.requests
+
+
+def test_unfinished_production_requires_download_or_manual_audio(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fake: FakeCast
+) -> None:
+    workspace = _workspace(tmp_path)
+    _production_history(workspace, {"uuid": "latest"})
+    _config(tmp_path, monkeypatch)
+    with pytest.raises(typer.BadParameter, match="podcast produce"):
+        _run(workspace)
+    assert not fake.requests
+    _set_episode_yaml(workspace, cms={"audio_file": "auphonic/outputs/pp_73.opus"})
+    assert _plan(tmp_path, monkeypatch, workspace).audio.file.field == "opus"
+
+
+def test_workspace_with_only_legacy_uuid_discovers_sibling_formats(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    workspace = _workspace(tmp_path)
+    _production_history(workspace)
+    assert [item.field for item in _plan(tmp_path, monkeypatch, workspace).extra_audio_files] == ["m4a", "oga", "opus"]
