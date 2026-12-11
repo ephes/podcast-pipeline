@@ -256,7 +256,7 @@ cms:
 | `host_links` | global and episode (merged) | Host name → profile URL. Only hosts in `hosts` of `episode.yaml` are linked (all configured names when `hosts` is unset); names already linked, or whose URL is already in the overview, are left alone. |
 | `contributors` | global and episode (merged) | Host name → Contributor slug (role `host`) or `{slug, role}` with role `host` or `guest`. The episode's `hosts` are credited in that order; hosts that map to the same slug and role (aliases of one person) are credited once, at the first. A host without an entry, or an episode without `hosts`, is listed as a manual step, and the transcript is not started automatically. Sent to django-cast once its editor API accepts episode contributors. |
 | `transcript_diarization` | global or episode | Diarization mode of the uploaded Audio. `enabled` (default) gives speaker labels regardless of the site's Voxhelm settings; `inherit` follows them. The transcript is only started automatically when the Audio reports `enabled`. |
-| `audio_file` | episode only | File to upload as the Audio (relative to the workspace or absolute; `.mp3`, `.m4a`, `.ogg`/`.oga` or `.opus`). Default: `auphonic/outputs/<output_basename>.mp3`, else the only regular MP3 file there. Files with the same name and another of these extensions are the further formats. |
+| `audio_file` | episode only | File to upload as the Audio (relative to the workspace or absolute; `.mp3`, `.m4a`, `.ogg`/`.oga` or `.opus`). Automatic selection uses the preferred MP3 or the only MP3 and same-stem formats from the current download receipt. Without history entries it searches `auphonic/outputs`. An explicit path uses sibling formats beside that file. |
 
 For a contributor mapping, omitting `role` defaults to `host`. When specified, the role must be the
 string `host` or `guest`. Invalid values such as lists, mappings and explicit `null` raise a configuration
@@ -264,7 +264,11 @@ error before upload planning, including in a dry run.
 
 `cms/draft.json` in the workspace stores `base_url`, `parent_id`, `episode_id`, `audio_id`, `audio_edit_url`, `audio_attached`
 (false between an upload and the episode request that attaches it) and `transcript_pending` (an uploaded Audio whose
-transcript was neither started nor listed as a manual step yet) after each step; ids stored for another `base_url`
+transcript was neither started nor listed as a manual step yet) and `audio_generation` (string or null: the
+production, download time and MP3 an Audio was uploaded from; with automatic selection from a download receipt,
+further formats are added only to an Audio whose value matches the current download and MP3, otherwise a
+`cms-draft --new-audio` step is listed; explicit `cms.audio_file` and workspaces without production history skip
+this check) after each step; ids stored for another `base_url`
 are ignored. For an intentional reset, follow the backup-first instructions under "CMS recovery checkpoints" below; preserve any unattached Audio ID before abandoning reuse. See
 "Create the episode draft on the website" in `tutorials/episode-workflow.md` for the requests and the current API
 limitations.
@@ -440,6 +444,17 @@ backup-first reset before a live run; the preview does not verify that binding. 
 draft/audio lookup and endpoint capabilities remain unresolved;
 the payloads are conditional request templates. Dry runs do not look up tokens, use the network, take ownership
 or write files.
+
+For automatic CMS audio selection, both the dry run and upload use the current production's download receipt
+in `state.json`. The preferred MP3 (or the only recorded MP3) and its same-stem additional formats must
+appear in that receipt. Before contacting the CMS, the command verifies every recorded file and byte length.
+Run `podcast produce` to finish an incomplete download or restore missing or resized files. A byte count
+cannot detect a same-size edit. Workspaces without production history entries, including older workspaces
+with only a production UUID, retain directory discovery. An explicit `cms.audio_file` selects that file
+and discovers sibling formats in its directory independently of the production history.
+Every live `cms-draft`, also with `cms.audio_file`, takes the production lock `auphonic/.produce.lock` before
+reading its inputs and holds it to the end, so `auphonic/` must be writable and a running `podcast produce` makes
+the draft refuse to start.
 
 Implicit CMS audio uses a single filename component for `auphonic.output_basename` or `episode_id`, matching
 Auphonic's directory-separator rules. The preferred MP3, single-MP3 fallback and additional formats must resolve

@@ -93,6 +93,17 @@ draft/audio lookup and endpoint capabilities remain unresolved;
 the payloads are conditional request templates. Dry runs do not look up tokens, use the network, take ownership
 or write files.
 
+For automatic CMS audio selection, both the dry run and upload use the current production's download receipt
+in `state.json`. The preferred MP3 (or the only recorded MP3) and its same-stem additional formats must
+appear in that receipt. Before contacting the CMS, the command verifies every recorded file and byte length.
+Run `podcast produce` to finish an incomplete download or restore missing or resized files. A byte count
+cannot detect a same-size edit. Workspaces without production history entries, including older workspaces
+with only a production UUID, retain directory discovery. An explicit `cms.audio_file` selects that file
+and discovers sibling formats in its directory independently of the production history.
+A live run holds the production lock from reading its inputs to the last upload, and `cms/draft.json` records
+the download an Audio was uploaded from (`audio_generation`), so formats of a later download never join an
+older MP3; re-uploading with `--new-audio` is the way to move a draft to a new production.
+
 Implicit CMS audio uses a single filename component for `auphonic.output_basename` or `episode_id`, matching
 Auphonic's directory-separator rules. The preferred MP3, single-MP3 fallback and additional formats must resolve
 inside `auphonic/outputs`, including symlinks. Use episode-local `cms.audio_file` explicitly for a file elsewhere.

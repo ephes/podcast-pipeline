@@ -21,6 +21,8 @@ from typing import Any
 from urllib.parse import urlparse
 
 from podcast_pipeline.agent_cli_config import global_config_path
+from podcast_pipeline.auphonic_history import current_record
+from podcast_pipeline.auphonic_outputs import local_output_problem
 from podcast_pipeline.domain.models import EpisodeWorkspace, TextFormat
 from podcast_pipeline.file_inputs import read_workspace_utf8
 from podcast_pipeline.markdown_html import markdown_to_deterministic_html
@@ -42,7 +44,7 @@ DEFAULT_DETAIL_INTRO_HTML = "<h2>Shownotes</h2>"
 # django-cast ``Episode.EXPLICIT_CHOICES``: 1 = yes, 2 = no, 3 = clean.
 DEFAULT_EXPLICIT = 2
 _EXPLICIT_CHOICES = frozenset({1, 2, 3})
-_MAX_CHAPTER_STATE_BYTES = 8 * 1024 * 1024
+_MAX_STATE_BYTES = 8 * 1024 * 1024
 # django-cast ``Audio.TranscriptDiarizationMode``. Speaker labels need "enabled": "inherit" follows the site's
 # Voxhelm settings, which may switch diarization off.
 DEFAULT_TRANSCRIPT_DIARIZATION = "enabled"
@@ -127,6 +129,8 @@ class CmsDraftPlan:
     selected_copy: tuple[tuple[TextFormat, str] | None, ...] = ()
     hosts_listed: bool = True
     """Whether episode.yaml names the episode's speakers (``hosts``); without them contributors cannot be checked."""
+    audio_generation: str | None = None
+    """The Auphonic download the automatic audio comes from (production and download time); None otherwise."""
 
     def contributors_payload(self) -> list[dict[str, str]]:
         """The episode's ``contributors`` field for a django-cast editor API that accepts it."""
@@ -252,20 +256,19 @@ def build_cms_draft_plan(
         "explicit": config.explicit,
     }
 
-    audio_file = resolve_audio_file(episode_yaml=episode_yaml, workspace=workspace, config=config)
+    auphonic = episode_yaml.get("auphonic")
+    raw_chapters = auphonic.get("chapters") if isinstance(auphonic, Mapping) else None
+    state = _read_workspace_state(layout) if config.audio_file is None or raw_chapters is None else None
+    audio_file, extra_audio_files, audio_generation = _resolve_audio_files(episode_yaml, layout, config, state)
     subtitle = _first_line(selected_text.get("subtitle_auphonic")) or _first_line(selected_text.get("summary_short"))
     audio = AudioUpload(
         file=audio_file,
         title=title,
         subtitle=subtitle or "",
-        chaptermarks=format_chaptermarks(_episode_chapters(episode_yaml, layout)),
+        chaptermarks=format_chaptermarks(_episode_chapters(raw_chapters, state)),
         collection=config.audio_collection,
         diarization_mode=config.transcript_diarization,
     )
-    extra_audio_files = _extra_audio_files(audio_file)
-    if config.audio_file is None:
-        for item in extra_audio_files:
-            _contained_output(item.path, layout.auphonic_outputs_dir)
     hosts = _episode_hosts(episode_yaml) or []
     known = config.contributors or {}
     return CmsDraftPlan(
@@ -280,6 +283,7 @@ def build_cms_draft_plan(
         unmapped_hosts=tuple(name for name in hosts if name not in known),
         selected_copy=tuple(selections.values()),
         hosts_listed=bool(hosts),
+        audio_generation=audio_generation,
     )
 
 
@@ -299,28 +303,66 @@ def _validate_selected_slug(text: str | None) -> str:
 
 
 def resolve_audio_file(*, episode_yaml: Mapping[str, Any], workspace: Path, config: CmsConfig) -> AudioFile:
-    """The file uploaded with the Audio: ``cms.audio_file``, else the Auphonic MP3 output."""
+    """Resolve the primary file using the same selection as the CMS draft plan."""
+    layout = EpisodeWorkspaceLayout(root=workspace)
+    state = _read_workspace_state(layout) if config.audio_file is None else None
+    primary, _, _ = _resolve_audio_files(episode_yaml, layout, config, state)
+    return primary
+
+
+def _resolve_audio_files(
+    episode_yaml: Mapping[str, Any], layout: EpisodeWorkspaceLayout, config: CmsConfig, state: EpisodeWorkspace | None
+) -> tuple[AudioFile, tuple[AudioFile, ...], str | None]:
     if config.audio_file is not None:
         path = Path(config.audio_file).expanduser()
-        if not path.is_absolute():
-            path = workspace / path
-        return _audio_file(path, source="cms.audio_file")
+        primary = _audio_file(layout.root / path, source="cms.audio_file")
+        return primary, _extra_audio_files(primary), None
 
-    outputs = EpisodeWorkspaceLayout(root=workspace).auphonic_outputs_dir
-    basename = _output_basename(episode_yaml) or workspace.name
+    outputs = layout.auphonic_outputs_dir
+    recorded: set[Path] | None = None
+    generation: str | None = None
+    current = None
+    if state is not None and state.auphonic_productions:
+        current = current_record(state)
+        if current is None or current.outputs_downloaded_at is None or not current.output_receipt:
+            raise CmsConfigError("No current Auphonic download receipt; run `podcast produce` first.")
+        if problem := local_output_problem(layout, current.output_receipt):
+            raise CmsConfigError(problem)
+        recorded = {layout.root / relative for relative in current.output_receipt}
+    basename = _output_basename(episode_yaml) or layout.root.name
+    primary = _output_mp3(outputs, basename, recorded)
+    extras = _extra_audio_files(primary, recorded)
+    for item in (primary, *extras):
+        _contained_output(item.path, outputs)
+    if recorded is not None and current is not None:
+        # The download and the MP3 chosen from it: either changing means another Audio.
+        mp3 = primary.path.relative_to(layout.root).as_posix()
+        generation = f"{current.uuid}@{current.outputs_downloaded_at}:{mp3}"
+    return primary, extras, generation
+
+
+def _output_mp3(outputs: Path, basename: str, recorded: set[Path] | None) -> AudioFile:
     _validate_output_basename(basename)
     preferred = outputs / f"{basename}.mp3"
-    _contained_output(preferred, outputs)
-    try:
-        if _is_regular_file(preferred):
-            return AudioFile(field="mp3", path=preferred)
-        mp3s = sorted(path for path in outputs.iterdir() if path.name.endswith(".mp3") and _is_regular_file(path))
-    except (FileNotFoundError, NotADirectoryError):
-        mp3s = []
-    except OSError as exc:
-        raise CmsConfigError(f"Could not inspect MP3 files in {outputs}: {exc}") from exc
+    if recorded is not None:
+        mp3s = sorted(path for path in recorded if path.name.lower().endswith(".mp3"))
+        # A case-insensitive volume (macOS default) resolves the preferred name to the recorded spelling.
+        same_name = [path for path in mp3s if path.name.casefold() == preferred.name.casefold()]
+        if preferred not in mp3s and len(same_name) == 1:
+            preferred = same_name[0]
+    else:
+        _contained_output(preferred, outputs)
+        try:
+            if _is_regular_file(preferred):
+                return AudioFile(field="mp3", path=preferred)
+            mp3s = sorted(path for path in outputs.iterdir() if path.name.endswith(".mp3") and _is_regular_file(path))
+        except (FileNotFoundError, NotADirectoryError):
+            mp3s = []
+        except OSError as exc:
+            raise CmsConfigError(f"Could not inspect MP3 files in {outputs}: {exc}") from exc
+    if preferred in mp3s:
+        return AudioFile(field="mp3", path=preferred)
     if len(mp3s) == 1:
-        _contained_output(mp3s[0], outputs)
         return AudioFile(field="mp3", path=mp3s[0])
     if mp3s:
         names = ", ".join(path.name for path in mp3s)
@@ -347,15 +389,24 @@ def _audio_file(path: Path, *, source: str) -> AudioFile:
     return AudioFile(field=field, path=path)
 
 
-def _extra_audio_files(primary: AudioFile) -> tuple[AudioFile, ...]:
+def _extra_audio_files(primary: AudioFile, recorded: set[Path] | None = None) -> tuple[AudioFile, ...]:
     """Other formats of the same output (same stem, same directory), one per django-cast audio field."""
     found: dict[str, Path] = {}
     for suffix, field in AUDIO_FIELD_BY_SUFFIX.items():
         if field == primary.field or field in found:
             continue
         candidate = primary.path.with_suffix(suffix)
-        if candidate.is_file():
-            found[field] = candidate
+        if recorded is None:
+            if candidate.is_file():
+                found[field] = candidate
+            continue
+        matches = sorted(
+            path
+            for path in recorded
+            if path.parent == candidate.parent and path.stem == candidate.stem and path.suffix.lower() == suffix
+        )
+        if matches:
+            found[field] = candidate if candidate in matches else matches[0]
     return tuple(AudioFile(field=field, path=found[field]) for field in _AUDIO_FIELD_ORDER if field in found)
 
 
@@ -406,11 +457,9 @@ def format_chaptermarks(chapters: Sequence[tuple[float, str]]) -> str:
     return "\n".join(lines)
 
 
-def _episode_chapters(episode_yaml: Mapping[str, Any], layout: EpisodeWorkspaceLayout) -> list[tuple[float, str]]:
-    auphonic = episode_yaml.get("auphonic")
-    raw = auphonic.get("chapters") if isinstance(auphonic, Mapping) else None
+def _episode_chapters(raw: object, state: EpisodeWorkspace | None) -> list[tuple[float, str]]:
     if raw is None:
-        return _state_chapters(layout)
+        return [(chapter.start_sec, chapter.title) for chapter in state.chapters] if state else []
     if not isinstance(raw, list):
         raise CmsConfigError("auphonic.chapters must be a list")
     chapters: list[tuple[float, str]] = []
@@ -440,24 +489,23 @@ def _chapter_start(item: Mapping[str, Any], *, idx: int) -> float:
     return start
 
 
-def _state_chapters(layout: EpisodeWorkspaceLayout) -> list[tuple[float, str]]:
+def _read_workspace_state(layout: EpisodeWorkspaceLayout) -> EpisodeWorkspace | None:
     path = layout.state_json
     try:
         try:
             # A dangling link is present. Once observed, disappearance during the read is an error too.
             path.lstat()
         except FileNotFoundError:
-            return []
-        raw = read_workspace_utf8(layout.root, path.relative_to(layout.root), max_bytes=_MAX_CHAPTER_STATE_BYTES)
+            return None
+        raw = read_workspace_utf8(layout.root, path.relative_to(layout.root), max_bytes=_MAX_STATE_BYTES)
     except (OSError, ValueError) as exc:
         raise CmsConfigError(
-            f"Cannot read CMS chapters from {path}: expected a regular UTF-8 file within 8 MiB."
+            f"Cannot read CMS inputs from {path}: expected a regular UTF-8 file within 8 MiB."
         ) from exc
     try:
-        workspace = EpisodeWorkspace.from_json(raw)
+        return EpisodeWorkspace.from_json(raw)
     except ValueError as exc:
-        raise CmsConfigError(f"Cannot read CMS chapters from {path}: invalid workspace state.") from exc
-    return [(chapter.start_sec, chapter.title) for chapter in workspace.chapters]
+        raise CmsConfigError(f"Cannot read CMS inputs from {path}: invalid workspace state.") from exc
 
 
 def _chapter_seconds(value: object, *, idx: int, key: str = "start") -> float:

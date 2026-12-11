@@ -477,8 +477,9 @@ podcast cms-publish --workspace ./workspaces/pp_73           # publish after che
 
 What `cms-draft` sends:
 
-- **Audio**: one `POST api/editor/media/audios/` with the Auphonic MP3 (`auphonic/outputs/<output_basename>.mp3`,
-  `output_basename` defaulting to `episode_id`; set `cms.audio_file` in `episode.yaml` to upload another file), the
+- **Audio**: one `POST api/editor/media/audios/` with the Auphonic MP3 of the current production
+  (`auphonic/outputs/<output_basename>.mp3`, `output_basename` defaulting to `episode_id`, or the only MP3 in the
+  download receipt; see the receipt rules below; set `cms.audio_file` in `episode.yaml` to upload another file), the
   episode title as `title`, `subtitle_auphonic` as `subtitle`, `auphonic.chapters` (or the chapters in `state.json`)
   as `chaptermarks` lines `HH:MM:SS Title` (a chapter may give its time as `start` or `start_sec`; with both, they
   must agree to the microsecond), `cms.audio_collection` as `collection`, and
@@ -511,7 +512,9 @@ Re-running it updates the same draft instead of creating a second one:
 - The Audio is reused: an Audio uploaded by a run whose episode request then failed (stored in `cms/draft.json`
   until it is attached), else the draft's `podcast_audio`. The editor API cannot change an Audio, so its title,
   subtitle, chapter marks and file stay as uploaded. `--new-audio` uploads the file again as a new Audio and points
-  the draft at it; once the draft uses it, `cms-draft` says which old Audio to delete in Wagtail.
+  the draft at it; once the draft uses it, `cms-draft` says which old Audio to delete in Wagtail. After a new
+  `podcast produce`, run `cms-draft --new-audio`: a reused Audio keeps the MP3 of the earlier production, and
+  `cms-draft` adds no formats of the new production to it.
 - Every run reads the Audio from the editor audio list (paged by number on the configured site) and checks what is
   still missing: further formats, diarization mode. The steps for them are listed again until they are done. The
   transcript of a new Audio stays pending in `cms/draft.json` until it is started or listed as a manual step, so a
@@ -521,7 +524,9 @@ Limitations of the current django-cast editor API. `cms-draft` detects each miss
 the endpoint as soon as a django-cast release offers it, and until then lists the manual step:
 
 1. **Further audio formats.** There is no endpoint to add files to an existing Audio, so the M4A, Ogg Vorbis and Opus
-   outputs next to the MP3 must be added in the Wagtail audio editor (URL and file paths are printed). `cms-draft`
+   outputs of the same production must be added in the Wagtail audio editor; add exactly the printed file paths,
+   not other files that happen to lie next to the MP3. Finish these uploads (or keep copies of the printed files)
+   before running `podcast produce` again, which replaces the files at those paths. `cms-draft`
    asks `OPTIONS api/editor/media/audios/<id>/` whether `PATCH` is allowed; once it is, each format goes there as its
    own multipart request (field `m4a`/`oga`/`opus`).
 2. **Diarization mode.** Speaker labels need `transcript_diarization_mode` = Enabled on the Audio. The upload API
@@ -905,6 +910,20 @@ backup-first reset before a live run; the preview does not verify that binding. 
 draft/audio lookup and endpoint capabilities remain unresolved;
 the payloads are conditional request templates. Dry runs do not look up tokens, use the network, take ownership
 or write files.
+
+For automatic CMS audio selection, both the dry run and upload use the current production's download receipt
+in `state.json`. The preferred MP3 (or the only recorded MP3) and its same-stem additional formats must
+appear in that receipt. Before contacting the CMS, the command verifies every recorded file and byte length.
+Run `podcast produce` to finish an incomplete download or restore missing or resized files. Every live
+`cms-draft` (also with `cms.audio_file`) takes the workspace's production lock (`auphonic/.produce.lock`, so
+`auphonic/` must be writable) before it reads its inputs: it refuses to start while `podcast produce` runs, and
+`podcast produce` refuses to start until the draft run has finished its uploads. `cms/draft.json` records which
+download and MP3 an uploaded Audio came from (`audio_generation`). Further formats are added or listed only for an Audio
+from the current download and MP3; a reused Audio from an earlier (or unrecorded) download or MP3 gets a step to
+run `cms-draft --new-audio` instead, also when the new download has no further formats. A byte count
+cannot detect a same-size edit. Workspaces without production history entries, including older workspaces
+with only a production UUID, retain directory discovery. An explicit `cms.audio_file` selects that file
+and discovers sibling formats in its directory independently of the production history.
 
 Implicit CMS audio uses a single filename component for `auphonic.output_basename` or `episode_id`, matching
 Auphonic's directory-separator rules. The preferred MP3, single-MP3 fallback and additional formats must resolve

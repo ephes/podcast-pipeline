@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import fcntl
 import json
-import stat
 from collections.abc import Iterator
 from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
@@ -29,6 +28,7 @@ from podcast_pipeline.auphonic_history import (
     plan_cleanup,
     update_record,
 )
+from podcast_pipeline.auphonic_outputs import local_output_problem, local_output_size
 from podcast_pipeline.auphonic_payload import (
     AuphonicConfigError,
     build_auphonic_payload,
@@ -134,7 +134,7 @@ def _produce(
     if not output_files:
         raise AuphonicApiError("Auphonic production completed without output files.")
     paths = client.download_outputs(output_files, store.layout.auphonic_outputs_dir)
-    receipt = {path.relative_to(store.layout.root).as_posix(): _local_output_size(store, path) for path in paths}
+    receipt = {path.relative_to(store.layout.root).as_posix(): local_output_size(store.layout, path) for path in paths}
     finished = production_uuid
     store.update_auphonic_productions(
         lambda state: mark_outputs_downloaded(state, finished, receipt),
@@ -357,35 +357,6 @@ def run_auphonic_cleanup(*, workspace: Path, dry_run: bool) -> None:
         raise typer.BadParameter(" ".join(problems))
 
 
-def _local_output_size(store: EpisodeWorkspaceStore, path: Path) -> int:
-    layout = store.layout
-    try:
-        # Lexical check only: `auphonic/` or `auphonic/outputs/` may be a
-        # symlink (for example to an external media disk), as for downloads.
-        if path.parent != layout.auphonic_outputs_dir:
-            raise ValueError("path is outside the workspace output directory")
-        info = path.lstat()
-        if not stat.S_ISREG(info.st_mode):
-            raise ValueError("path is not a regular file")
-        return info.st_size
-    except (OSError, ValueError) as exc:
-        raise AuphonicApiError(f"Cannot verify local Auphonic output {path}: {exc}") from exc
-
-
-def _local_output_problem(store: EpisodeWorkspaceStore, receipt: dict[str, int]) -> str | None:
-    for relative, size in receipt.items():
-        if Path(relative).is_absolute():
-            return "the output receipt contains an absolute path; run `podcast produce` to refresh the outputs"
-        path = store.layout.root / relative
-        try:
-            actual_size = _local_output_size(store, path)
-        except AuphonicApiError as exc:
-            return f"{exc}; run `podcast produce` to refresh the outputs"
-        if actual_size != size:
-            return f"local Auphonic output {path} changed size; run `podcast produce` to refresh the outputs"
-    return None
-
-
 def _print_plan(plan: CleanupPlan, store: EpisodeWorkspaceStore) -> None:
     if not plan.candidates:
         typer.echo("No superseded Auphonic productions to delete.")
@@ -399,7 +370,7 @@ def _print_plan(plan: CleanupPlan, store: EpisodeWorkspaceStore) -> None:
         typer.echo(f"  {describe_record(record)}")
     blocked = plan.blocked_reason
     if blocked is None and plan.current is not None:
-        blocked = _local_output_problem(store, plan.current.output_receipt)
+        blocked = local_output_problem(store.layout, plan.current.output_receipt)
     if blocked is not None:
         typer.echo(f"Nothing would be deleted right now: {blocked}.")
     else:
@@ -445,7 +416,7 @@ def cleanup_superseded(
             f"(status: {current.status_string or current.status})."
         )
 
-    if problem := _local_output_problem(store, plan.current.output_receipt):
+    if problem := local_output_problem(store.layout, plan.current.output_receipt):
         raise AuphonicCleanupBlockedError(f"Not deleting superseded Auphonic productions: {problem}.")
 
     deleted: list[str] = []
