@@ -1,11 +1,14 @@
 from __future__ import annotations
 
+import errno
+from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
 import typer
 from typer.testing import CliRunner
 
+from podcast_pipeline.entrypoints import ingest as ingest_module
 from podcast_pipeline.entrypoints.cli import app
 from podcast_pipeline.entrypoints.ingest import run_ingest
 from podcast_pipeline.workspace_store import EpisodeWorkspaceStore
@@ -118,23 +121,12 @@ def test_reingest_keeps_saved_id_when_a_new_symlink_resolves_to_the_track(tmp_pa
     assert [(track["path"], track["track_id"]) for track in tracks] == [("A.flac", "host_02"), ("B.flac", "host")]
 
 
-def test_reingest_lists_a_file_once_when_the_glob_matches_it_twice(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_reingest_lists_a_file_once_when_the_glob_matches_it_twice(tmp_path: Path) -> None:
     store = EpisodeWorkspaceStore(tmp_path / "workspace")
     media = tmp_path / "media"
     (media / "set" / "set").mkdir(parents=True)
     (media / "set" / "set" / "Ada.flac").touch()
     store.write_episode_yaml({"episode_id": "ep_001", "tracks": [{"path": "set/set/Ada.flac", "track_id": "ada"}]})
-    # Python 3.14 yields this file twice for the pattern; older versions deduplicate it.
-    real_glob = Path.glob
-
-    def glob_twice(self: Path, pattern: str) -> list[Path]:
-        matches = list(real_glob(self, pattern))
-        return matches + matches if self == media.resolve() else matches
-
-    monkeypatch.setattr(Path, "glob", glob_twice)
-
     run_ingest(workspace=store.layout.root, reaper_media_dir=media, tracks_glob="**/set/**/*.flac")
 
     tracks = store.read_episode_yaml()["tracks"]
@@ -283,3 +275,75 @@ def test_ingest_preview_prints_one_line_per_track(tmp_path: Path) -> None:
         "Added: host_removed_x_y  Host\\nRemoved: x  y.flac",
         "Added: host_n  Host\\\\n.flac",
     ]
+
+
+def test_reingest_requires_complete_scan_before_removing_tracks(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = EpisodeWorkspaceStore(tmp_path / "workspace")
+    store.write_episode_yaml({"episode_id": "ep_001"})
+    media = tmp_path / "media"
+    for folder in (".first", "second"):
+        (media / folder).mkdir(parents=True)
+        (media / folder / "mic.wav").touch()
+
+    runner = CliRunner(env={"COLUMNS": "500"})
+    args = [
+        "ingest",
+        "--workspace",
+        str(store.layout.root),
+        "--reaper-media-dir",
+        str(media),
+        "--tracks-glob",
+        "**/*.wav",
+    ]
+    assert runner.invoke(app, args).exit_code == 0
+    with store.update_episode_yaml() as episode:
+        for track, role in zip(episode["tracks"], ("host", "guest"), strict=True):
+            track.update(track_id=f"{role}_mic", role=role)
+    saved = store.read_episode_yaml()["tracks"]
+    before = store.layout.episode_yaml.read_bytes()
+    blocked = media.resolve() / ".first"
+    iterdir = Path.iterdir
+
+    def selective_iterdir(path: Path) -> Iterator[Path]:
+        if path == blocked:
+            raise PermissionError(errno.EACCES, "Permission denied", str(path))
+        return iterdir(path)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "iterdir", selective_iterdir)
+        for options in (["--dry-run"], []):
+            result = runner.invoke(app, [*args, *options])
+            assert result.exit_code == 2, result.output
+            assert str(blocked) in result.output
+            assert "Removed:" not in result.output
+            assert store.layout.episode_yaml.read_bytes() == before
+
+        narrower = runner.invoke(app, [*args[:-1], "second/**/*.wav", "--dry-run"])
+        assert narrower.exit_code == 0, narrower.output
+        assert "Retained: guest_mic  second/mic.wav" in narrower.output
+        assert store.layout.episode_yaml.read_bytes() == before
+
+    assert runner.invoke(app, args).exit_code == 0
+    assert store.read_episode_yaml()["tracks"] == saved
+    (blocked / "mic.wav").unlink()
+    preview = runner.invoke(app, [*args, "--dry-run"])
+    assert preview.exit_code == 0
+    assert "Removed: host_mic  .first/mic.wav" in preview.output
+    assert runner.invoke(app, args).exit_code == 0
+    assert store.read_episode_yaml()["tracks"] == saved[1:]
+
+
+@pytest.mark.parametrize(
+    ("pattern", "expected"),
+    [("*.wav", ["a.wav"]), ("*.wav/.", ["a.wav"]), ("**/*.wav/.", ["a.wav", "sub/b.wav"]), ("*.wav/", [])],
+)
+def test_collect_track_paths_matches_path_glob_normalization(
+    tmp_path: Path, pattern: str, expected: list[str]
+) -> None:
+    (tmp_path / "sub").mkdir()
+    (tmp_path / "a.wav").touch()
+    (tmp_path / "sub" / "b.wav").touch()
+    found = ingest_module._collect_track_paths(tmp_path, pattern)
+    assert [path.relative_to(tmp_path).as_posix() for path in found] == expected

@@ -4,6 +4,8 @@
 
 - CLI and dashboard transcription now refuse to publish if the selected audio path changed during the run or can no longer be confirmed (missing file, unreadable `episode.yaml`). Rerun transcription to use the current source.
 
+- Reaper ingest and its preview report unreadable media directories and preserve the saved tracks on an incomplete scan.
+
 - A failed CLI or dashboard transcription preserves concurrent episode edits and the last successful draft or final publication, including chapter files, input paths and provenance.
 
 - `podcast cms-draft` selects automatic audio formats from the current Auphonic download receipt, checks all recorded byte lengths before contacting the CMS and holds the production lock during a live run. Further formats join only an Audio uploaded from the same download and MP3 (recorded in `cms/draft.json`); a reused Audio from another download or another MP3 of it gets a `cms-draft --new-audio` step, also without further formats.

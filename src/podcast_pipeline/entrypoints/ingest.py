@@ -1,7 +1,11 @@
 from __future__ import annotations
 
+import errno
 import re
+import stat
+from collections.abc import Iterator
 from contextlib import nullcontext
+from fnmatch import fnmatch
 from pathlib import Path, PurePosixPath
 from typing import Any
 
@@ -82,9 +86,69 @@ def _printable(value: object) -> str:
 
 
 def _collect_track_paths(media_dir: Path, tracks_glob: str) -> list[Path]:
-    # Patterns with several ``**`` segments can yield the same file more than once.
-    candidates = {path for path in media_dir.glob(tracks_glob) if path.is_file()}
+    pattern = Path(tracks_glob)
+    if pattern.anchor:
+        raise typer.BadParameter("tracks_glob must be relative to the media directory")
+    if tracks_glob.endswith("/") or not pattern.parts:
+        return []  # A directory-only match cannot be a track; a trailing "." is normalized away.
+
+    parts = list(pattern.parts)
+    if parts[-1] == "**":
+        parts.append("*")
+    directories = {media_dir}
+    try:
+        for part in parts[:-1]:
+            if part == "**":
+                directories = set(_recursive_directories(directories))
+            else:
+                directories = {
+                    path
+                    for parent in directories
+                    for path in _matching_children(parent, part)
+                    if stat.S_ISDIR(_file_mode(path))
+                }
+        candidates = {
+            path
+            for parent in directories
+            for path in _matching_children(parent, parts[-1])
+            if stat.S_ISREG(_file_mode(path))
+        }
+    except OSError as exc:
+        raise typer.BadParameter(f"Cannot scan Reaper media: {_printable(exc)}") from exc
     return sorted(candidates, key=lambda path: path.as_posix())
+
+
+def _matching_children(parent: Path, pattern: str) -> Iterator[Path]:
+    if not any(char in pattern for char in "*?["):
+        yield parent / pattern
+        return
+    for child in parent.iterdir():
+        if fnmatch(child.name, pattern):
+            yield child
+
+
+def _file_mode(path: Path) -> int:
+    try:
+        return path.stat().st_mode
+    except (FileNotFoundError, NotADirectoryError):
+        return 0
+    except OSError as exc:
+        if exc.errno == errno.ELOOP:  # A symlink loop cannot point to a track or directory.
+            return 0
+        raise
+
+
+def _recursive_directories(roots: set[Path]) -> Iterator[Path]:
+    pending = list(roots)
+    seen: set[Path] = set()
+    while pending:
+        parent = pending.pop()
+        if parent in seen:
+            continue
+        seen.add(parent)
+        yield parent
+        # As with Path.glob, ** itself never descends through a directory symlink.
+        pending.extend(child for child in parent.iterdir() if stat.S_ISDIR(child.lstat().st_mode))
 
 
 def _index_existing_tracks(entries: list[dict[str, Any]], media_dir: Path) -> dict[str, int]:

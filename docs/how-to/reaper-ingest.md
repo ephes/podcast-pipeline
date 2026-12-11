@@ -38,6 +38,12 @@ then lists removed tracks with their saved IDs and paths. It leaves the workspac
 track drops out of the episode configuration when you apply the import. Its audio stays on disk.
 Repeat the command without `--dry-run` to apply it using the files and configuration present at that time.
 
+If a directory needed by the pattern cannot be read, both preview and import stop with the failing path.
+The saved track configuration stays intact. Restore access and rerun the same command.
+A recursive pattern such as `**/*.wav` includes hidden directories. To scan only the recordings
+on a volume, point `--reaper-media-dir` at their folder or use a pattern such as `stems/**/*.wav`.
+Preview a narrower pattern before applying it, since tracks outside its scope will be removed.
+
 ## 3. Review `episode.yaml`
 
 `podcast ingest` updates `episode.yaml` with the source directory and discovered tracks:
