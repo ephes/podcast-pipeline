@@ -142,7 +142,10 @@ overrides it with finite positive seconds. This deadline is separate from the ag
 Custom transcribers must write UTF-8, nonblank `transcript.txt` (and optionally `chapters.txt`) into
 the supplied `--output-dir` / `{output_dir}`, which is a fresh temporary directory for each invocation.
 Only successful fresh output is published; missing, empty or failed custom output keeps the previous transcript.
-Custom wrappers must not hard-code the workspace transcript path.
+Custom wrappers must use the supplied output directory. CLI and dashboard runs stage each mode's output
+before publishing. Publication and rollback share the workspace lock with episode metadata edits.
+A failed run preserves saved edits and the last successful transcript, chapters and provenance.
+Draft and final can transcribe concurrently. Built-in runs of the same mode take turns using its audio cache.
 
 ### Dashboard request and history limits
 

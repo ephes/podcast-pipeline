@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import fcntl
 import hashlib
 import json
 import math
@@ -9,7 +10,8 @@ import shutil
 import stat
 import subprocess
 import unicodedata
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from enum import StrEnum
@@ -25,7 +27,6 @@ from podcast_pipeline.workspace_store import (
     EpisodeWorkspaceStore,
     WorkspaceStoreError,
     atomic_write_text,
-    preserve_files,
 )
 
 
@@ -97,52 +98,57 @@ def run_transcribe(
     mode_dir = transcript_root / mode.value
     mode_dir.mkdir(parents=True, exist_ok=True)
 
-    _args, audio_file, rendered_args = _prepare_transcriber_invocation(
-        command=command,
-        config=config,
-        episode_yaml=episode_yaml,
-        mode=mode.value,
-        mode_dir=mode_dir,
-        workspace=workspace,
-    )
-
-    mode_transcript = mode_dir / "transcript.txt"
-    with preserve_files([mode_transcript, mode_dir / "chapters.txt"]):
-        cache_dir = _run_transcriber_for_mode(
+    # podcast-transcript reuses and prunes a shared audio cache within each mode.
+    cache_lock = _mode_cache_lock(mode_dir) if _uses_podcast_transcript(command) else nullcontext()
+    # Cleanup must not turn an already committed publication into a reported failure.
+    staging_dir = TemporaryDirectory(prefix=".transcribe-", dir=mode_dir, ignore_cleanup_errors=True)
+    with staging_dir as staging, cache_lock:
+        staged = Path(staging)
+        audio_file, args = _prepare_transcriber_invocation(
             command=command,
-            rendered_args=rendered_args,
-            template_args=_args,
-            audio_file=audio_file,
-            mode_dir=mode_dir,
-            mode_transcript=mode_transcript,
+            config=config,
+            episode_yaml=episode_yaml,
+            mode=mode.value,
+            output_dir=staged,
             workspace=workspace,
-            timeout_seconds=timeout,
         )
-        if not mode_transcript.exists():
-            raise typer.BadParameter(f"Missing transcript output at {mode_transcript}")
-        if mode_transcript.stat().st_size == 0:
-            raise typer.BadParameter(f"Transcript output is empty: {mode_transcript}")
+        cache_dir = None
+        if _uses_podcast_transcript(command) and audio_file is not None:
+            cache_dir = _prepare_podcast_transcript_cache(mode_dir=mode_dir, audio_file=audio_file)
+        _run_transcriber(
+            command=command,
+            args=args,
+            cwd=workspace,
+            timeout_seconds=timeout,
+            env={**os.environ, "TRANSCRIPT_DIR": str(cache_dir)} if cache_dir is not None else None,
+        )
+        staged_transcript = staged / "transcript.txt"
+        if cache_dir is not None and audio_file is not None and not staged_transcript.exists():
+            _import_podcast_transcript_output(
+                cache_dir=cache_dir, audio_file=audio_file, transcript_path=staged_transcript
+            )
 
         _publish_canonical_transcription(
             store=store,
             mode_dir=mode_dir,
+            staged=staged,
             mode=mode.value,
             command=command,
-            rendered_args=rendered_args,
+            rendered_args=args,
             episode_yaml=episode_yaml,
         )
-
-    if cache_dir is not None:
-        _prune_stale_podcast_transcript_caches(keep=cache_dir)
+        if cache_dir is not None:
+            _prune_stale_podcast_transcript_caches(keep=cache_dir)
 
     typer.echo(f"Workspace: {workspace}")
-    typer.echo(f"Transcript ({mode.value}): {mode_transcript}")
+    typer.echo(f"Transcript ({mode.value}): {mode_dir / 'transcript.txt'}")
 
 
 def _publish_canonical_transcription(
     *,
     store: EpisodeWorkspaceStore,
     mode_dir: Path,
+    staged: Path,
     mode: str,
     command: str,
     rendered_args: list[str],
@@ -154,25 +160,32 @@ def _publish_canonical_transcription(
     default_transcript = transcript_root / "transcript.txt"
     canonical_chapters = transcript_root / "chapters.txt"
     # Validate the complete mode result before changing any canonical output.
+    staged_transcript = staged / "transcript.txt"
+    staged_chapters = staged / "chapters.txt"
+    if not staged_transcript.is_file():
+        raise typer.BadParameter(f"Missing transcript output at {staged_transcript}")
     try:
-        text = mode_transcript.read_bytes().decode("utf-8")
-        chapter_text = mode_chapters.read_bytes().decode("utf-8") if mode_chapters.exists() else None
+        text = staged_transcript.read_bytes().decode("utf-8")
+        chapter_text = staged_chapters.read_bytes().decode("utf-8") if staged_chapters.is_file() else None
     except UnicodeError as exc:
         raise typer.BadParameter("Transcript and chapter output must be UTF-8 text") from exc
     if not text.strip():
         raise typer.BadParameter("Transcript output is empty")
     default_chapters = canonical_chapters if chapter_text is not None else None
-    with preserve_files(
-        [default_transcript, canonical_chapters, store.layout.episode_yaml, mode_dir / "provenance.json"]
-    ):
+    with store.update_episode_yaml(
+        preserve=[mode_transcript, mode_chapters, default_transcript, canonical_chapters, mode_dir / "provenance.json"]
+    ) as current:
+        atomic_write_text(mode_transcript, text)
         atomic_write_text(default_transcript, text)
         if chapter_text is not None:
+            atomic_write_text(mode_chapters, chapter_text)
             atomic_write_text(canonical_chapters, chapter_text)
         else:
+            mode_chapters.unlink(missing_ok=True)
             canonical_chapters.unlink(missing_ok=True)
         _update_episode_inputs(
             store=store,
-            episode_yaml=episode_yaml,
+            episode_yaml=current,
             mode=mode,
             mode_transcript=mode_transcript,
             mode_chapters=mode_chapters if chapter_text is not None else None,
@@ -191,86 +204,16 @@ def _publish_canonical_transcription(
         )
 
 
-def _run_transcriber_for_mode(
-    *,
-    command: str,
-    rendered_args: list[str],
-    template_args: tuple[str, ...],
-    audio_file: Path | None,
-    mode_dir: Path,
-    mode_transcript: Path,
-    workspace: Path,
-    timeout_seconds: float | None,
-) -> Path | None:
-    """Run the transcriber; for podcast-transcript, import its output from an episode-local cache.
-
-    Returns the podcast-transcript cache directory used for this run, if any.
-    """
-    cache_dir: Path | None = None
-    env: dict[str, str] | None = None
-    workspace_output_before: tuple[int, int, int] | None = None
-    if audio_file is not None and _uses_podcast_transcript(command):
-        cache_dir = _prepare_podcast_transcript_cache(mode_dir=mode_dir, audio_file=audio_file)
-        workspace_output_before = _file_signature(mode_transcript)
-        env = {**os.environ, "TRANSCRIPT_DIR": str(cache_dir)}
-
-    if cache_dir is None:
-        # Custom commands must write into this invocation's fresh output directory.
-        with TemporaryDirectory(prefix=".transcribe-", dir=mode_dir) as staging:
-            staged = Path(staging)
-            staged_args = _render_args(
-                template_args,
-                mode=mode_dir.name,
-                output_dir=staged,
-                workspace=workspace,
-                audio_file=audio_file,
-            )
-            _run_transcriber(
-                command=command,
-                args=staged_args,
-                cwd=workspace,
-                timeout_seconds=timeout_seconds,
-                env=env,
-            )
-            output = staged / "transcript.txt"
-            if not output.is_file():
-                raise typer.BadParameter(f"Missing transcript output at {output}")
-            try:
-                text = output.read_text(encoding="utf-8")
-                chapters = staged / "chapters.txt"
-                chapter_text = chapters.read_text(encoding="utf-8") if chapters.is_file() else None
-            except UnicodeError as exc:
-                raise typer.BadParameter("Transcript and chapter output must be UTF-8 text") from exc
-            if not text.strip():
-                raise typer.BadParameter("Transcript output is empty")
-            atomic_write_text(mode_transcript, text)
-            if chapter_text is not None:
-                atomic_write_text(mode_dir / "chapters.txt", chapter_text)
-            else:
-                (mode_dir / "chapters.txt").unlink(missing_ok=True)
-    else:
-        # Only chapters emitted by this invocation may accompany its transcript.
-        (mode_dir / "chapters.txt").unlink(missing_ok=True)
-        _run_transcriber(
-            command=command,
-            args=rendered_args,
-            cwd=workspace,
-            timeout_seconds=timeout_seconds,
-            env=env,
-        )
-
-    if cache_dir is not None and audio_file is not None:
-        if _file_signature(mode_transcript) == workspace_output_before:
-            # The transcriber did not write the workspace transcript itself during this run,
-            # so this run's podcast-transcript output is the only valid source. Any existing
-            # file is from an earlier run (possibly for different audio) and is discarded.
-            mode_transcript.unlink(missing_ok=True)
-            _import_podcast_transcript_output(
-                cache_dir=cache_dir,
-                audio_file=audio_file,
-                transcript_path=mode_transcript,
-            )
-    return cache_dir
+@contextmanager
+def _mode_cache_lock(mode_dir: Path) -> Iterator[None]:
+    # A dedicated lock file never shares an inode with the workspace state lock,
+    # even when the mode directory resolves to the workspace root.
+    fd = os.open(mode_dir / ".transcribe-cache.lock", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(fd)
 
 
 def _prepare_podcast_transcript_cache(*, mode_dir: Path, audio_file: Path) -> Path:
@@ -318,9 +261,9 @@ def _prepare_transcriber_invocation(
     config: TranscribeConfig,
     episode_yaml: dict[str, Any],
     mode: str,
-    mode_dir: Path,
+    output_dir: Path,
     workspace: Path,
-) -> tuple[tuple[str, ...], Path | None, list[str]]:
+) -> tuple[Path | None, list[str]]:
     if config.args is None:
         args = _default_args_for_command(command)
     else:
@@ -333,7 +276,7 @@ def _prepare_transcriber_invocation(
     rendered_args = _render_args(
         args,
         mode=mode,
-        output_dir=mode_dir,
+        output_dir=output_dir,
         workspace=workspace,
         audio_file=audio_file,
     )
@@ -347,7 +290,7 @@ def _prepare_transcriber_invocation(
         ]
         end = rendered_args.index("--") if "--" in rendered_args else len(rendered_args)
         rendered_args[end:end] = defaults
-    return args, audio_file, rendered_args
+    return audio_file, rendered_args
 
 
 def _transcription_options(args: list[str]) -> dict[str, str]:
@@ -676,14 +619,6 @@ def _podcast_transcript_plaintext_path(cache_dir: Path, audio_file: Path) -> Pat
     return candidates[0]
 
 
-def _file_signature(path: Path) -> tuple[int, int, int] | None:
-    try:
-        info = path.stat()
-    except FileNotFoundError:
-        return None
-    return (info.st_ino, info.st_size, info.st_mtime_ns)
-
-
 def _prune_stale_podcast_transcript_caches(*, keep: Path) -> None:
     """Drop obsolete mode caches after transcription publication has committed."""
     try:
@@ -714,24 +649,23 @@ def _update_episode_inputs(
     default_transcript: Path,
     default_chapters: Path | None,
 ) -> None:
-    with store.update_episode_yaml() as current:
-        inputs = current.get("inputs")
-        if not isinstance(inputs, dict):
-            inputs = {}
-        inputs = dict(inputs)
+    inputs = episode_yaml.get("inputs")
+    if not isinstance(inputs, dict):
+        inputs = {}
+    inputs = dict(inputs)
 
-        inputs[f"transcript_{mode}"] = _relpath(mode_transcript, store.layout.root)
-        inputs["transcript"] = _relpath(default_transcript, store.layout.root)
+    inputs[f"transcript_{mode}"] = _relpath(mode_transcript, store.layout.root)
+    inputs["transcript"] = _relpath(default_transcript, store.layout.root)
 
-        if mode_chapters is not None:
-            inputs[f"chapters_{mode}"] = _relpath(mode_chapters, store.layout.root)
-            if default_chapters is not None:
-                inputs["chapters"] = _relpath(default_chapters, store.layout.root)
-        else:
-            inputs.pop(f"chapters_{mode}", None)
-            inputs.pop("chapters", None)
+    if mode_chapters is not None:
+        inputs[f"chapters_{mode}"] = _relpath(mode_chapters, store.layout.root)
+        if default_chapters is not None:
+            inputs["chapters"] = _relpath(default_chapters, store.layout.root)
+    else:
+        inputs.pop(f"chapters_{mode}", None)
+        inputs.pop("chapters", None)
 
-        current["inputs"] = inputs
+    episode_yaml["inputs"] = inputs
 
 
 def _write_transcribe_provenance(
