@@ -67,6 +67,7 @@ Notes:
 - `podcast-transcript` keeps its artifacts (audio copy, chunks, chunk transcripts) in an episode-local cache under
   `transcript/<mode>/.podcast-transcript/<audio-hash>/`, so episodes with the same audio file name never share a
   transcript. Re-running on unchanged audio reuses that cache; see the transcription notes in the episode.yaml reference.
+- Explicit audio sources and track paths must point to regular files. Symlinks to regular files are supported.
 - Without `inputs.transcription_audio`, `podcast transcribe` uses a single track with role `mix`/`master`/`final`/
   `mixdown`, or the only distinct audio file. Multiple track entries for the same file count once. With several stems and no mix track it asks you to set `inputs.transcription_audio`.
   Older workspaces that set `auphonic.input_file` for transcription must move that path to

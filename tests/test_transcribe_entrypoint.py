@@ -711,6 +711,59 @@ def test_run_transcribe_refreshes_transcript_when_audio_content_changes(
     assert sorted(p.name for p in cache_root.iterdir()) == [Path(envs[1]["TRANSCRIPT_DIR"]).name]
 
 
+@pytest.mark.parametrize("from_tracks", [False, True], ids=["configured", "track"])
+def test_resolve_audio_file_rejects_fifo(tmp_path: Path, from_tracks: bool) -> None:
+    audio = tmp_path / "mix.wav"
+    os.mkfifo(audio)
+    episode: dict[str, Any] = (
+        {"tracks": [{"path": audio.name}]} if from_tracks else {"inputs": {"transcription_audio": audio.name}}
+    )
+    with pytest.raises(typer.BadParameter, match="not a regular file"):
+        _resolve_audio_file(episode_yaml=episode, workspace=tmp_path)
+
+
+def test_audio_swap_at_cache_open_preserves_transcript_and_allows_retry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    workspace = tmp_path / "workspace"
+    audio = _write_podcast_transcript_workspace(workspace, audio_name="mix.wav", audio_bytes=b"first cut")
+    master = audio.with_name("master.wav")
+    audio.rename(master)
+    audio.symlink_to(master)
+    calls: list[dict[str, str] | None] = []
+    monkeypatch.setattr(transcribe, "_run_transcriber", _fake_podcast_transcript(calls))
+
+    def run() -> None:
+        transcribe.run_transcribe(
+            workspace=workspace, mode=transcribe.TranscriptionMode.draft, config=transcribe.TranscribeConfig()
+        )
+
+    run()
+    assert calls[0] is not None
+    cached = _podcast_transcript_output(Path(calls[0]["TRANSCRIPT_DIR"]), str(master))
+    canonical = workspace / "transcript" / "transcript.txt"
+    real_open = os.open
+
+    def swap_at_open(path: Any, flags: int, *args: Any, **kwargs: Any) -> int:
+        if path == str(master):
+            assert flags & os.O_NONBLOCK  # Fail safely before attempting to open a FIFO.
+            master.unlink()
+            os.mkfifo(master)
+        return real_open(path, flags, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "open", swap_at_open)
+        with pytest.raises(typer.BadParameter, match="not a regular file"):
+            run()
+    assert len(calls) == 1
+    assert canonical.read_text() == cached.read_text() == "transcript of first cut"
+
+    master.unlink()
+    master.write_bytes(b"second cut")
+    run()
+    assert canonical.read_text() == "transcript of second cut"
+
+
 def test_run_transcribe_keeps_old_mode_cache_until_canonical_commit(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

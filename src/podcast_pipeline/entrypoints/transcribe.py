@@ -468,11 +468,22 @@ def _resolve_declared_audio_path(
         resolved = (workspace / resolved).resolve()
     else:
         resolved = resolved.resolve()
-    if not resolved.exists():
-        raise typer.BadParameter(f"Configured audio file does not exist: {resolved}")
-    if resolved.is_dir():
-        raise typer.BadParameter(f"Configured audio file is a directory: {resolved}")
+    _regular_audio_stat(resolved, label="Configured audio file")
     return resolved
+
+
+def _regular_audio_stat(path: Path, *, label: str) -> os.stat_result:
+    try:
+        info = path.stat()
+    except (FileNotFoundError, NotADirectoryError) as exc:
+        raise typer.BadParameter(f"{label} does not exist: {path}") from exc
+    except OSError as exc:
+        raise typer.BadParameter(f"Cannot inspect {label.lower()}: {path}") from exc
+    if stat.S_ISDIR(info.st_mode):
+        raise typer.BadParameter(f"{label} is a directory: {path}")
+    if not stat.S_ISREG(info.st_mode):
+        raise typer.BadParameter(f"{label} is not a regular file: {path}")
+    return info
 
 
 def _resolve_audio_file_from_tracks(
@@ -523,16 +534,7 @@ def _collect_track_audio_candidates(
         if not isinstance(path_raw, str) or not path_raw.strip():
             continue
         path = _resolve_track_audio_path(path_raw, base_dir=base_dir, workspace=workspace)
-        try:
-            info = path.stat()
-        except (FileNotFoundError, NotADirectoryError) as exc:
-            raise typer.BadParameter(f"Track audio file does not exist: {path}") from exc
-        except OSError as exc:
-            raise typer.BadParameter(f"Cannot inspect track audio file: {path}") from exc
-        if stat.S_ISDIR(info.st_mode):
-            raise typer.BadParameter(f"Track audio path is a directory: {path}")
-        if not stat.S_ISREG(info.st_mode):
-            raise typer.BadParameter(f"Track audio path is not a regular file: {path}")
+        info = _regular_audio_stat(path, label="Track audio file")
 
         role = item.get("role")
         is_preferred = isinstance(role, str) and role.strip().lower() in _PREFERRED_AUDIO_TRACK_ROLES
@@ -587,7 +589,10 @@ def _podcast_transcript_cache_dir(*, mode_dir: Path, audio_file: Path) -> Path:
 def _audio_content_key(audio_file: Path) -> str:
     digest = hashlib.sha256()
     try:
-        with audio_file.open("rb") as handle:
+        # The resolved path may have become a FIFO before open.
+        with open(audio_file, "rb", opener=lambda path, flags: os.open(path, flags | os.O_NONBLOCK)) as handle:
+            if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
+                raise typer.BadParameter(f"Audio source is not a regular file: {audio_file}")
             while chunk := handle.read(_HASH_READ_CHUNK_BYTES):
                 digest.update(chunk)
     except OSError as exc:
