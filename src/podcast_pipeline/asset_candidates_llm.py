@@ -181,26 +181,28 @@ def _load_workspace_context(
     except EpisodeSummaryInputError as exc:
         raise RuntimeError(str(exc)) from None
 
-    episode_yaml = store.read_episode_yaml()
-    chapters: list[str] = []
-    raw_inputs = episode_yaml.get("inputs")
-    if isinstance(raw_inputs, dict):
-        raw_chapters = raw_inputs.get("chapters")
-        if isinstance(raw_chapters, str):
-            reference = Path(raw_chapters)
-            error = (
-                "Invalid chapters input (inputs.chapters in episode.yaml): "
-                "expected a coherent relative regular UTF-8 file inside the episode workspace "
-                "(no symlinks; at most 1 MiB and 200 physical lines)"
-            )
-            try:
-                text = read_workspace_utf8(layout.root, reference, max_bytes=MAX_CHAPTER_BYTES)
-                lines = text.splitlines()
-                if len(lines) > MAX_CHAPTER_LINES:
-                    raise ValueError("Chapter line limit exceeded")
-                chapters = [line.strip() for line in lines if line.strip()]
-            except (OSError, ValueError, RuntimeError) as exc:
-                raise RuntimeError(error) from exc
+    # Read the reference and its file together, as draft --chapters publishes both under this lock.
+    with store.publication_lock():
+        episode_yaml = store.read_episode_yaml()
+        chapters: list[str] = []
+        raw_inputs = episode_yaml.get("inputs")
+        if isinstance(raw_inputs, dict):
+            raw_chapters = raw_inputs.get("chapters")
+            if isinstance(raw_chapters, str):
+                reference = Path(raw_chapters)
+                error = (
+                    "Invalid chapters input (inputs.chapters in episode.yaml): "
+                    "expected a coherent relative regular UTF-8 file inside the episode workspace "
+                    "(no symlinks; at most 1 MiB and 200 physical lines)"
+                )
+                try:
+                    text = read_workspace_utf8(layout.root, reference, max_bytes=MAX_CHAPTER_BYTES)
+                    lines = text.splitlines()
+                    if len(lines) > MAX_CHAPTER_LINES:
+                        raise ValueError("Chapter line limit exceeded")
+                    chapters = [line.strip() for line in lines if line.strip()]
+                except (OSError, ValueError, RuntimeError) as exc:
+                    raise RuntimeError(error) from exc
 
     hosts: Sequence[str] | None = None
     raw_hosts = episode_yaml.get("hosts")

@@ -104,9 +104,10 @@ optional chapters, and host names to the configured drafter CLI and validates th
 Asset candidate prompts admit up to 65,536 characters across summary, key points, topics, chapters and
 host names, and up to 200 combined key points, topics, chapter entries and hosts. Chapter entries in
 drafts are stripped nonblank lines. Exceeding either limit stops candidate generation before rendering
-the prompt or calling the candidate model. Earlier versions silently kept only the first 200 chapter
-lines; a longer chapters file now stops the run after summarization instead. The summary is cached, so
-shorten the supplemental context and retry.
+the prompt or calling the candidate model; the summary is cached, so shorten the supplemental context
+and retry. The chapter file itself (regular UTF-8, at most 1 MiB and 200 physical lines) is checked
+before summarization, so an invalid or overlong chapters file stops `podcast draft` before any agent call.
+Earlier versions silently kept only the first 200 chapter lines.
 Per-asset LLM regeneration and `podcast draft-candidates` require a coherent regular UTF-8
 `summaries/episode/episode_summary.json` within the workspace, with no symlink components and a 1 MiB
 limit. Both validate the structure and refuse excessive nesting, duplicate members and non-finite numbers.

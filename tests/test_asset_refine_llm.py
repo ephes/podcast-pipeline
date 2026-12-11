@@ -484,3 +484,27 @@ def test_optional_summary_size_boundary_admitted_before_read(
     assert _episode_summary_markdown(tmp_path) == (None if extra_byte else "Stable context")
     assert (read_calls == 0) is extra_byte
     assert path.stat().st_size == 1024 * 1024 + extra_byte
+
+
+def test_regeneration_reads_chapters_only_outside_a_chapter_publication(tmp_path: Path) -> None:
+    import threading
+
+    from podcast_pipeline.asset_candidates_llm import _load_workspace_context
+
+    store = EpisodeWorkspaceStore(tmp_path)
+    store.write_episode_yaml({"episode_id": "synthetic", "inputs": {"chapters": "transcript/chapters.txt"}})
+    _write_optional_summary(tmp_path, b'{"summary_markdown":"Episode context"}')
+    chapters = tmp_path / "transcript" / "chapters.txt"
+    chapters.parent.mkdir(parents=True, exist_ok=True)
+    chapters.write_text("Old chapter\n", encoding="utf-8")
+    loaded: list[list[str]] = []
+
+    with store.publication_lock():
+        reader = threading.Thread(target=lambda: loaded.append(_load_workspace_context(tmp_path)[1]))
+        reader.start()
+        reader.join(timeout=0.3)
+        assert reader.is_alive()  # waits for the publication to finish
+        chapters.write_text("New chapter\n", encoding="utf-8")
+    reader.join(timeout=10)
+
+    assert loaded == [["New chapter"]]
