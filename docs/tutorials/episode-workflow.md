@@ -247,9 +247,11 @@ Notes:
   with `podcast pick`, or by a converged review loop) replaces the custom text and drops that marker.
 - Locked assets (`slug`, titles, `subtitle_auphonic`) stay locked for the review loop: a reviewed candidate that
   differs from the custom text is flagged as `locked_selection`.
-- The endpoints are `POST /api/select-custom` (`{"asset_id", "text", "based_on_candidate_id"?}`) for `--web` and
-  `PUT /api/assets/<asset_id>/selection` (`{"text", "based_on_candidate_id"?}`) for the dashboard; both follow the
-  local web UI rules below.
+- The endpoints are `POST /api/select-custom` (`{"asset_id", "text", "based_on_candidate_id"?, "selection_version"}`)
+  for `--web` and `PUT /api/assets/<asset_id>/selection` (`{"text", "based_on_candidate_id"?}`) for the dashboard;
+  both follow the local web UI rules below. `--web` takes `selection_version` from the asset in `GET /api/assets`
+  (or from the last select response) and answers `409` with `"code": "selection_changed"` when the saved selection
+  has changed since then.
 
 ### Refine a text with an instruction
 

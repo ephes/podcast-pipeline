@@ -646,6 +646,21 @@ def test_two_picker_windows_edit_from_the_displayed_selection(
     assert current["selection_version"] == saved["selection_version"]
 
 
+def test_select_returns_the_version_of_the_saved_candidate(pick_server: _PickServerTuple) -> None:
+    _, url, _ctx, candidates = pick_server
+    candidate_id = str(candidates["description"][1].candidate_id)
+    status, data = _post_json(f"{url}/api/select", {"asset_id": "description", "candidate_id": candidate_id})
+    assert status == 200
+    current = _assets_by_id(url)["description"]
+    assert data["selection_version"] == current["selection_version"]
+    assert data["selected_text"] == current["selected_text"]
+    status, _ = _post_json(
+        f"{url}/api/select-custom",
+        {"asset_id": "description", "text": "Edited", "selection_version": data["selection_version"]},
+    )
+    assert status == 200
+
+
 def test_post_api_select_custom_validates_slug(tmp_path: Path) -> None:
     store = EpisodeWorkspaceStore(tmp_path)
     slug_candidate = Candidate(asset_id="slug", content="python-neuigkeiten")

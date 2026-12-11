@@ -620,6 +620,9 @@ class _PickWebHandler(BaseHTTPRequestHandler):
                 if self._reject_closing() or self._reject_catalog():
                     return
                 error = self.ctx.select_candidate(asset_id, candidate_id, displayed_digest)
+                if error is None:
+                    current = read_current_selection(self.ctx.store.layout, asset_id)
+                    saved_version = selection_version(self.ctx.workspace_state, asset_id, current)
         except CandidateSelectionChanged as exc:
             self._respond_json(409, {"error": str(exc)})
             return
@@ -627,7 +630,14 @@ class _PickWebHandler(BaseHTTPRequestHandler):
         if error:
             self._respond(400, "application/json", json.dumps({"error": error}).encode())
         else:
-            self._respond(200, "application/json", json.dumps({"ok": True}).encode())
+            self._respond_json(
+                200,
+                {
+                    "ok": True,
+                    "selected_text": current[1] if current is not None else None,
+                    "selection_version": saved_version,
+                },
+            )
 
     def _handle_tags(self) -> None:
         payload = self._read_object()
@@ -1419,12 +1429,15 @@ async function handleSaveCustom(assetId) {
 async function handleSelect(assetId, candidateId, candidateDigest) {
   // The digest names the copy this card rendered; the server refuses a newer one.
   await choose(assetId, async () => {
-    await post("/api/select", {asset_id: assetId, candidate_id: candidateId, candidate_digest: candidateDigest});
-    await refreshAssets();
+    const data = await post("/api/select", {asset_id: assetId, candidate_id: candidateId,
+      candidate_digest: candidateDigest});
     const asset = assets.find(a => a.asset_id === assetId);
-    if (asset && !currentDraft(asset).dirty) {
-      Object.assign(currentDraft(asset), {text: asset.custom_selected ? asset.selected_text.trimEnd() : "",
-        basedOn: null, version: asset.selection_version});
+    if (asset) {
+      // Update only this asset: a full refresh could overwrite a newer save of another asset.
+      Object.assign(asset, {selected_candidate_id: candidateId, custom_selected: false, has_selection: true,
+        selected_text: data.selected_text, selection_version: data.selection_version});
+      const draft = currentDraft(asset);
+      if (!draft.dirty) Object.assign(draft, {text: "", basedOn: null, version: data.selection_version});
     }
   });
 }

@@ -105,7 +105,7 @@ def test_select_sends_digest_of_rendered_card(page: Page) -> None:
     body = page.evaluate("server.requests.find(r => r.path === '/api/select').body")
     assert body == {"asset_id": "description", "candidate_id": "c1", "candidate_digest": "d-c1"}
     page.wait_for_function("!pendingChoices.has('description')")
-    assert page.evaluate("server.requests.filter(r => r.path === '/api/assets').length") == 3
+    assert page.evaluate("server.requests.filter(r => r.path === '/api/assets').length") == 2
 
 
 @pytest.mark.parametrize("failed", [False, True])
