@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- `podcast cms-draft` selects automatic audio formats from the current Auphonic download receipt and checks all recorded byte lengths before contacting the CMS.
+- `podcast cms-draft` selects automatic audio formats from the current Auphonic download receipt, checks all recorded byte lengths before contacting the CMS and holds the production lock during a live run.
 
 - In the terminal picker, `d N M` shows the line differences between two candidates before selection.
 

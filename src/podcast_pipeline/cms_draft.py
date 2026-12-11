@@ -336,7 +336,11 @@ def _output_mp3(outputs: Path, basename: str, recorded: set[Path] | None) -> Aud
     _validate_output_basename(basename)
     preferred = outputs / f"{basename}.mp3"
     if recorded is not None:
-        mp3s = sorted(path for path in recorded if path.name.endswith(".mp3"))
+        mp3s = sorted(path for path in recorded if path.suffix.lower() == ".mp3")
+        # A case-insensitive volume (macOS default) resolves the preferred name to the recorded spelling.
+        same_name = [path for path in mp3s if path.name.casefold() == preferred.name.casefold()]
+        if preferred not in mp3s and len(same_name) == 1:
+            preferred = same_name[0]
     else:
         _contained_output(preferred, outputs)
         try:
@@ -383,9 +387,17 @@ def _extra_audio_files(primary: AudioFile, recorded: set[Path] | None = None) ->
         if field == primary.field or field in found:
             continue
         candidate = primary.path.with_suffix(suffix)
-        available = candidate.is_file() if recorded is None else candidate in recorded
-        if available:
-            found[field] = candidate
+        if recorded is None:
+            if candidate.is_file():
+                found[field] = candidate
+            continue
+        matches = sorted(
+            path
+            for path in recorded
+            if path.parent == candidate.parent and path.stem == candidate.stem and path.suffix.lower() == suffix
+        )
+        if matches:
+            found[field] = candidate if candidate in matches else matches[0]
     return tuple(AudioFile(field=field, path=found[field]) for field in _AUDIO_FIELD_ORDER if field in found)
 
 

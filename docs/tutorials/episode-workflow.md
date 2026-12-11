@@ -477,8 +477,9 @@ podcast cms-publish --workspace ./workspaces/pp_73           # publish after che
 
 What `cms-draft` sends:
 
-- **Audio**: one `POST api/editor/media/audios/` with the Auphonic MP3 (`auphonic/outputs/<output_basename>.mp3`,
-  `output_basename` defaulting to `episode_id`; set `cms.audio_file` in `episode.yaml` to upload another file), the
+- **Audio**: one `POST api/editor/media/audios/` with the Auphonic MP3 of the current production
+  (`auphonic/outputs/<output_basename>.mp3`, `output_basename` defaulting to `episode_id`, or the only MP3 in the
+  download receipt; see the receipt rules below; set `cms.audio_file` in `episode.yaml` to upload another file), the
   episode title as `title`, `subtitle_auphonic` as `subtitle`, `auphonic.chapters` (or the chapters in `state.json`)
   as `chaptermarks` lines `HH:MM:SS Title` (a chapter may give its time as `start` or `start_sec`; with both, they
   must agree to the microsecond), `cms.audio_collection` as `collection`, and
@@ -521,7 +522,8 @@ Limitations of the current django-cast editor API. `cms-draft` detects each miss
 the endpoint as soon as a django-cast release offers it, and until then lists the manual step:
 
 1. **Further audio formats.** There is no endpoint to add files to an existing Audio, so the M4A, Ogg Vorbis and Opus
-   outputs next to the MP3 must be added in the Wagtail audio editor (URL and file paths are printed). `cms-draft`
+   outputs of the same production must be added in the Wagtail audio editor; add exactly the printed file paths,
+   not other files that happen to lie next to the MP3. `cms-draft`
    asks `OPTIONS api/editor/media/audios/<id>/` whether `PATCH` is allowed; once it is, each format goes there as its
    own multipart request (field `m4a`/`oga`/`opus`).
 2. **Diarization mode.** Speaker labels need `transcript_diarization_mode` = Enabled on the Audio. The upload API
@@ -909,7 +911,9 @@ or write files.
 For automatic CMS audio selection, both the dry run and upload use the current production's download receipt
 in `state.json`. The preferred MP3 (or the only recorded MP3) and its same-stem additional formats must
 appear in that receipt. Before contacting the CMS, the command verifies every recorded file and byte length.
-Run `podcast produce` to finish an incomplete download or restore missing or resized files. A byte count
+Run `podcast produce` to finish an incomplete download or restore missing or resized files. A live
+`cms-draft` holds the workspace's production lock, so it refuses to start while `podcast produce` runs, and
+`podcast produce` refuses to start until the draft run has finished its uploads. A byte count
 cannot detect a same-size edit. Workspaces without production history entries, including older workspaces
 with only a production UUID, retain directory discovery. An explicit `cms.audio_file` selects that file
 and discovers sibling formats in its directory independently of the production history.

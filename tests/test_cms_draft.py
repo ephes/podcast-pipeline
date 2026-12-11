@@ -1423,3 +1423,30 @@ def test_workspace_with_only_legacy_uuid_discovers_sibling_formats(
     workspace = _workspace(tmp_path)
     _production_history(workspace)
     assert [item.field for item in _plan(tmp_path, monkeypatch, workspace).extra_audio_files] == ["m4a", "oga", "opus"]
+
+
+def test_receipt_matches_audio_suffixes_case_insensitively(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    workspace = _workspace(tmp_path, extra_formats=False)
+    outputs = workspace / "auphonic/outputs"
+    (outputs / "pp_73.mp3").unlink()
+    (outputs / "pp_73.MP3").write_bytes(b"mp3")
+    (outputs / "pp_73.OPUS").write_bytes(b"opus")
+    (outputs / "alternate.mp3").write_bytes(b"other")
+    receipt = {"auphonic/outputs/pp_73.MP3": 3, "auphonic/outputs/pp_73.OPUS": 4, "auphonic/outputs/alternate.mp3": 5}
+    _production_history(workspace, _finished_record(receipt))
+    plan = _plan(tmp_path, monkeypatch, workspace)
+    assert plan.audio.file.path == outputs / "pp_73.MP3"
+    assert [(item.field, item.path) for item in plan.extra_audio_files] == [("opus", outputs / "pp_73.OPUS")]
+
+
+def test_live_draft_refuses_while_produce_holds_the_workspace(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fake: FakeCast
+) -> None:
+    from podcast_pipeline.entrypoints.produce import _produce_lock
+    from podcast_pipeline.workspace_store import EpisodeWorkspaceStore
+
+    workspace = _workspace(tmp_path)
+    _config(tmp_path, monkeypatch)
+    with _produce_lock(EpisodeWorkspaceStore(workspace)), pytest.raises(typer.BadParameter, match="retry"):
+        _run(workspace)
+    assert not fake.requests

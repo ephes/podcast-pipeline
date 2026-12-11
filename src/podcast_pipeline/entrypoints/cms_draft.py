@@ -31,6 +31,7 @@ from podcast_pipeline.cms_draft import (
     selected_slug,
 )
 from podcast_pipeline.control_json import load_control_json
+from podcast_pipeline.entrypoints.produce import ProduceInProgressError, _produce_lock
 from podcast_pipeline.file_inputs import read_regular_utf8
 from podcast_pipeline.pick_core import SelectedTextUnreadable
 from podcast_pipeline.workspace_store import EpisodeWorkspaceStore, WorkspaceStoreError, atomic_write_text
@@ -115,12 +116,16 @@ def run_cms_draft(*, workspace: Path, dry_run: bool, new_audio: bool = False, tr
                 )
             )
             return
-        with _cms_lock(store):
+        # Holding the production lock keeps `podcast produce` from replacing the
+        # receipt-verified outputs between the plan and the last upload.
+        with _cms_lock(store), _produce_lock(store):
             config, plan = _load_plan(store, workspace)
             token = load_cms_token(config.token_env)
             with DjangoCastClient(config.base_url, token) as client:
                 run = _DraftRun(client, store, config, plan, _read_state(store, config), steps=[])
                 _create_or_update(run, new_audio=new_audio, transcript=transcript)
+    except ProduceInProgressError as exc:
+        raise typer.BadParameter(f"{exc}; retry `podcast cms-draft` after it finishes.") from exc
     except CmsApiError as exc:
         raise typer.BadParameter(str(exc)) from exc
 
