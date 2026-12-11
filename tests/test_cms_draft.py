@@ -674,6 +674,7 @@ def test_creates_draft_uploads_one_file_and_lists_manual_steps_in_order(
         "audio_edit_url": "https://cms.test/cms/audio/audio/edit/83/",
         "audio_attached": True,
         "transcript_pending": False,
+        "audio_generation": None,
     }
     out = capsys.readouterr().out
     assert "Created draft episode 141 (python-315)." in out
@@ -1452,7 +1453,7 @@ def test_live_draft_refuses_while_produce_holds_the_workspace(
     assert not fake.requests
 
 
-def test_explicit_audio_file_does_not_need_the_production_lock(
+def test_explicit_audio_file_also_waits_for_production(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fake: FakeCast
 ) -> None:
     from podcast_pipeline.entrypoints.produce import _produce_lock
@@ -1461,10 +1462,39 @@ def test_explicit_audio_file_does_not_need_the_production_lock(
     workspace = _workspace(tmp_path)
     _set_episode_yaml(workspace, cms={"audio_file": "auphonic/outputs/pp_73.mp3"})
     _config(tmp_path, monkeypatch)
-    _all_endpoints(fake)
-    with _produce_lock(EpisodeWorkspaceStore(workspace)):
+    with _produce_lock(EpisodeWorkspaceStore(workspace)), pytest.raises(typer.BadParameter, match="retry"):
         _run(workspace)
-    assert fake.audios
+    assert not fake.requests
+
+
+def test_formats_join_only_an_audio_from_the_current_download(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fake: FakeCast, capsys: pytest.CaptureFixture[str]
+) -> None:
+    workspace = _workspace(tmp_path, extra_formats=False)
+    outputs = workspace / "auphonic/outputs"
+    (outputs / "pp_73.m4a").write_bytes(b"m4a")
+    first = {"auphonic/outputs/pp_73.mp3": 12, "auphonic/outputs/pp_73.m4a": 3}
+    _production_history(workspace, _finished_record(first))
+    _config(tmp_path, monkeypatch)
+    _all_endpoints(fake)
+    _run(workspace)
+    state = json.loads((workspace / "cms/draft.json").read_text(encoding="utf-8"))
+    assert state["audio_generation"] == "latest@2026-12-10 12:00:00+00:00"
+
+    # A later production must not add its formats to the Audio uploaded from the first one.
+    (outputs / "fresh.mp3").write_bytes(b"fresh mp3")
+    (outputs / "fresh.m4a").write_bytes(b"new")
+    second = {
+        **_finished_record({"auphonic/outputs/fresh.mp3": 9, "auphonic/outputs/fresh.m4a": 3}),
+        "outputs_downloaded_at": "2026-12-11T12:00:00Z",
+    }
+    _production_history(workspace, second)
+    _set_episode_yaml(workspace, auphonic={"output_basename": "fresh"})
+    capsys.readouterr()
+    added = len(fake.audios[83].get("added", []))
+    _run(workspace)
+    assert len(fake.audios[83].get("added", [])) == added
+    assert "was not uploaded from the current Auphonic download" in capsys.readouterr().out
 
 
 def test_receipt_recognises_a_file_named_only_by_its_mp3_suffix(

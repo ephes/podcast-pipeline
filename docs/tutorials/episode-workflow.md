@@ -513,8 +513,8 @@ Re-running it updates the same draft instead of creating a second one:
   until it is attached), else the draft's `podcast_audio`. The editor API cannot change an Audio, so its title,
   subtitle, chapter marks and file stay as uploaded. `--new-audio` uploads the file again as a new Audio and points
   the draft at it; once the draft uses it, `cms-draft` says which old Audio to delete in Wagtail. After a new
-  `podcast produce`, run `cms-draft --new-audio`: a reused Audio keeps the MP3 of the earlier production, while
-  further formats always come from the current production.
+  `podcast produce`, run `cms-draft --new-audio`: a reused Audio keeps the MP3 of the earlier production, and
+  `cms-draft` adds no formats of the new production to it.
 - Every run reads the Audio from the editor audio list (paged by number on the configured site) and checks what is
   still missing: further formats, diarization mode. The steps for them are listed again until they are done. The
   transcript of a new Audio stays pending in `cms/draft.json` until it is started or listed as a manual step, so a
@@ -914,9 +914,13 @@ or write files.
 For automatic CMS audio selection, both the dry run and upload use the current production's download receipt
 in `state.json`. The preferred MP3 (or the only recorded MP3) and its same-stem additional formats must
 appear in that receipt. Before contacting the CMS, the command verifies every recorded file and byte length.
-Run `podcast produce` to finish an incomplete download or restore missing or resized files. A live
-`cms-draft` holds the workspace's production lock, so it refuses to start while `podcast produce` runs, and
-`podcast produce` refuses to start until the draft run has finished its uploads. A byte count
+Run `podcast produce` to finish an incomplete download or restore missing or resized files. Every live
+`cms-draft` (also with `cms.audio_file`) takes the workspace's production lock (`auphonic/.produce.lock`, so
+`auphonic/` must be writable) before it reads its inputs: it refuses to start while `podcast produce` runs, and
+`podcast produce` refuses to start until the draft run has finished its uploads. `cms/draft.json` records which
+download an uploaded Audio came from (`audio_generation`). Further formats are added or listed only for an Audio
+from the current download; a reused Audio from an earlier (or unrecorded) download gets a step to run
+`cms-draft --new-audio` instead. A byte count
 cannot detect a same-size edit. Workspaces without production history entries, including older workspaces
 with only a production UUID, retain directory discovery. An explicit `cms.audio_file` selects that file
 and discovers sibling formats in its directory independently of the production history.

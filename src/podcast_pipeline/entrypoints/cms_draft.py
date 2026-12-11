@@ -55,6 +55,8 @@ class CmsDraftState:
     """False between uploading an Audio and the episode request that attaches it."""
     transcript_pending: bool = False
     """A transcript request still awaiting confirmation or manual handoff."""
+    audio_generation: str | None = None
+    """The Auphonic download ``audio_id`` was uploaded from (``CmsDraftPlan.audio_generation``)."""
 
 
 @dataclass
@@ -117,17 +119,15 @@ def run_cms_draft(*, workspace: Path, dry_run: bool, new_audio: bool = False, tr
             )
             return
         with _cms_lock(store), ExitStack() as production:
+            # Taken before the plan: `podcast produce` must neither be half-way through
+            # replacing outputs nor replace any planned file before the last upload.
+            try:
+                production.enter_context(_produce_lock(store))
+            except OSError as exc:
+                raise typer.BadParameter(
+                    f"Cannot take the production lock in {store.layout.auphonic_dir}: {exc}"
+                ) from exc
             config, plan = _load_plan(store, workspace)
-            if config.audio_file is None:
-                # Holding the production lock keeps `podcast produce` from replacing the
-                # receipt-verified outputs between the plan and the last upload.
-                try:
-                    production.enter_context(_produce_lock(store))
-                except OSError as exc:
-                    raise typer.BadParameter(
-                        f"Cannot take the production lock in {store.layout.auphonic_dir}: {exc}"
-                    ) from exc
-                config, plan = _load_plan(store, workspace)
             token = load_cms_token(config.token_env)
             with DjangoCastClient(config.base_url, token) as client:
                 run = _DraftRun(client, store, config, plan, _read_state(store, config), steps=[])
@@ -371,6 +371,7 @@ def _audio_for_draft(
                 audio_edit_url=_audio_edit_url(run, audio) or (state.audio_edit_url if same else None),
                 audio_attached=state.audio_attached if same else True,
                 transcript_pending=state.transcript_pending if same else False,
+                audio_generation=state.audio_generation if same else None,
             )
             return audio_id, audio
 
@@ -393,6 +394,7 @@ def _audio_for_draft(
         audio_edit_url=_audio_edit_url(run, audio),
         audio_attached=False,
         transcript_pending=True,
+        audio_generation=run.plan.audio_generation,
     )
     typer.echo(f"Uploaded Audio {audio_id}.")
     return audio_id, audio
@@ -415,6 +417,14 @@ def _add_missing_formats(run: _DraftRun, audio_id: int, audio: dict[str, Any] | 
     """Add the further formats the Audio confirmably lacks; list a check when its files cannot be read."""
     extra = run.plan.extra_audio_files
     if not extra:
+        return
+    generation = run.plan.audio_generation
+    if generation is not None and (run.state.audio_id != audio_id or run.state.audio_generation != generation):
+        # Formats of the current download must not join an MP3 from another (or an unknown) download.
+        run.steps.append(
+            f"Audio {audio_id} was not uploaded from the current Auphonic download, so no further formats were "
+            "added to it; run `podcast cms-draft --new-audio` to upload the current MP3 and its formats."
+        )
         return
     if audio is None:
         # Uploading blindly could replace files that are already there.
@@ -640,6 +650,9 @@ def parse_cms_draft_state(data: Any, *, base_url: str | None = None) -> CmsDraft
     for field in ("audio_attached", "transcript_pending"):
         if field in data and type(data[field]) is not bool:
             raise CmsApiError(f"Invalid CMS recovery state in cms/draft.json: {field} must be a boolean.")
+    generation = data.get("audio_generation")
+    if generation is not None and type(generation) is not str:
+        raise CmsApiError("Invalid CMS recovery state in cms/draft.json: audio_generation must be a string or null.")
     return CmsDraftState(
         base_url=data["base_url"],
         parent_id=data.get("parent_id"),
@@ -648,6 +661,7 @@ def parse_cms_draft_state(data: Any, *, base_url: str | None = None) -> CmsDraft
         audio_edit_url=_optional_text(data.get("audio_edit_url")),
         audio_attached=data.get("audio_attached") is not False,
         transcript_pending=data.get("transcript_pending") is True,
+        audio_generation=generation,
     )
 
 
@@ -662,6 +676,7 @@ def _write_state(store: EpisodeWorkspaceStore, state: CmsDraftState) -> None:
         "audio_edit_url": state.audio_edit_url,
         "audio_attached": state.audio_attached,
         "transcript_pending": state.transcript_pending,
+        "audio_generation": state.audio_generation,
     }
     text = json.dumps(data, indent=2) + "\n"
     if len(text) > CMS_RECOVERY_MAX_BYTES and state.audio_edit_url is not None:

@@ -129,6 +129,8 @@ class CmsDraftPlan:
     selected_copy: tuple[tuple[TextFormat, str] | None, ...] = ()
     hosts_listed: bool = True
     """Whether episode.yaml names the episode's speakers (``hosts``); without them contributors cannot be checked."""
+    audio_generation: str | None = None
+    """The Auphonic download the automatic audio comes from (production and download time); None otherwise."""
 
     def contributors_payload(self) -> list[dict[str, str]]:
         """The episode's ``contributors`` field for a django-cast editor API that accepts it."""
@@ -257,7 +259,7 @@ def build_cms_draft_plan(
     auphonic = episode_yaml.get("auphonic")
     raw_chapters = auphonic.get("chapters") if isinstance(auphonic, Mapping) else None
     state = _read_workspace_state(layout) if config.audio_file is None or raw_chapters is None else None
-    audio_file, extra_audio_files = _resolve_audio_files(episode_yaml, layout, config, state)
+    audio_file, extra_audio_files, audio_generation = _resolve_audio_files(episode_yaml, layout, config, state)
     subtitle = _first_line(selected_text.get("subtitle_auphonic")) or _first_line(selected_text.get("summary_short"))
     audio = AudioUpload(
         file=audio_file,
@@ -281,6 +283,7 @@ def build_cms_draft_plan(
         unmapped_hosts=tuple(name for name in hosts if name not in known),
         selected_copy=tuple(selections.values()),
         hosts_listed=bool(hosts),
+        audio_generation=audio_generation,
     )
 
 
@@ -303,20 +306,21 @@ def resolve_audio_file(*, episode_yaml: Mapping[str, Any], workspace: Path, conf
     """Resolve the primary file using the same selection as the CMS draft plan."""
     layout = EpisodeWorkspaceLayout(root=workspace)
     state = _read_workspace_state(layout) if config.audio_file is None else None
-    primary, _ = _resolve_audio_files(episode_yaml, layout, config, state)
+    primary, _, _ = _resolve_audio_files(episode_yaml, layout, config, state)
     return primary
 
 
 def _resolve_audio_files(
     episode_yaml: Mapping[str, Any], layout: EpisodeWorkspaceLayout, config: CmsConfig, state: EpisodeWorkspace | None
-) -> tuple[AudioFile, tuple[AudioFile, ...]]:
+) -> tuple[AudioFile, tuple[AudioFile, ...], str | None]:
     if config.audio_file is not None:
         path = Path(config.audio_file).expanduser()
         primary = _audio_file(layout.root / path, source="cms.audio_file")
-        return primary, _extra_audio_files(primary)
+        return primary, _extra_audio_files(primary), None
 
     outputs = layout.auphonic_outputs_dir
     recorded: set[Path] | None = None
+    generation: str | None = None
     if state is not None and state.auphonic_productions:
         current = current_record(state)
         if current is None or current.outputs_downloaded_at is None or not current.output_receipt:
@@ -324,12 +328,13 @@ def _resolve_audio_files(
         if problem := local_output_problem(layout, current.output_receipt):
             raise CmsConfigError(problem)
         recorded = {layout.root / relative for relative in current.output_receipt}
+        generation = f"{current.uuid}@{current.outputs_downloaded_at}"
     basename = _output_basename(episode_yaml) or layout.root.name
     primary = _output_mp3(outputs, basename, recorded)
     extras = _extra_audio_files(primary, recorded)
     for item in (primary, *extras):
         _contained_output(item.path, outputs)
-    return primary, extras
+    return primary, extras, generation
 
 
 def _output_mp3(outputs: Path, basename: str, recorded: set[Path] | None) -> AudioFile:

@@ -100,6 +100,9 @@ Run `podcast produce` to finish an incomplete download or restore missing or res
 cannot detect a same-size edit. Workspaces without production history entries, including older workspaces
 with only a production UUID, retain directory discovery. An explicit `cms.audio_file` selects that file
 and discovers sibling formats in its directory independently of the production history.
+A live run holds the production lock from reading its inputs to the last upload, and `cms/draft.json` records
+the download an Audio was uploaded from (`audio_generation`), so formats of a later download never join an
+older MP3; re-uploading with `--new-audio` is the way to move a draft to a new production.
 
 Implicit CMS audio uses a single filename component for `auphonic.output_basename` or `episode_id`, matching
 Auphonic's directory-separator rules. The preferred MP3, single-MP3 fallback and additional formats must resolve
