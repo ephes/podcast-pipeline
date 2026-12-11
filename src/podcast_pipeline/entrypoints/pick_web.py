@@ -1024,14 +1024,21 @@ function post(path, body, deadlineMs = 30000) {
   return exchange(path, options, deadlineMs);
 }
 
+const SELECTION_FIELDS = ["selected_candidate_id", "custom_selected", "has_selection", "selected_text",
+  "selection_version", "selected_tags"];
+
 async function refreshAssets() {
   const started = {...localWrites};
   const fresh = await exchange("/api/assets");
-  assets = fresh.map(a => {
+  const wroteSince = id => (localWrites[id] || 0) !== (started[id] || 0);
+  const merged = fresh.map(a => {
     const old = assets.find(o => o.asset_id === a.asset_id);
-    if (old && (localWrites[a.asset_id] || 0) !== (started[a.asset_id] || 0)) return old;
-    return Object.assign(old || {}, a);
+    if (!old || !wroteSince(a.asset_id)) return Object.assign(old || {}, a);
+    // Take catalog updates, but keep the selection this page saved after the snapshot was requested.
+    return Object.assign(old, a, Object.fromEntries(SELECTION_FIELDS.map(key => [key, old[key]])));
   });
+  const kept = assets.filter(o => wroteSince(o.asset_id) && !fresh.some(a => a.asset_id === o.asset_id));
+  assets = merged.concat(kept);
 }
 
 async function choose(assetId, operation) {
