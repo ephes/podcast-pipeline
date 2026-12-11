@@ -189,13 +189,17 @@ def test_composition_enter_does_not_submit(page: Page, key: dict[str, object], a
 
 
 def test_stale_refresh_keeps_a_later_selection_of_another_asset(page: Page) -> None:
+    # A paused clock holds the snapshot without reaching the load deadline; each step awaits its promise.
+    page.clock.install(time=0)
+    page.clock.pause_at(1000)
     page.evaluate(
+        "server.assets.forEach(a => a.selected_candidate_id = null);"
         "window.before = JSON.parse(JSON.stringify(server.assets));"
-        "server.hold = '/api/assets'; reloadSavedSelection(assets[0])"
+        "server.hold = '/api/assets'; window.refreshed = refreshAssets(); 0"
     )
-    page.wait_for_function("server.pending.length === 1")
+    assert page.evaluate("server.pending.length") == 1
     page.evaluate("server.hold = ''; handleSelect('shownotes','c2','d-c2')")
-    page.wait_for_function("assets[1].selected_candidate_id === 'c2' && !pendingChoices.has('shownotes')")
-    page.evaluate("server.pending[0].resolve(response(before))")
-    page.wait_for_function("!pendingChoices.has('description')")
     assert page.evaluate("assets[1].selected_candidate_id") == "c2"
+    page.evaluate("server.pending[0].resolve(response(before)); refreshed")
+    assert page.evaluate("assets[1].selected_candidate_id") == "c2"
+    assert page.evaluate("assets[0].selected_candidate_id") is None
