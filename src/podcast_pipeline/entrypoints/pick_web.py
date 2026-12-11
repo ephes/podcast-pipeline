@@ -30,14 +30,17 @@ from podcast_pipeline.markdown_html import markdown_to_deterministic_html
 from podcast_pipeline.pick_core import (
     CandidateCatalogTooLarge,
     CandidateSelectionChanged,
+    CustomSelectionChanged,
     candidate_generation,
     custom_selection_format,
     find_candidate_by_id,
     load_candidates,
     load_workspace,
+    normalize_custom_selection_text,
     read_current_selection,
     save_candidate_selection,
     save_custom_selection,
+    selection_version,
     tag_pool_json,
     validate_asset_id,
     write_selected_tags,
@@ -225,6 +228,7 @@ class _AssetSnapshot:
     candidates: list[Candidate]
     selected_id: str | None
     selection_text: str | None
+    selection_version: str
 
 
 class _ServerContext:
@@ -247,6 +251,8 @@ class _ServerContext:
         self.workspace_state: EpisodeWorkspace = workspace_state
         self.tag_settings, self.hosts = load_episode_tag_settings(store.layout.root)
         self.lock = threading.Lock()
+        # The (format, text) the last candidate selection of this process published.
+        self.last_selection: tuple[TextFormat, str] | None = None
         self.refining: set[str] = set()
         self.closing = False
 
@@ -293,6 +299,7 @@ class _ServerContext:
                         asset_id=asset_id,
                         candidates=candidates,
                         selected_id=selected_id,
+                        selection_version=selection_version(ws, asset_id, current),
                         selection_text=current[1] if current is not None else None,
                     )
                 )
@@ -322,7 +329,8 @@ class _ServerContext:
                 "selected_candidate_id": snapshot.selected_id,
                 "has_selection": snapshot.selected_id is not None or custom_selected,
                 "custom_selected": custom_selected,
-                "selected_text": selected_text if custom_selected else None,
+                "selected_text": snapshot.selection_text if asset_key not in TAG_ASSET_IDS else selected_text,
+                "selection_version": snapshot.selection_version,
                 "selection_format": custom_selection_format(asset_key).value,
                 "candidates": candidate_items,
                 "is_tag_asset": asset_key in TAG_ASSET_IDS,
@@ -380,9 +388,13 @@ class _ServerContext:
             selected_text=selected_text,
             expected_generation=generation,
         )
+        published = selected_text if selected_text.endswith("\n") else selected_text + "\n"
+        self.last_selection = (selected_format, published.replace("\r\n", "\n").replace("\r", "\n"))
         return None
 
-    def select_custom_text(self, asset_id: str, text: str, based_on_candidate_id: str | None) -> str | None:
+    def select_custom_text(
+        self, asset_id: str, text: str, based_on_candidate_id: str | None, expected_version: str | None = None
+    ) -> str | None:
         """Use producer-written text as the selection. Returns error message on failure, None on success."""
         try:
             validate_asset_id(asset_id)
@@ -411,6 +423,7 @@ class _ServerContext:
                 candidates=candidates,
                 text=text,
                 based_on=based_on,
+                expected_version=expected_version,
             )
         except ValueError as exc:
             return str(exc)
@@ -611,6 +624,10 @@ class _PickWebHandler(BaseHTTPRequestHandler):
                 if self._reject_closing() or self._reject_catalog():
                     return
                 error = self.ctx.select_candidate(asset_id, candidate_id, displayed_digest)
+                if error is None:
+                    # Describe exactly this write, not a later one by another picker.
+                    current = self.ctx.last_selection
+                    saved_version = selection_version(self.ctx.workspace_state, asset_id, current)
         except CandidateSelectionChanged as exc:
             self._respond_json(409, {"error": str(exc)})
             return
@@ -618,7 +635,14 @@ class _PickWebHandler(BaseHTTPRequestHandler):
         if error:
             self._respond(400, "application/json", json.dumps({"error": error}).encode())
         else:
-            self._respond(200, "application/json", json.dumps({"ok": True}).encode())
+            self._respond_json(
+                200,
+                {
+                    "ok": True,
+                    "selected_text": current[1] if current is not None else None,
+                    "selection_version": saved_version,
+                },
+            )
 
     def _handle_tags(self) -> None:
         payload = self._read_object()
@@ -664,18 +688,28 @@ class _PickWebHandler(BaseHTTPRequestHandler):
             )
             return
 
-        with self.ctx.lock:
-            if self._reject_closing() or self._reject_catalog():
-                return
-            error = self.ctx.select_custom_text(asset_id, text, based_on)
-            current = None if error else read_current_selection(self.ctx.store.layout, asset_id)
-
-        if error:
-            self._respond(400, "application/json", json.dumps({"error": error}).encode())
+        version = payload.get("selection_version")
+        if not isinstance(version, str):
+            self._respond_json(400, {"error": "Load the selection before saving custom text."})
             return
-        saved_text = current[1] if current is not None else text
-        body_out = json.dumps({"ok": True, "text": saved_text}, ensure_ascii=False).encode("utf-8")
-        self._respond(200, "application/json", body_out)
+        try:
+            with self.ctx.lock:
+                if self._reject_closing() or self._reject_catalog():
+                    return
+                error = self.ctx.select_custom_text(asset_id, text, based_on, version)
+                if error is None:
+                    # Acknowledge exactly this write even if another picker has already saved again.
+                    saved_text = normalize_custom_selection_text(asset_id, text) + "\n"
+                    saved_version = selection_version(
+                        self.ctx.workspace_state, asset_id, (custom_selection_format(asset_id), saved_text)
+                    )
+        except CustomSelectionChanged as exc:
+            self._respond_json(409, {"error": str(exc), "code": "selection_changed"})
+            return
+        if error is not None:
+            self._respond_json(400, {"error": error})
+            return
+        self._respond_json(200, {"ok": True, "text": saved_text, "selection_version": saved_version})
 
     def _handle_refine(self) -> None:
         payload = self._read_object()
@@ -948,6 +982,9 @@ let assets = [];
 let activeAsset = null;
 // Unsaved custom-text drafts per asset: {text, basedOn}
 const drafts = {};
+// Bumped when this page applies an acknowledged write; a snapshot fetched before it is stale for that asset.
+const localWrites = {};
+function noteLocalWrite(assetId) { localWrites[assetId] = (localWrites[assetId] || 0) + 1; }
 // Assets with a refine request in flight
 const refining = new Set();
 const SINGLE_LINE_ASSETS = new Set(["slug", "title_detail", "title_seo", "subtitle_auphonic"]);
@@ -965,7 +1002,7 @@ async function exchange(path, options = {}, deadlineMs = 30000) {
       (async () => {
         const resp = await fetch(path, {...options, signal: controller.signal});
         const data = await resp.json();
-        if (!resp.ok) throw new Error(data.error || "Request failed");
+        if (!resp.ok) throw Object.assign(new Error(data.error || "Request failed"), {code: data.code});
         return data;
       })(),
       new Promise((_, reject) => {
@@ -987,9 +1024,21 @@ function post(path, body, deadlineMs = 30000) {
   return exchange(path, options, deadlineMs);
 }
 
+const SELECTION_FIELDS = ["selected_candidate_id", "custom_selected", "has_selection", "selected_text",
+  "selection_version", "selected_tags"];
+
 async function refreshAssets() {
+  const started = {...localWrites};
   const fresh = await exchange("/api/assets");
-  assets = fresh.map(a => Object.assign(assets.find(old => old.asset_id === a.asset_id) || {}, a));
+  const wroteSince = id => (localWrites[id] || 0) !== (started[id] || 0);
+  const merged = fresh.map(a => {
+    const old = assets.find(o => o.asset_id === a.asset_id);
+    if (!old || !wroteSince(a.asset_id)) return Object.assign(old || {}, a);
+    // Take catalog updates, but keep the selection this page saved after the snapshot was requested.
+    return Object.assign(old, a, Object.fromEntries(SELECTION_FIELDS.map(key => [key, old[key]])));
+  });
+  const kept = assets.filter(o => wroteSince(o.asset_id) && !fresh.some(a => a.asset_id === o.asset_id));
+  assets = merged.concat(kept);
 }
 
 async function choose(assetId, operation) {
@@ -1166,6 +1215,7 @@ function updateTags(asset, compute) {
 
 async function saveTags(asset, tags) {
   const data = await post("/api/tags", {asset_id: asset.asset_id, tags});
+  noteLocalWrite(asset.asset_id);
   asset.selected_tags = data.tags;
   asset.selected_candidate_id = null;
   renderSidebar();
@@ -1221,6 +1271,8 @@ function _renderMain() {
     draft.revision++;
     draft.dirty = true;
   };
+  const reload = document.getElementById("custom-reload");
+  if (reload) reload.onclick = () => reloadSavedSelection(asset);
   document.getElementById("custom-save").onclick = () => handleSaveCustom(asset.asset_id);
   document.getElementById("custom-clear").onclick = () => {
     drafts[asset.asset_id] = {...currentDraft(asset), text: "", basedOn: null,
@@ -1294,9 +1346,21 @@ async function handleRefine(assetId) {
 function currentDraft(asset) {
   if (!drafts[asset.asset_id]) {
     drafts[asset.asset_id] = {text: asset.custom_selected ? (asset.selected_text || "").trimEnd() : "",
-      basedOn: null, revision: 0, dirty: false};
+      version: asset.selection_version, basedOn: null, revision: 0, dirty: false};
   }
   return drafts[asset.asset_id];
+}
+
+async function reloadSavedSelection(asset) {
+  const submittedRevision = currentDraft(asset).revision;
+  await choose(asset.asset_id, async () => {
+    await refreshAssets();
+    const draft = currentDraft(asset);
+    if (draft.revision !== submittedRevision) return;
+    if (!assets.includes(asset)) throw new Error("Asset is no longer available.");
+    Object.assign(draft, {text: (asset.selected_text || "").trimEnd(), version: asset.selection_version,
+      basedOn: asset.selected_candidate_id, dirty: false, conflict: false, error: "", revision: draft.revision + 1});
+  });
 }
 
 function editableText(asset, candidate) {
@@ -1333,6 +1397,7 @@ function renderCustomCard(asset) {
       <span class="card-label">Custom text${asset.custom_selected ? " (current selection)" : ""}
         ${draft.dirty ? " · unsaved" : ""}</span>
       <span class="card-actions">
+        ${draft.conflict ? '<button id="custom-reload">Replace draft with saved text</button>' : ""}
         <button class="edit-btn" id="custom-clear">Clear</button>
         <button class="select-btn" id="custom-save" aria-disabled="${pendingChoices.has(asset.asset_id)}">
           ${asset.custom_selected ? "Save" : "Use custom text"}</button>
@@ -1356,16 +1421,27 @@ async function handleSaveCustom(assetId) {
   if (!asset || pendingChoices.has(assetId)) return;
   const draft = currentDraft(asset);
   draft.text = document.getElementById("custom-text").value;
-  const submitted = {text: draft.text, basedOn: draft.basedOn, revision: draft.revision};
+  const submitted = {text: draft.text, basedOn: draft.basedOn, revision: draft.revision, version: draft.version};
   await choose(assetId, async () => {
-    const data = await post("/api/select-custom", {
-      asset_id: assetId, text: submitted.text, based_on_candidate_id: submitted.basedOn
-    });
+    let data;
+    try {
+      data = await post("/api/select-custom", {
+        asset_id: assetId, text: submitted.text, based_on_candidate_id: submitted.basedOn,
+        selection_version: submitted.version
+      });
+    } catch (err) {
+      if (err.code === "selection_changed") currentDraft(asset).conflict = true;
+      throw err;
+    }
+    noteLocalWrite(assetId);
+    asset.selection_version = data.selection_version;
     asset.selected_candidate_id = null;
     asset.custom_selected = true;
     asset.has_selection = true;
     asset.selected_text = data.text;
     const current = currentDraft(asset);
+    current.version = data.selection_version;
+    current.conflict = false;
     if (current.revision === submitted.revision && current.text === submitted.text) {
       drafts[assetId] = {...current, text: data.text.trimEnd(), basedOn: null, dirty: false};
     }
@@ -1375,12 +1451,15 @@ async function handleSaveCustom(assetId) {
 async function handleSelect(assetId, candidateId, candidateDigest) {
   // The digest names the copy this card rendered; the server refuses a newer one.
   await choose(assetId, async () => {
-    await post("/api/select", {asset_id: assetId, candidate_id: candidateId, candidate_digest: candidateDigest});
+    const data = await post("/api/select", {asset_id: assetId, candidate_id: candidateId,
+      candidate_digest: candidateDigest});
     const asset = assets.find(a => a.asset_id === assetId);
+    noteLocalWrite(assetId);
     if (asset) {
-      asset.selected_candidate_id = candidateId;
-      asset.custom_selected = false;
-      asset.has_selection = true;
+      Object.assign(asset, {selected_candidate_id: candidateId, custom_selected: false, has_selection: true,
+        selected_text: data.selected_text, selection_version: data.selection_version});
+      const draft = currentDraft(asset);
+      if (!draft.dirty) Object.assign(draft, {text: "", basedOn: null, version: data.selection_version});
     }
   });
 }

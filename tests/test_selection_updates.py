@@ -10,9 +10,12 @@ from podcast_pipeline.dashboard_context import DashboardContext
 from podcast_pipeline.domain.models import Candidate, EpisodeWorkspace, TextFormat
 from podcast_pipeline.entrypoints.pick_web import _ServerContext
 from podcast_pipeline.pick_core import (
+    CustomSelectionChanged,
     has_manual_selection_provenance,
     load_workspace,
+    read_current_selection,
     save_custom_selection,
+    selection_version,
     write_selected_tags,
 )
 from podcast_pipeline.workspace_store import EpisodeWorkspaceStore
@@ -70,6 +73,26 @@ def test_stale_stores_preserve_other_selections_and_paid_history(tmp_path: Path)
     save_custom_selection(store=first, workspace=initial, asset_id="description", candidates=[], text="Last")
     assert first.layout.selected_text_path("description", TextFormat.markdown).read_text() == "Last\n"
     assert has_manual_selection_provenance(first.read_state(), "title_detail")
+
+
+def test_conditional_save_detects_same_text_with_new_manual_provenance(tmp_path: Path) -> None:
+    store = EpisodeWorkspaceStore(tmp_path)
+    asset = "description"
+    workspace = EpisodeWorkspace(episode_id="synthetic", root_dir=".")
+    original = save_custom_selection(store=store, workspace=workspace, asset_id=asset, candidates=[], text="A")
+    version = selection_version(original, asset, read_current_selection(store.layout, asset))
+    candidate = Candidate(asset_id=asset, content="A")
+    save_custom_selection(
+        store=store, workspace=original, asset_id=asset, candidates=[candidate], text="A", based_on=candidate
+    )
+    receipt = store.layout.provenance_json_path("manual_selection", asset)
+    before = receipt.read_bytes()
+    with pytest.raises(CustomSelectionChanged):
+        save_custom_selection(
+            store=store, workspace=original, asset_id=asset, candidates=[], text="C", expected_version=version
+        )
+    assert receipt.read_bytes() == before
+    assert read_current_selection(store.layout, asset) == (TextFormat.markdown, "A\n")
 
 
 def test_dashboard_and_pick_candidate_writes_preserve_stale_other_assets(tmp_path: Path) -> None:

@@ -218,6 +218,11 @@ Notes:
 
 ### Write or edit the selected text
 
+In the standalone web picker, each custom-text draft remembers the saved selection it started from.
+If another window saves a new selection for that asset, saving the older draft shows a conflict and
+leaves it editable. Copy any passages you want to keep, then choose **Replace draft with saved text**
+to load the current selection. Reapply your edits and save. Other assets can be edited independently.
+
 When no candidate is quite right (for example you want the slug `python-315` and none of the candidates offers it),
 write the selection yourself. Both `podcast pick --web` and the dashboard's Pick tab show a "Custom text" card below
 the candidates of each asset except the tag assets, which use the tag pool editor instead (see above). Custom text
@@ -242,9 +247,11 @@ Notes:
   with `podcast pick`, or by a converged review loop) replaces the custom text and drops that marker.
 - Locked assets (`slug`, titles, `subtitle_auphonic`) stay locked for the review loop: a reviewed candidate that
   differs from the custom text is flagged as `locked_selection`.
-- The endpoints are `POST /api/select-custom` (`{"asset_id", "text", "based_on_candidate_id"?}`) for `--web` and
-  `PUT /api/assets/<asset_id>/selection` (`{"text", "based_on_candidate_id"?}`) for the dashboard; both follow the
-  local web UI rules below.
+- The endpoints are `POST /api/select-custom` (`{"asset_id", "text", "based_on_candidate_id"?, "selection_version"}`)
+  for `--web` and `PUT /api/assets/<asset_id>/selection` (`{"text", "based_on_candidate_id"?}`) for the dashboard;
+  both follow the local web UI rules below. `--web` takes `selection_version` from the asset in `GET /api/assets`
+  (or from the last select response) and answers `409` with `"code": "selection_changed"` when the saved selection
+  has changed since then.
 
 ### Refine a text with an instruction
 

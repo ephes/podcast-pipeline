@@ -22,6 +22,9 @@ window.fetch = async (path, options = {}) => {
   const body = options.body ? JSON.parse(options.body) : {};
   server.requests.push({path, body});
   if (server.fail === path) throw Error('Synthetic failure');
+  if (path === '/api/select') {
+    server.assets.find(a => a.asset_id === body.asset_id).selected_candidate_id = body.candidate_id;
+  }
   if (server.hold === path) return new Promise(resolve => server.pending.push({resolve, body}));
   if (server.bodyHold === path) return {
     ok:true, json:() => new Promise(resolve => server.pending.push({resolve, body}))
@@ -101,6 +104,7 @@ def test_select_sends_digest_of_rendered_card(page: Page) -> None:
     page.wait_for_function("server.requests.some(r => r.path === '/api/select')")
     body = page.evaluate("server.requests.find(r => r.path === '/api/select').body")
     assert body == {"asset_id": "description", "candidate_id": "c1", "candidate_digest": "d-c1"}
+    page.wait_for_function("!pendingChoices.has('description')")
     assert page.evaluate("server.requests.filter(r => r.path === '/api/assets').length") == 2
 
 
@@ -182,3 +186,20 @@ def test_composition_enter_does_not_submit(page: Page, key: dict[str, object], a
     page.locator(f"#{input_id}").press("Enter")
     page.wait_for_function("server.requests.some(r => r.path !== '/api/assets')")
     assert page.evaluate("server.requests.filter(r => r.path !== '/api/assets').length") == 1
+
+
+def test_stale_refresh_keeps_a_later_selection_of_another_asset(page: Page) -> None:
+    # A paused clock holds the snapshot without reaching the load deadline; each step awaits its promise.
+    page.clock.install(time=0)
+    page.clock.pause_at(1000)
+    page.evaluate(
+        "server.assets.forEach(a => a.selected_candidate_id = null);"
+        "window.before = JSON.parse(JSON.stringify(server.assets));"
+        "server.hold = '/api/assets'; window.refreshed = refreshAssets(); 0"
+    )
+    assert page.evaluate("server.pending.length") == 1
+    page.evaluate("server.hold = ''; handleSelect('shownotes','c2','d-c2')")
+    assert page.evaluate("assets[1].selected_candidate_id") == "c2"
+    page.evaluate("server.pending[0].resolve(response(before)); refreshed")
+    assert page.evaluate("assets[1].selected_candidate_id") == "c2"
+    assert page.evaluate("assets[0].selected_candidate_id") is None

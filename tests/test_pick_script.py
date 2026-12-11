@@ -71,7 +71,8 @@ def test_exchange_deadline_settles_and_releases_choice(body_stall: bool, operati
       assert.equal(settled, true);
       assert.equal(pendingChoices.size, 0);
       assert.equal(refining.size, 0);
-      fetch = async path => path === '/api/assets' ? response(assets) : response({ok:true});
+      fetch = async path => path === '/api/assets'
+        ? response([{...assets[0], selected_candidate_id:'c2'}, assets[1]]) : response({ok:true});
       await handleSelect('description','c2');
       assert.equal(assets[0].selected_candidate_id, 'c2');
     """
@@ -82,7 +83,10 @@ def test_selection_one_pending_choice() -> None:
     run_script(r"""
       let finish;
       let calls = 0;
-      fetch = async () => { calls++; return new Promise(resolve => finish = resolve); };
+      fetch = async path => {
+        if (path === '/api/assets') return response([{...assets[0], selected_candidate_id:'c1'}, assets[1]]);
+        calls++; return new Promise(resolve => finish = resolve);
+      };
       const first = handleSelect('description','c1');
       await handleSelect('description','c2');
       assert.equal(calls, 1);
@@ -187,3 +191,31 @@ def test_refine_uses_the_server_refine_deadline_and_reconciles_after_unknown_out
       assert.match(drafts.description.error, /outcome unknown/);
     """
     run_script(code, _build_html_page(refine_deadline_ms=123456))
+
+
+def test_conflicting_draft_keeps_its_baseline_until_explicit_reload() -> None:
+    run_script(r"""
+      const asset = assets[0];
+      Object.assign(asset, {selection_version:'A', custom_selected:true, selected_text:'original'});
+      const draft = currentDraft(asset);
+      Object.assign(draft, {text:'C', dirty:true});
+      fields['custom-text'].value = 'C';
+      const versions = [];
+      fetch = async (path, options) => {
+        if (path === '/api/assets')
+          return response([{...asset, selected_text:'B', selection_version:'new'}, assets[1]]);
+        versions.push(JSON.parse(options.body).selection_version);
+        return {ok:false, status:409, json:async () => ({error:'changed',code:'selection_changed'})};
+      };
+      await handleSaveCustom('description');
+      assert.equal(draft.text, 'C');
+      assert.equal(draft.conflict, true);
+      fields['custom-text'].value = 'C2';
+      await handleSaveCustom('description');
+      assert.deepEqual(versions, ['A','A']);
+      assert.equal(draft.text, 'C2');
+      await reloadSavedSelection(asset);
+      assert.equal(draft.text, 'B');
+      assert.equal(draft.version, 'new');
+      assert.equal(draft.dirty, false);
+    """)

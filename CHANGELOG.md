@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The standalone web picker preserves both the saved selection and the local custom-text draft when two windows edit the same asset. The editor can reload the saved text after a conflict.
+
 - `podcast cms-examples` counts overlapping episodes once toward `--limit` and preserves the previous export if it encounters conflicting records for one example ID.
 
 - `podcast draft --resume` continues an interrupted LLM draft from its completed asset sets and preserves candidate IDs when retrying publication.
