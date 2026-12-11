@@ -332,3 +332,26 @@ def test_unreadable_chunk_after_replacement_reports_conflict(tmp_path: Path) -> 
             layout=layout, chunk_ids=[1, 2], renderer=PromptRenderer(default_prompt_registry()), runner=runner
         )
     assert len(runner.prompts) == 1
+
+
+def test_summary_directory_is_created_only_under_the_publication_lock(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    layout = EpisodeWorkspaceLayout(root=tmp_path)
+    layout.transcript_dir.mkdir()
+    layout.transcript_path.write_text("original")
+    write_transcript_chunks(layout=layout, transcript_path=layout.transcript_path, config=ChunkerConfig())
+    original_lock = EpisodeWorkspaceStore.publication_lock
+    seen: list[bool] = []
+
+    def recording_lock(self: EpisodeWorkspaceStore) -> Any:
+        seen.append(layout.summaries_dir.exists())
+        return original_lock(self)
+
+    monkeypatch.setattr(EpisodeWorkspaceStore, "publication_lock", recording_lock)
+    runner = FakeDrafterRunner([{"summary_markdown": "Chunk"}, {"summary_markdown": "Episode"}])
+    run_llm_summarization(
+        layout=layout, chunk_ids=[1], renderer=PromptRenderer(default_prompt_registry()), runner=runner
+    )
+    assert seen == [False]
+    assert load_complete_episode_summary(layout) is not None

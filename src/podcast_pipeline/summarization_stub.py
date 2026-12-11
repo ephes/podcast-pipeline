@@ -260,7 +260,7 @@ def episode_summary_artifact_files(
         "chunks_sha256": chunks_sha256,
         "files": {json_path.name: json_digest, md_path.name: md_digest, html_path.name: html_digest},
     }
-    json_path.parent.mkdir(parents=True, exist_ok=True)
+    # No filesystem writes here: preserve_files creates the directory under the caller's lock.
     return {**files, marker: json.dumps(manifest, sort_keys=True) + "\n"}
 
 
