@@ -132,7 +132,7 @@ def _summarize_chunks(
             raise SummarizationResourceError("Unusable chunk source: file missing or changed during read.") from exc
         except (OSError, ValueError) as exc:
             raise SummarizationResourceError(
-                "Unusable chunk source: regular UTF-8 byte limit or read generation."
+                "Unusable chunk source: expected a readable regular UTF-8 file within the byte limit."
             ) from exc
 
         if files is not None and hashlib.sha256(chunk_text.encode("utf-8")).hexdigest() != files[chunk_path.name]:
