@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ctypes
+import errno
 import os
 import sys
 from collections.abc import Iterator
@@ -27,7 +28,7 @@ def _rename_new_directory(source: Path, target: Path) -> None:
     elif sys.platform.startswith("linux"):
         result = libc.renameat2(-100, src, -100, dst, 1)  # AT_FDCWD, RENAME_NOREPLACE
     else:
-        raise OSError("Exclusive workspace publication requires macOS, Linux or Windows")
+        raise OSError(errno.ENOTSUP, "Exclusive directory rename unavailable")
     if result:
         error = ctypes.get_errno()
         raise OSError(error, os.strerror(error), target)
@@ -46,3 +47,11 @@ def new_workspace(target: Path) -> Iterator[EpisodeWorkspaceStore]:
             _rename_new_directory(root, target)
         except FileExistsError as exc:
             raise typer.BadParameter(f"workspace already exists: {target}") from exc
+        except (AttributeError, OSError) as exc:
+            if isinstance(exc, OSError) and exc.errno not in {errno.ENOSYS, errno.EINVAL, errno.ENOTSUP}:
+                raise
+            raise typer.BadParameter(
+                "Cannot publish a complete workspace exclusively here. "
+                "Choose a destination on a local filesystem supporting exclusive directory rename "
+                "on macOS, Linux or Windows."
+            ) from exc

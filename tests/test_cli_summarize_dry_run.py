@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import errno
 import json
 from pathlib import Path
 from typing import Any
@@ -89,3 +90,26 @@ def test_summarize_preserves_directory_created_during_build(tmp_path: Path, monk
     assert result.exit_code == 2
     assert "workspace already exists" in result.output
     assert list(workspace.iterdir()) == []
+
+
+@pytest.mark.parametrize("command", ["summarize", "draft"])
+@pytest.mark.parametrize("failure", [OSError(errno.EINVAL, "unsupported flag"), AttributeError("renameat2")])
+def test_unsupported_publication_reports_actionable_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, command: str, failure: Exception
+) -> None:
+    from podcast_pipeline.entrypoints import workspace_import
+
+    def unsupported(source: Path, target: Path) -> None:
+        raise failure
+
+    monkeypatch.setattr(workspace_import, "_rename_new_directory", unsupported)
+    workspace = tmp_path / "workspace"
+    source = tmp_path / "input.txt"
+    source.write_text("test")
+    args = [command, "--workspace", str(workspace), "--transcript", str(source)]
+    if command == "summarize":
+        args.append("--dry-run")
+    result = CliRunner().invoke(app, args)
+    assert result.exit_code == 2
+    assert "local filesystem" in result.output
+    assert list(tmp_path.iterdir()) == [source]
