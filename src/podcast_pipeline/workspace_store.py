@@ -526,8 +526,10 @@ class EpisodeWorkspaceStore:
         return hashlib.sha256(self.layout.episode_yaml.read_bytes()).hexdigest()
 
     @contextmanager
-    def update_episode_yaml(self, *, create_if_missing: bool = False) -> Iterator[dict[str, Any]]:
-        """Lock, read the latest YAML, and publish only on successful exit."""
+    def update_episode_yaml(
+        self, *, create_if_missing: bool = False, preserve: list[Path] | None = None
+    ) -> Iterator[dict[str, Any]]:
+        """Update the latest YAML under lock, optionally rolling back it and related files together."""
         with self._state_lock():
             try:
                 data = self.read_episode_yaml()
@@ -535,8 +537,13 @@ class EpisodeWorkspaceStore:
                 if not create_if_missing:
                     raise
                 data = {}
-            yield data
-            self._write_episode_yaml_unlocked(data)
+            with (
+                preserve_files([self.layout.episode_yaml, *preserve])
+                if preserve is not None
+                else contextlib.nullcontext()
+            ):
+                yield data
+                self._write_episode_yaml_unlocked(data)
 
     def write_episode_yaml(
         self, data: Mapping[str, Any] | EpisodeYaml, *, expected_revision: str | None = None

@@ -1,10 +1,14 @@
 from __future__ import annotations
 
+import fcntl
 import hashlib
 import json
+import os
 import subprocess
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from pathlib import Path
+from threading import Event
 from typing import Any
 
 import pytest
@@ -220,7 +224,7 @@ def test_resolve_audio_file_rejects_missing_audio_metadata(tmp_path: Path) -> No
 
 def test_update_episode_inputs_writes_transcript_paths(tmp_path: Path) -> None:
     store = EpisodeWorkspaceStore(tmp_path)
-    episode_yaml = {"episode_id": "ep_001", "inputs": {"preexisting": "value"}}
+    episode_yaml: dict[str, Any] = {"episode_id": "ep_001", "inputs": {"preexisting": "value"}}
     store.write_episode_yaml(episode_yaml)
 
     mode_transcript = tmp_path / "transcript" / "draft" / "transcript.txt"
@@ -238,8 +242,7 @@ def test_update_episode_inputs_writes_transcript_paths(tmp_path: Path) -> None:
         default_chapters=default_chapters,
     )
 
-    updated = store.read_episode_yaml()
-    inputs = updated["inputs"]
+    inputs = episode_yaml["inputs"]
     assert inputs["preexisting"] == "value"
     assert inputs["transcript_draft"] == "transcript/draft/transcript.txt"
     assert inputs["transcript"] == "transcript/transcript.txt"
@@ -534,7 +537,7 @@ def test_run_transcribe_requires_choice_for_distinct_masters(tmp_path: Path, mon
     assert provenance["args"] == [str((tmp_path / "second/mix.wav").resolve())]
 
 
-def test_run_transcribe_keeps_direct_workspace_output_when_present(
+def test_run_transcribe_prefers_explicit_output_dir_to_cache(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -549,7 +552,7 @@ def test_run_transcribe_keeps_direct_workspace_output_when_present(
         timeout_seconds: float | None,
         env: dict[str, str] | None = None,
     ) -> None:
-        output_dir = workspace / "transcript" / "draft"
+        output_dir = Path(args[args.index("--output-dir") + 1])
         output_dir.mkdir(parents=True, exist_ok=True)
         (output_dir / "transcript.txt").write_text("workspace wins", encoding="utf-8")
 
@@ -563,7 +566,7 @@ def test_run_transcribe_keeps_direct_workspace_output_when_present(
     transcribe.run_transcribe(
         workspace=workspace,
         mode=transcribe.TranscriptionMode.draft,
-        config=transcribe.TranscribeConfig(command="transcribe"),
+        config=transcribe.TranscribeConfig(command="transcribe", args=("--output-dir", "{output_dir}")),
     )
 
     assert (workspace / "transcript" / "draft" / "transcript.txt").read_text(encoding="utf-8") == "workspace wins"
@@ -1129,7 +1132,9 @@ def test_episode_transcription_options(
 
     def fake_run_transcriber(*, args: list[str], **kwargs: Any) -> None:
         assert args == [str(audio), *expected]
-        (workspace / "transcript/draft/transcript.txt").write_text("spoken text")
+        output = _podcast_transcript_output(Path(kwargs["env"]["TRANSCRIPT_DIR"]), str(audio))
+        output.parent.mkdir(parents=True)
+        output.write_text("spoken text")
 
     monkeypatch.setattr(transcribe, "_run_transcriber", fake_run_transcriber)
     transcribe.run_transcribe(
@@ -1139,3 +1144,84 @@ def test_episode_transcription_options(
     )
     receipt = json.loads((workspace / "transcript/draft/provenance.json").read_text())
     assert receipt["transcription"] == {"language": language, "prompt": prompt}
+
+
+def _run_mode(store: EpisodeWorkspaceStore, mode: transcribe.TranscriptionMode) -> None:
+    transcribe.run_transcribe(
+        workspace=store.layout.root, mode=mode, config=transcribe.TranscribeConfig(command="synthetic")
+    )
+
+
+@pytest.mark.parametrize("concurrent_final", [False, True], ids=["saved-edit", "final-publication"])
+def test_failed_draft_preserves_concurrent_commit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, concurrent_final: bool
+) -> None:
+    store = EpisodeWorkspaceStore(tmp_path)
+    store.write_episode_yaml({"episode_id": "synthetic"})
+    draft = transcribe.TranscriptionMode.draft
+    final = transcribe.TranscriptionMode.final
+    draft_text = "previous draft"
+    failing = Event()
+    checked_lock = Event()
+
+    def prepare(*, args: list[str], **kwargs: Any) -> None:
+        mode = args[args.index("--mode") + 1]
+        text = draft_text if mode == "draft" else "finished final"
+        target = Path(args[args.index("--output-dir") + 1])
+        (target / "transcript.txt").write_text(text)
+        (target / "chapters.txt").write_text(f"chapter for {text}")
+
+    monkeypatch.setattr(transcribe, "_run_transcriber", prepare)
+    _run_mode(store, draft)
+    root = store.layout.transcript_dir
+    previous = {p: p.read_bytes() for p in (root / "draft").iterdir() if p.is_file()}
+    draft_text = "failed draft"
+    provenance = transcribe._write_transcribe_provenance
+
+    def other_writer() -> None:
+        assert failing.wait(5)
+        # If publication already unlocked, finish the other commit before rollback.
+        # Otherwise acknowledge contention, then let the real store wait for rollback.
+        fd = os.open(tmp_path, os.O_RDONLY)
+        try:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                checked_lock.set()
+        finally:
+            os.close(fd)
+        if concurrent_final:
+            _run_mode(store, final)
+        else:
+            with store.update_episode_yaml() as data:
+                data["hosts"] = ["Saved host"]
+            assert store.read_episode_yaml()["hosts"] == ["Saved host"]
+        checked_lock.set()
+
+    def fail_draft(**kwargs: Any) -> None:
+        if kwargs["mode"] == "draft":
+            failing.set()
+            assert checked_lock.wait(5)
+            raise OSError("draft provenance failed")
+        provenance(**kwargs)
+
+    monkeypatch.setattr(transcribe, "_write_transcribe_provenance", fail_draft)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        other = pool.submit(other_writer)
+        with pytest.raises(OSError, match="draft provenance failed"):
+            _run_mode(store, draft)
+        other.result(timeout=5)
+
+    assert all(p.read_bytes() == data for p, data in previous.items())
+    episode = store.read_episode_yaml()
+    inputs = episode["inputs"]
+    expected = "finished final" if concurrent_final else "previous draft"
+    mode = final if concurrent_final else draft
+    if not concurrent_final:
+        assert episode["hosts"] == ["Saved host"]
+    receipt = json.loads((root / mode / "provenance.json").read_text())
+    assert receipt["mode"] == mode
+    for name, content in [("transcript", expected), ("chapters", f"chapter for {expected}")]:
+        for pointer, output in [(name, f"default_{name}"), (f"{name}_{mode}", f"mode_{name}")]:
+            assert inputs[pointer] == receipt["outputs"][output]
+            assert (tmp_path / inputs[pointer]).read_text() == content
