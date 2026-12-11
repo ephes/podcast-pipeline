@@ -250,9 +250,11 @@ def test_builtin_transcriber_does_not_republish_stale_mode_chapters(
     assert "chapters" not in store.read_episode_yaml()["inputs"]
 
 
-@pytest.mark.parametrize("use_mix", [False, True], ids=["explicit", "mix-track"])
+@pytest.mark.parametrize(
+    ("use_mix", "missing"), [(False, False), (True, False), (False, True)], ids=["explicit", "mix-track", "missing"]
+)
 def test_changed_audio_refuses_publication_and_retry_uses_new_source(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, use_mix: bool
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, use_mix: bool, missing: bool
 ) -> None:
     store, _ = _setup(tmp_path, monkeypatch)
     for name in ("A.wav", "B.wav", "stem.wav"):
@@ -281,6 +283,8 @@ def test_changed_audio_refuses_publication_and_retry_uses_new_source(
         with store.update_episode_yaml() as data:
             if source == "A.wav":
                 select(data, "B.wav")
+                if missing:
+                    (tmp_path / "B.wav").unlink()
             else:
                 data["title"] = "Edited during retry"
 
@@ -288,8 +292,11 @@ def test_changed_audio_refuses_publication_and_retry_uses_new_source(
     args = ["transcribe", "--workspace", str(tmp_path), "--command", "synthetic-transcriber", "--arg", "{audio_file}"]
     conflict = CliRunner().invoke(app, args)
     assert conflict.exit_code != 0
-    assert "audio source changed" in conflict.output
+    message = "Cannot confirm the transcription audio source" if missing else "audio source changed"
+    assert message in conflict.output
     assert {p: (p.stat().st_ino, p.read_bytes()) for p in previous} == previous
+    if missing:
+        (tmp_path / "B.wav").touch()
     retry = CliRunner().invoke(app, args)
     assert retry.exit_code == 0, retry.output
     assert attempts == ["A.wav", "B.wav"]
