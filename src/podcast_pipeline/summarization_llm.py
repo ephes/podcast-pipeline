@@ -10,7 +10,7 @@ import typer
 from podcast_pipeline.domain.intermediate_formats import ChunkSummary, EpisodeSummary
 from podcast_pipeline.domain.models import ProvenanceRef
 from podcast_pipeline.drafter_runner import DrafterRunner
-from podcast_pipeline.file_inputs import read_regular_utf8, sha256_regular_file
+from podcast_pipeline.file_inputs import FileGenerationChanged, read_regular_utf8, sha256_regular_file
 from podcast_pipeline.prompting import (
     PromptRenderer,
     render_chunk_summary_prompt,
@@ -126,10 +126,10 @@ def _summarize_chunks(
         chunk_path = layout.transcript_chunk_text_path(chunk_id)
         try:
             chunk_text = read_regular_utf8(chunk_path, max_bytes=MAX_CHUNK_SOURCE_BYTES)
-        except FileNotFoundError as exc:
+        except (FileNotFoundError, FileGenerationChanged) as exc:
             if files is not None:
                 raise ChunkSourceChangedError(_CHUNKS_CHANGED) from exc
-            raise SummarizationResourceError("Unusable chunk source: file missing.") from exc
+            raise SummarizationResourceError("Unusable chunk source: file missing or changed during read.") from exc
         except (OSError, ValueError) as exc:
             raise SummarizationResourceError(
                 "Unusable chunk source: regular UTF-8 byte limit or read generation."

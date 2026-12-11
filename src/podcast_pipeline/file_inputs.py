@@ -15,6 +15,10 @@ class FileByteLimitExceeded(ValueError):
     """A regular file exceeds its read budget."""
 
 
+class FileGenerationChanged(ValueError):
+    """The opened file changed identity or contents during a bounded read."""
+
+
 def _generation(value: os.stat_result) -> tuple[int, int, int, int, int]:
     return value.st_dev, value.st_ino, value.st_size, value.st_mtime_ns, value.st_ctime_ns
 
@@ -31,7 +35,7 @@ def _consume_regular_bytes(
         if before.st_size > max_bytes:
             raise FileByteLimitExceeded("Source must be a regular file within the byte limit")
         if _generation(named) != _generation(before):
-            raise ValueError("Source changed before open")
+            raise FileGenerationChanged("Source changed before open")
         size = 0
         while part := os.read(fd, min(64 * 1024, max_bytes + 1 - size)):
             size += len(part)
@@ -45,7 +49,7 @@ def _consume_regular_bytes(
             or _generation(before) != _generation(current)
             or size != before.st_size
         ):
-            raise ValueError("Source changed during read")
+            raise FileGenerationChanged("Source changed during read")
     finally:
         os.close(fd)
 

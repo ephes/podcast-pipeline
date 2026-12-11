@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import io
 import json
+import os
 import sys
 from pathlib import Path
 from typing import Any
@@ -250,4 +251,32 @@ def test_changed_chunk_text_is_rejected_before_model_call(tmp_path: Path) -> Non
             layout=layout, chunk_ids=[1], renderer=PromptRenderer(default_prompt_registry()), runner=runner
         )
     assert not runner.prompts
+    assert not layout.summaries_dir.exists()
+
+
+def test_chunk_swapped_while_reading_reports_conflict(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    layout = EpisodeWorkspaceLayout(root=tmp_path)
+    layout.transcript_dir.mkdir()
+    layout.transcript_path.write_text("original")
+    write_transcript_chunks(layout=layout, transcript_path=layout.transcript_path, config=ChunkerConfig())
+    opened_chunk = layout.transcript_chunk_text_path(1).stat()
+    original_read = os.read
+    swapped = False
+
+    def replace_after_read(fd: int, size: int) -> bytes:
+        nonlocal swapped
+        data = original_read(fd, size)
+        if not swapped and os.path.samestat(opened_chunk, os.fstat(fd)):
+            swapped = True
+            layout.transcript_path.write_text("replacement")
+            write_transcript_chunks(layout=layout, transcript_path=layout.transcript_path, config=ChunkerConfig())
+        return data
+
+    monkeypatch.setattr(os, "read", replace_after_read)
+    runner = FakeDrafterRunner([])
+    with pytest.raises(ChunkSourceChangedError, match="Transcript chunks changed"):
+        run_llm_summarization(
+            layout=layout, chunk_ids=[1], renderer=PromptRenderer(default_prompt_registry()), runner=runner
+        )
+    assert swapped and not runner.prompts
     assert not layout.summaries_dir.exists()
