@@ -73,6 +73,46 @@ def test_cli_draft_dry_run_writes_pipeline_artifacts(tmp_path: Path, count: int)
         assert len(list(asset_dir.glob("candidate_*.html"))) == count
 
 
+def test_dry_draft_uses_chapters_validated_before_summarization(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from typing import Any
+
+    from podcast_pipeline.entrypoints import draft_pipeline
+
+    workspace = tmp_path / "workspace"
+    source = tmp_path / "chapters.txt"
+    source.write_bytes(b"\xff")
+    args = [
+        "draft",
+        "--dry-run",
+        "--workspace",
+        str(workspace),
+        "--transcript",
+        str(_fixture_dir() / "transcript.txt"),
+        "--chapters",
+        str(source),
+        "-n",
+        "1",
+    ]
+    assert CliRunner().invoke(app, args).exit_code == 2
+    assert not workspace.exists()
+    valid = b"00:00 Initial chapter\r\n"
+    source.write_bytes(valid)
+    summarize = draft_pipeline.run_summarize_demo
+
+    def change_source(**kwargs: Any) -> None:
+        source.write_bytes(b"\xff")
+        summarize(**kwargs)
+
+    monkeypatch.setattr(draft_pipeline, "run_summarize_demo", change_source)
+    result = CliRunner().invoke(app, args)
+    assert result.exit_code == 0, result.output
+    assert (workspace / "transcript/chapters.txt").read_bytes() == valid
+    [description] = (workspace / "copy/candidates/description").glob("*.md")
+    assert "Initial chapter" in description.read_text()
+
+
 def test_cli_draft_reports_agent_cli_timeout_without_traceback(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -200,47 +240,70 @@ def test_cli_draft_reports_transcript_change_during_staging_without_traceback(
     assert not store.layout.transcript_chunks_dir.exists()
 
 
-def test_cli_draft_refuses_long_chapters_before_drafter_call(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize("configured", ["transcript/chapters.txt", "editorial.txt"])
+@pytest.mark.parametrize("failure", ["utf8", "lines", "bytes", "yaml"])
+def test_failed_chapter_import_preserves_workspace_and_can_be_retried(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, configured: str, failure: str
 ) -> None:
-    import subprocess
+    from podcast_pipeline import drafter_runner, workspace_store
+    from tests.test_draft_pipeline import _FakeRunner
 
-    import podcast_pipeline.summarization_llm as summarization_llm
-    from podcast_pipeline.domain.intermediate_formats import EpisodeSummary
+    store = workspace_store.EpisodeWorkspaceStore(tmp_path)
+    store.write_episode_yaml({"episode_id": "test", "inputs": {"chapters": configured}})
+    canonical = store.layout.transcript_dir / "chapters.txt"
+    canonical.parent.mkdir()
+    canonical.write_bytes(b"00:00 Canonical chapter\r\n")
+    (tmp_path / configured).write_bytes(b"00:00 Selected chapter\r\n")
+    (canonical.parent / "transcript.txt").write_text("Transcript for a synthetic episode.")
+    preserved = {path: path.read_bytes() for path in [canonical, tmp_path / configured, store.layout.episode_yaml]}
+    runner = _FakeRunner()
+    monkeypatch.setattr(drafter_runner, "DrafterCliRunner", lambda **kwargs: runner)
+    source = tmp_path / "source.txt"
+    valid = b"00:00 Corrected chapter\r\n"
+    source.write_bytes({"utf8": b"\xff", "lines": b"\n" * 201, "bytes": b"x" * (1024**2 + 1), "yaml": valid}[failure])
+    args = ["draft", "--workspace", str(tmp_path), "--chapters", str(source), "-n", "1"]
 
-    config_path = tmp_path / "config.yaml"
-    config_path.write_text("agents:\n  drafter:\n    command: 'false'\n", encoding="utf-8")
-    monkeypatch.setenv("PODCAST_PIPELINE_CONFIG", str(config_path))
-    monkeypatch.setattr(
-        summarization_llm,
-        "run_llm_summarization",
-        lambda **_: EpisodeSummary(summary_markdown="Summary"),
-    )
+    with monkeypatch.context() as patch:
+        if failure == "yaml":
+            write = workspace_store._atomic_write_text
 
-    def forbidden(*args: object, **kwargs: object) -> None:
-        raise AssertionError("drafter launched")
+            def fail_after_yaml_replace(path: Path, text: str) -> None:
+                write(path, text)
+                if path == store.layout.episode_yaml:
+                    raise OSError("chapter metadata save failed")
 
-    monkeypatch.setattr(subprocess, "Popen", forbidden)
-    chapters = tmp_path / "chapters.txt"
-    chapters.write_text("".join(f"{i:02d}:00 Chapter {i}\n\n" for i in range(201)), encoding="utf-8")
+            patch.setattr(workspace_store, "_atomic_write_text", fail_after_yaml_replace)
+        result = CliRunner().invoke(app, args)
+    if failure == "yaml":
+        assert isinstance(result.exception, OSError) and "chapter metadata save failed" in str(result.exception)
+    else:
+        assert result.exit_code == 2 and "chapters" in result.output.lower()
+    assert runner.call_count == 0
+    assert {path: path.read_bytes() for path in preserved} == preserved
 
-    result = CliRunner().invoke(
-        app,
-        [
-            "draft",
-            "--workspace",
-            str(tmp_path / "workspace"),
-            "--transcript",
-            str(_fixture_dir() / "transcript.txt"),
-            "--chapters",
-            str(chapters),
-        ],
-    )
+    source.write_bytes(valid)
+    result = CliRunner().invoke(app, args)
+    assert result.exit_code == 0, result.output
+    assert any("Corrected chapter" in prompt for prompt in runner.prompts)
+    assert store.read_episode_yaml()["inputs"]["chapters"] == "transcript/chapters.txt"
+    assert canonical.read_bytes() == valid
 
-    assert result.exit_code == 1, result.output
-    assert "Error: Supplemental episode context exceeds 200 items" in result.output
-    assert not (tmp_path / "workspace" / "copy" / "candidates").exists()
+
+def test_draft_checks_configured_chapters_before_summary(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from podcast_pipeline import drafter_runner
+    from podcast_pipeline.workspace_store import EpisodeWorkspaceStore
+    from tests.test_draft_pipeline import _FakeRunner
+
+    store = EpisodeWorkspaceStore(tmp_path)
+    store.write_episode_yaml({"episode_id": "ep", "inputs": {"chapters": "editorial.txt"}})
+    store.layout.transcript_dir.mkdir()
+    (store.layout.transcript_dir / "transcript.txt").write_text("Transcript.")
+    (tmp_path / "editorial.txt").write_bytes(b"\xff")
+    runner = _FakeRunner()
+    monkeypatch.setattr(drafter_runner, "DrafterCliRunner", lambda **kwargs: runner)
+    result = CliRunner().invoke(app, ["draft", "--workspace", str(tmp_path)])
+    assert result.exit_code == 2 and "chapters" in result.output.lower()
+    assert runner.call_count == 0
 
 
 def test_cli_review_reports_oversized_context_without_traceback(

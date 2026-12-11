@@ -18,40 +18,45 @@ MAX_CHAPTER_BYTES = 1024 * 1024
 MAX_CHAPTER_LINES = 200
 
 
-def _first_non_empty_lines(text: str, *, limit: int) -> list[str]:
+def _chapter_lines(text: str) -> list[str]:
     physical_lines = text.splitlines()
-    if len(physical_lines) > limit:
+    if len(physical_lines) > MAX_CHAPTER_LINES:
         raise typer.BadParameter("Chapters exceed the 200 physical line limit")
-    lines: list[str] = []
-    for raw in physical_lines:
-        stripped = raw.strip()
-        if not stripped:
-            continue
-        lines.append(stripped)
-        if len(lines) >= limit:
-            break
-    return lines
+    return [stripped for line in physical_lines if (stripped := line.strip())]
 
 
-def _load_chapters(*, store: EpisodeWorkspaceStore, chapters: Path | None) -> list[str]:
+def read_chapter_import(chapters: Path) -> tuple[str, list[str]]:
     try:
-        if chapters is not None:
-            text = read_regular_utf8(chapters, max_bytes=MAX_CHAPTER_BYTES)
-        else:
-            episode_yaml = store.read_episode_yaml()
-            raw_inputs = episode_yaml.get("inputs")
-            reference = raw_inputs.get("chapters") if isinstance(raw_inputs, dict) else None
-            if not isinstance(reference, str):
-                reference = "transcript/chapters.txt"
-            try:
-                text = read_workspace_utf8(store.layout.root, Path(reference), max_bytes=MAX_CHAPTER_BYTES)
-            except FileNotFoundError:
-                return []
-        return _first_non_empty_lines(text, limit=MAX_CHAPTER_LINES)
+        text = read_regular_utf8(chapters, max_bytes=MAX_CHAPTER_BYTES)
     except (OSError, ValueError):
-        raise typer.BadParameter(
-            "Invalid chapters: require coherent regular UTF-8 input within 1 MiB/200 lines"
-        ) from None
+        raise typer.BadParameter("Invalid chapters: require coherent regular UTF-8 input within 1 MiB") from None
+    return text, _chapter_lines(text)
+
+
+def load_workspace_chapters(store: EpisodeWorkspaceStore, *, fallback_if_missing: bool = False) -> list[str]:
+    from podcast_pipeline.dashboard_context import MAX_EPISODE_METADATA_BYTES
+
+    default = "transcript/chapters.txt"
+    with store.publication_lock():
+        try:
+            raw_inputs = store.read_episode_yaml(max_bytes=MAX_EPISODE_METADATA_BYTES).get("inputs")
+        except (OSError, ValueError):
+            raise typer.BadParameter("Invalid chapters: cannot read episode.yaml") from None
+        reference = raw_inputs.get("chapters") if isinstance(raw_inputs, dict) else None
+        paths = [reference] if isinstance(reference, str) else [default]
+        if fallback_if_missing and default not in paths:
+            paths.append(default)
+        for path in paths:
+            try:
+                text = read_workspace_utf8(store.layout.root, Path(path), max_bytes=MAX_CHAPTER_BYTES)
+            except FileNotFoundError:
+                continue
+            except (OSError, ValueError):
+                raise typer.BadParameter(
+                    "Invalid chapters: require coherent regular workspace UTF-8 input within 1 MiB"
+                ) from None
+            return _chapter_lines(text)
+    return []
 
 
 def run_draft_candidates(
@@ -59,6 +64,7 @@ def run_draft_candidates(
     workspace: Path,
     chapters: Path | None,
     candidates_per_asset: int,
+    chapters_lines: list[str] | None = None,
 ) -> None:
     validate_candidate_count(candidates_per_asset)
     store = EpisodeWorkspaceStore(workspace)
@@ -68,7 +74,9 @@ def run_draft_candidates(
         raise typer.BadParameter(f"Missing episode summary JSON: {store.layout.episode_summary_json_path()}") from None
     except EpisodeSummaryInputError as exc:
         raise typer.BadParameter(str(exc)) from None
-    chapters_lines = _load_chapters(store=store, chapters=chapters)
+
+    if chapters_lines is None:
+        chapters_lines = read_chapter_import(chapters)[1] if chapters is not None else load_workspace_chapters(store)
 
     assets = generate_draft_candidates(
         episode_summary=episode_summary,

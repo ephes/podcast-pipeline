@@ -208,7 +208,7 @@ def test_manual_chapter_import_is_retired_with_new_unchaptered_transcript(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from podcast_pipeline.entrypoints.draft_pipeline import _copy_chapters_into_workspace
+    from podcast_pipeline.entrypoints.draft_pipeline import _publish_chapters
 
     store, output = _setup(tmp_path, monkeypatch)
     output[1] = None
@@ -216,7 +216,7 @@ def test_manual_chapter_import_is_retired_with_new_unchaptered_transcript(
     assert "chapters_draft" not in store.read_episode_yaml()["inputs"]
     source = tmp_path / "manual-source.txt"
     source.write_text("00:00:01 Manual chapter")
-    _copy_chapters_into_workspace(workspace=tmp_path, chapters=source)
+    _publish_chapters(store, source.read_text())
     output[:] = ["new source", None]
     _run(store)
     assert source.read_text() == "00:00:01 Manual chapter"
