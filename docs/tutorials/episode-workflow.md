@@ -797,6 +797,9 @@ the supplied `--output-dir` / `{output_dir}`, which is a fresh temporary directo
 Only successful fresh output is published; missing, empty or failed custom output keeps the previous transcript.
 Custom wrappers must use the supplied output directory. CLI and dashboard runs stage each mode's output
 before publishing. Publication and rollback share the workspace lock with episode metadata edits.
+For commands using `{audio_file}`, publication rechecks the resolved audio path, including a master selected
+from the tracks. If the selection changed, rerun transcription for the newly selected source. Edits to the
+episode title can be saved during transcription.
 A failed run preserves saved edits and the last successful transcript, chapters and provenance.
 Draft and final can transcribe concurrently. Built-in runs of the same mode take turns using its audio cache.
 

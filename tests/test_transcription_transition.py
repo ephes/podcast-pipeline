@@ -248,3 +248,92 @@ def test_builtin_transcriber_does_not_republish_stale_mode_chapters(
     assert not (store.layout.transcript_dir / "chapters.txt").exists()
     assert not (store.layout.transcript_dir / "draft/chapters.txt").exists()
     assert "chapters" not in store.read_episode_yaml()["inputs"]
+
+
+@pytest.mark.parametrize(
+    ("use_mix", "missing"), [(False, False), (True, False), (False, True)], ids=["explicit", "mix-track", "missing"]
+)
+def test_changed_audio_refuses_publication_and_retry_uses_new_source(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, use_mix: bool, missing: bool
+) -> None:
+    store, _ = _setup(tmp_path, monkeypatch)
+    for name in ("A.wav", "B.wav", "stem.wav"):
+        (tmp_path / name).touch()
+
+    def select(data: dict[str, Any], name: str) -> None:
+        if use_mix:
+            data["tracks"] = [
+                {"track_id": "speaker", "path": "stem.wav"},
+                {"track_id": "master", "role": "mix", "path": name},
+            ]
+        else:
+            data["inputs"]["transcription_audio"] = name
+
+    with store.update_episode_yaml() as data:
+        select(data, "A.wav")
+    root = store.layout.transcript_dir
+    previous = {p: (p.stat().st_ino, p.read_bytes()) for p in root.rglob("*") if p.is_file()}
+    attempts = []
+
+    def transcriber(*, args: list[str], **kwargs: Any) -> None:
+        source = Path(args[-1]).name
+        attempts.append(source)
+        target = Path(args[args.index("--output-dir") + 1])
+        (target / "transcript.txt").write_text(source)
+        with store.update_episode_yaml() as data:
+            if source == "A.wav":
+                select(data, "B.wav")
+                if missing:
+                    (tmp_path / "B.wav").unlink()
+            else:
+                data["title"] = "Edited during retry"
+
+    monkeypatch.setattr(module, "_run_transcriber", transcriber)
+    args = ["transcribe", "--workspace", str(tmp_path), "--command", "synthetic-transcriber", "--arg", "{audio_file}"]
+    conflict = CliRunner().invoke(app, args)
+    assert conflict.exit_code != 0
+    message = "Cannot confirm the transcription audio source" if missing else "audio source changed"
+    assert message in conflict.output
+    assert {p: (p.stat().st_ino, p.read_bytes()) for p in previous} == previous
+    if missing:
+        (tmp_path / "B.wav").touch()
+    retry = CliRunner().invoke(app, args)
+    assert retry.exit_code == 0, retry.output
+    assert attempts == ["A.wav", "B.wav"]
+    assert (root / "transcript.txt").read_text() == "B.wav"
+    assert store.read_episode_yaml()["title"] == "Edited during retry"
+
+
+@pytest.mark.parametrize("change", ["unknown-user", "yaml-removed", "yaml-binary", "yaml-directory"])
+def test_unconfirmable_selection_refuses_publication_with_a_conflict(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, change: str
+) -> None:
+    store, _ = _setup(tmp_path, monkeypatch)
+    (tmp_path / "A.wav").touch()
+    with store.update_episode_yaml() as data:
+        data["inputs"]["transcription_audio"] = "A.wav"
+    root = store.layout.transcript_dir
+    previous = {p: p.read_bytes() for p in root.rglob("*") if p.is_file()}
+
+    def transcriber(*, args: list[str], **kwargs: Any) -> None:
+        target = Path(args[args.index("--output-dir") + 1])
+        (target / "transcript.txt").write_text("Audio A")
+        if change.startswith("yaml-"):
+            store.layout.episode_yaml.unlink()
+            if change == "yaml-binary":
+                store.layout.episode_yaml.write_bytes(b"title: \xff\n")
+            elif change == "yaml-directory":
+                store.layout.episode_yaml.mkdir()
+        else:
+            with store.update_episode_yaml() as data:
+                data["inputs"]["transcription_audio"] = "~synthetic-unknown-user-4711/mix.wav"
+
+    monkeypatch.setattr(module, "_run_transcriber", transcriber)
+    args = ["transcribe", "--workspace", str(tmp_path), "--command", "synthetic-transcriber", "--arg", "{audio_file}"]
+    result = CliRunner().invoke(app, args)
+    assert result.exit_code == 2, result.output
+    message = (
+        "Cannot read episode.yaml" if change.startswith("yaml-") else "Cannot confirm the transcription audio source"
+    )
+    assert message in result.output
+    assert {p: p.read_bytes() for p in previous} == previous

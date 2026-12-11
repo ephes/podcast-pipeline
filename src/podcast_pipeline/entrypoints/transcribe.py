@@ -11,7 +11,7 @@ import stat
 import subprocess
 import unicodedata
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager, nullcontext
+from contextlib import ExitStack, contextmanager, nullcontext
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from enum import StrEnum
@@ -135,6 +135,7 @@ def run_transcribe(
             mode=mode.value,
             command=command,
             rendered_args=args,
+            audio_file=audio_file,
             episode_yaml=episode_yaml,
         )
         if cache_dir is not None:
@@ -152,6 +153,7 @@ def _publish_canonical_transcription(
     mode: str,
     command: str,
     rendered_args: list[str],
+    audio_file: Path | None,
     episode_yaml: dict[str, Any],
 ) -> None:
     transcript_root = store.layout.transcript_dir
@@ -172,9 +174,35 @@ def _publish_canonical_transcription(
     if not text.strip():
         raise typer.BadParameter("Transcript output is empty")
     default_chapters = canonical_chapters if chapter_text is not None else None
-    with store.update_episode_yaml(
-        preserve=[mode_transcript, mode_chapters, default_transcript, canonical_chapters, mode_dir / "provenance.json"]
-    ) as current:
+
+    yaml_read = False
+
+    def check_audio_source(current: dict[str, Any]) -> None:
+        nonlocal yaml_read
+        yaml_read = True
+        _check_selected_audio(current, audio_file=audio_file, workspace=store.layout.root)
+
+    with ExitStack() as publication:
+        try:
+            current = publication.enter_context(
+                store.update_episode_yaml(
+                    precondition=check_audio_source,
+                    preserve=[
+                        mode_transcript,
+                        mode_chapters,
+                        default_transcript,
+                        canonical_chapters,
+                        mode_dir / "provenance.json",
+                    ],
+                )
+            )
+        except Exception as exc:
+            # Only failures to lock or read the YAML; check and rollback errors propagate.
+            if yaml_read:
+                raise
+            raise typer.BadParameter(
+                f"Cannot read episode.yaml to publish the transcription. Check it and retry. {exc}"
+            ) from exc
         atomic_write_text(mode_transcript, text)
         atomic_write_text(default_transcript, text)
         if chapter_text is not None:
@@ -201,6 +229,20 @@ def _publish_canonical_transcription(
             default_transcript=default_transcript,
             default_chapters=default_chapters,
             episode_yaml=episode_yaml,
+        )
+
+
+def _check_selected_audio(current: dict[str, Any], *, audio_file: Path | None, workspace: Path) -> None:
+    """Refuse publication unless the transcribed audio is still the selected source."""
+    if audio_file is None:
+        return
+    try:
+        selected = _resolve_audio_file(episode_yaml=current, workspace=workspace)
+    except (typer.BadParameter, OSError, RuntimeError, ValueError) as exc:
+        raise typer.BadParameter(f"Cannot confirm the transcription audio source. Check it and retry. {exc}") from exc
+    if selected != audio_file:
+        raise typer.BadParameter(
+            f"Transcription audio source changed from {audio_file} to {selected}. Retry transcription."
         )
 
 
