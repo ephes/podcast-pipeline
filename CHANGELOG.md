@@ -4,7 +4,7 @@
 
 - Draft and dashboard LLM summarization discard results if the transcript chunks change during a run. A completed summary for the replacement transcript stays available.
 
-- Both draft modes validate chapters before summarization and use the validated text throughout. A failed chapter import preserves the previous chapters and their YAML reference.
+- Both draft modes validate an explicit chapter import before summarization and preserve the previous chapters and YAML reference if the import fails. Live drafts also validate workspace chapters before calling an agent. Chapter files must be regular UTF-8 files of at most 1 MiB and 200 physical lines, including blank lines. Workspace references must be relative, without symlink components or `..`; invalid existing files stop the draft.
 
 - CLI and dashboard transcription now refuse to publish if the selected audio path changed during the run or can no longer be confirmed (missing file, unreadable `episode.yaml`). Rerun transcription to use the current source.
 
