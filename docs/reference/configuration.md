@@ -265,8 +265,10 @@ error before upload planning, including in a dry run.
 `cms/draft.json` in the workspace stores `base_url`, `parent_id`, `episode_id`, `audio_id`, `audio_edit_url`, `audio_attached`
 (false between an upload and the episode request that attaches it) and `transcript_pending` (an uploaded Audio whose
 transcript was neither started nor listed as a manual step yet) and `audio_generation` (string or null: the
-production, download time and MP3 an Audio was uploaded from; further formats are added only to an Audio whose value
-matches the current download, otherwise a `cms-draft --new-audio` step is listed) after each step; ids stored for another `base_url`
+production, download time and MP3 an Audio was uploaded from; with automatic selection from a download receipt,
+further formats are added only to an Audio whose value matches the current download and MP3, otherwise a
+`cms-draft --new-audio` step is listed; explicit `cms.audio_file` and workspaces without production history skip
+this check) after each step; ids stored for another `base_url`
 are ignored. For an intentional reset, follow the backup-first instructions under "CMS recovery checkpoints" below; preserve any unattached Audio ID before abandoning reuse. See
 "Create the episode draft on the website" in `tutorials/episode-workflow.md` for the requests and the current API
 limitations.
