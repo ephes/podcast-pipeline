@@ -53,5 +53,5 @@ def new_workspace(target: Path) -> Iterator[EpisodeWorkspaceStore]:
             raise typer.BadParameter(
                 "Cannot publish a complete workspace exclusively here. "
                 "Choose a destination on a local filesystem supporting exclusive directory rename "
-                "on macOS, Linux or Windows."
+                "on macOS or Linux."
             ) from exc
