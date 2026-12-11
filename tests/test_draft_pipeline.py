@@ -6,9 +6,11 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from typer.testing import CliRunner
 
 from podcast_pipeline.domain.intermediate_formats import EpisodeSummary
 from podcast_pipeline.domain.models import AssetKind
+from podcast_pipeline.entrypoints.cli import app
 from podcast_pipeline.entrypoints.draft_pipeline import (
     _clear_stale_artifacts,
     _discover_chunk_ids,
@@ -16,7 +18,7 @@ from podcast_pipeline.entrypoints.draft_pipeline import (
     run_draft_pipeline,
 )
 from podcast_pipeline.summarization_stub import StubSummarizerConfig, write_episode_summary_artifacts
-from podcast_pipeline.transcript_chunker import ChunkerConfig, write_transcript_chunks
+from podcast_pipeline.transcript_chunker import DEFAULT_LIMITS, ChunkerConfig, write_transcript_chunks
 from podcast_pipeline.workspace_store import EpisodeWorkspaceStore
 
 
@@ -595,3 +597,56 @@ def test_dashboard_summary_uses_same_host_context_as_cli(
         _run_summarize_job(ctx, job)
         assert job.status == "completed", job.error
         assert runner.prompts == cli_prompts
+
+
+def test_draft_rejected_transcript_preserves_workspace_and_allows_retry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import podcast_pipeline.drafter_runner as dr_mod
+
+    runner = _FakeRunner()
+    monkeypatch.setattr(dr_mod, "DrafterCliRunner", lambda **kwargs: runner)
+    workspace = tmp_path / "workspace"
+    source = _write_transcript_file(tmp_path)
+    args = ["draft", "--workspace", str(workspace), "--transcript", str(source), "--candidates", "1"]
+
+    def snapshot() -> dict[Path, bytes]:
+        return {p: p.read_bytes() for p in workspace.rglob("*") if p.is_file()}
+
+    source.write_bytes(b"\xff")
+    assert CliRunner().invoke(app, args).exit_code == 1
+    assert not workspace.exists()
+    source.write_bytes(b"First transcript.")
+    assert CliRunner().invoke(app, args).exit_code == 0
+    before = snapshot()
+    calls = runner.call_count
+    for invalid in (b"\xff", b"x" * (DEFAULT_LIMITS.source_bytes + 1)):
+        source.write_bytes(invalid)
+        result = CliRunner().invoke(app, [*args, "--host", "Someone"])
+        assert result.exit_code == 1
+        assert "UTF-8" in result.output
+        assert snapshot() == before
+        assert runner.call_count == calls
+
+    source.write_bytes(b"Korrigiert.\r\n")
+    assert CliRunner().invoke(app, args).exit_code == 0
+    assert (workspace / "transcript/transcript.txt").read_bytes() == source.read_bytes()
+    assert runner.call_count > calls
+
+
+def test_ingest_publishes_admitted_bytes_if_source_changes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from podcast_pipeline.entrypoints import draft_pipeline
+
+    store = _make_workspace(tmp_path / "workspace")
+    source = _write_transcript_file(tmp_path)
+    admitted = source.read_bytes()
+    read_source = draft_pipeline.read_transcript_source
+
+    def change_after_read(path: Path) -> str:
+        text = read_source(path)
+        path.write_bytes(b"\xff")
+        return text
+
+    monkeypatch.setattr(draft_pipeline, "read_transcript_source", change_after_read)
+    _ingest_transcript(store=store, transcript=source)
+    assert store.layout.transcript_path.read_bytes() == admitted

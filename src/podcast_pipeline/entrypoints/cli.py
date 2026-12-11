@@ -527,16 +527,20 @@ def summarize(
     """Chunk transcript and write stub summaries into the workspace."""
     from podcast_pipeline.entrypoints.summarize_demo import run_summarize_demo
     from podcast_pipeline.summarization_stub import StubSummarizerConfig
-    from podcast_pipeline.transcript_chunker import ChunkerConfig
+    from podcast_pipeline.transcript_chunker import ChunkerConfig, ChunkerResourceError
 
-    run_summarize_demo(
-        dry_run=dry_run,
-        workspace=workspace,
-        episode_id=episode_id,
-        transcript=transcript,
-        chunker_config=ChunkerConfig(),
-        summarizer_config=StubSummarizerConfig(),
-    )
+    try:
+        run_summarize_demo(
+            dry_run=dry_run,
+            workspace=workspace,
+            episode_id=episode_id,
+            transcript=transcript,
+            chunker_config=ChunkerConfig(),
+            summarizer_config=StubSummarizerConfig(),
+        )
+    except ChunkerResourceError as exc:
+        typer.echo(f"Error: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
 
 
 @app.command()

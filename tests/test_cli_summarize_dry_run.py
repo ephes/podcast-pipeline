@@ -2,10 +2,13 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from typing import Any
 
+import pytest
 from typer.testing import CliRunner
 
 from podcast_pipeline.entrypoints.cli import app
+from podcast_pipeline.transcript_chunker import DEFAULT_LIMITS
 
 from .golden_utils import assert_workspace_matches_golden
 
@@ -47,3 +50,42 @@ def test_cli_summarize_dry_run_writes_artifacts(tmp_path: Path) -> None:
 
     golden = Path(__file__).resolve().parent / "golden" / "summarize_pp_068_dry_run"
     assert_workspace_matches_golden(workspace=workspace, golden=golden)
+
+
+def test_summarize_refused_source_leaves_target_available(tmp_path: Path) -> None:
+    workspace = tmp_path / "workspace"
+    source = tmp_path / "input.txt"
+    args = ["summarize", "--dry-run", "--workspace", str(workspace), "--transcript", str(source)]
+    for invalid in (b"\xff", b"x" * (DEFAULT_LIMITS.source_bytes + 1)):
+        source.write_bytes(invalid)
+        result = CliRunner().invoke(app, args)
+        assert result.exit_code == 1
+        assert "UTF-8" in result.output
+        assert not workspace.exists()
+        assert list(tmp_path.iterdir()) == [source]
+
+    source.write_bytes("Grüße\r\n".encode())
+    assert CliRunner().invoke(app, args).exit_code == 0
+    assert (workspace / "transcript/transcript.txt").read_bytes() == source.read_bytes()
+    assert CliRunner().invoke(app, args).exit_code == 2
+
+
+def test_summarize_preserves_directory_created_during_build(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from podcast_pipeline.entrypoints import summarize_demo
+
+    workspace = tmp_path / "workspace"
+    source = tmp_path / "input.txt"
+    source.write_text("test")
+    write_summary = summarize_demo.write_episode_summary_artifacts
+
+    def occupy(**kwargs: Any) -> None:
+        write_summary(**kwargs)
+        workspace.mkdir()
+
+    monkeypatch.setattr(summarize_demo, "write_episode_summary_artifacts", occupy)
+    result = CliRunner().invoke(
+        app, ["summarize", "--dry-run", "--workspace", str(workspace), "--transcript", str(source)]
+    )
+    assert result.exit_code == 2
+    assert "workspace already exists" in result.output
+    assert list(workspace.iterdir()) == []

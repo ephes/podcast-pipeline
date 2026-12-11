@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
-from typing import IO, Any, cast
+from typing import Any
 
 import pytest
 
@@ -14,6 +14,7 @@ from podcast_pipeline.entrypoints import draft_pipeline
 from podcast_pipeline.entrypoints.pick_web import _ServerContext
 from podcast_pipeline.review_loop_engine import ProtocolWrite
 from podcast_pipeline.review_loop_orchestrator import _write_protocol_files, run_review_loop_orchestrator
+from podcast_pipeline.transcript_chunker import ChunkerResourceError
 from podcast_pipeline.workspace_store import EpisodeWorkspaceStore
 from tests.session_support import SESSION_TOKEN
 
@@ -327,7 +328,7 @@ def test_transcript_unusable_or_self_source_preserves_current(tmp_path: Path, so
     elif source_kind == "directory":
         source.mkdir()
     if source_kind in {"missing", "directory"}:
-        with pytest.raises(OSError):
+        with pytest.raises(ChunkerResourceError):
             draft_pipeline._ingest_transcript(store=store, transcript=source)
     else:
         draft_pipeline._ingest_transcript(store=store, transcript=source)
@@ -345,29 +346,28 @@ def test_transcript_failure_before_invalidation_preserves_current(
     called = False
     if failure == "copy":
 
-        def fail_copy(src: IO[bytes], dst: IO[bytes]) -> None:
+        def fail_sync(fd: int) -> None:
             nonlocal called
             called = True
-            dst.write(b"partial")
-            raise OSError("injected copy failure")
+            raise OSError("injected staging failure")
 
-        monkeypatch.setattr(draft_pipeline.shutil, "copyfileobj", fail_copy)
+        monkeypatch.setattr(os, "fsync", fail_sync)
     elif failure == "unreadable":
-        original_open = Path.open
+        original_open = os.open
 
-        def fail_open(path: Path, *args: Any, **kwargs: Any) -> IO[Any]:
+        def fail_open(path: Path, *args: Any, **kwargs: Any) -> int:
             nonlocal called
             if path == source:
                 called = True
                 raise PermissionError("injected unreadable source")
-            return cast(IO[Any], original_open(path, *args, **kwargs))
+            return original_open(path, *args, **kwargs)
 
-        monkeypatch.setattr(Path, "open", fail_open)
+        monkeypatch.setattr(os, "open", fail_open)
     else:
         called = True
         store.layout.episode_yaml.write_text("- not a mapping\n")
         before[store.layout.episode_yaml] = store.layout.episode_yaml.read_bytes()
-    with pytest.raises((OSError, workspace_store.WorkspaceStoreError)):
+    with pytest.raises((OSError, ChunkerResourceError, workspace_store.WorkspaceStoreError)):
         draft_pipeline._ingest_transcript(store=store, transcript=source)
     assert called
     assert _snapshot(before) == before

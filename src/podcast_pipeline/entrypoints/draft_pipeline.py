@@ -15,8 +15,14 @@ from podcast_pipeline.entrypoints.draft_candidates import (
     run_draft_candidates,
 )
 from podcast_pipeline.entrypoints.summarize_demo import run_summarize_demo
+from podcast_pipeline.entrypoints.workspace_import import new_workspace
 from podcast_pipeline.summarization_stub import StubSummarizerConfig, load_complete_episode_summary
-from podcast_pipeline.transcript_chunker import ChunkerConfig, discover_complete_chunk_ids
+from podcast_pipeline.transcript_chunker import (
+    ChunkerConfig,
+    chunk_transcript_text,
+    discover_complete_chunk_ids,
+    read_transcript_source,
+)
 from podcast_pipeline.workspace_store import EpisodeWorkspaceStore, atomic_write_text
 
 
@@ -52,18 +58,22 @@ def _open_or_create_workspace(
     workspace: Path,
     episode_id: str,
     transcript: Path | None,
+    config: ChunkerConfig,
 ) -> EpisodeWorkspaceStore:
     """Open an existing workspace or create a new one."""
     if workspace.exists():
         store = EpisodeWorkspaceStore(workspace)
         typer.echo(f"Using existing workspace: {workspace}", err=True)
+        if transcript is not None:
+            _ingest_transcript(store=store, transcript=transcript, config=config)
     else:
         if transcript is None:
             typer.echo("--transcript is required when creating a new workspace", err=True)
             raise typer.Exit(code=2)
-        workspace.mkdir(parents=True, exist_ok=False)
+        with new_workspace(workspace) as staged:
+            staged.write_episode_yaml({"episode_id": episode_id})
+            _ingest_transcript(store=staged, transcript=transcript, config=config)
         store = EpisodeWorkspaceStore(workspace)
-        store.write_episode_yaml({"episode_id": episode_id})
         typer.echo(f"Created workspace: {workspace}", err=True)
     return store
 
@@ -97,7 +107,7 @@ def _clear_stale_artifacts_unlocked(store: EpisodeWorkspaceStore) -> None:
         typer.echo("Cleared stale summaries", err=True)
 
 
-def _ingest_transcript(*, store: EpisodeWorkspaceStore, transcript: Path) -> None:
+def _ingest_transcript(*, store: EpisodeWorkspaceStore, transcript: Path, config: ChunkerConfig | None = None) -> None:
     """Replace the workspace transcript and invalidate chunks and summaries.
 
     The source is copied completely into a sibling staging file before anything
@@ -111,24 +121,25 @@ def _ingest_transcript(*, store: EpisodeWorkspaceStore, transcript: Path) -> Non
     transcript_dest = transcript_dir / "transcript.txt"
     staged = transcript_dir / f".transcript.txt.{uuid.uuid4().hex}.tmp"
 
-    with transcript.open("rb") as source:
-        if transcript_dest.exists() and os.path.samestat(os.fstat(source.fileno()), transcript_dest.stat()):
-            typer.echo("Transcript is already the workspace transcript; nothing to ingest", err=True)
-            return
-        store.read_episode_yaml()  # fail on unusable metadata before changing anything
-        transcript_dir.mkdir(parents=True, exist_ok=True)
-        try:
-            with staged.open("xb") as target:
-                shutil.copyfileobj(source, target)
-                target.flush()
-                os.fsync(target.fileno())
-            if transcript_dest.exists():
-                shutil.copymode(transcript_dest, staged)
-            with store.publication_lock():
-                _clear_stale_artifacts_unlocked(store)
-                os.replace(staged, transcript_dest)
-        finally:
-            staged.unlink(missing_ok=True)
+    if transcript.exists() and transcript_dest.exists() and transcript.samefile(transcript_dest):
+        typer.echo("Transcript is already the workspace transcript; nothing to ingest", err=True)
+        return
+    text = read_transcript_source(transcript.resolve())
+    store.read_episode_yaml()
+    chunk_transcript_text(text, config=config or ChunkerConfig())
+    transcript_dir.mkdir(parents=True, exist_ok=True)
+    try:
+        with staged.open("xb") as target:
+            target.write(text.encode("utf-8"))
+            target.flush()
+            os.fsync(target.fileno())
+        if transcript_dest.exists():
+            shutil.copymode(transcript_dest, staged)
+        with store.publication_lock():
+            _clear_stale_artifacts_unlocked(store)
+            os.replace(staged, transcript_dest)
+    finally:
+        staged.unlink(missing_ok=True)
 
     with store.update_episode_yaml() as episode_yaml:
         inputs = episode_yaml.get("inputs")
@@ -277,14 +288,12 @@ def run_draft_pipeline(
         workspace=workspace,
         episode_id=episode_id,
         transcript=transcript,
+        config=chunker_config,
     )
 
     if hosts:
         with store.update_episode_yaml() as episode_yaml:
             episode_yaml["hosts"] = hosts
-
-    if transcript is not None:
-        _ingest_transcript(store=store, transcript=transcript)
 
     if imported is not None:
         _publish_chapters(store, imported[0])

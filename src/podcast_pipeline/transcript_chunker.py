@@ -98,7 +98,7 @@ def _admit(size: int, ceiling: int, name: str) -> None:
         raise ChunkerResourceError(f"Chunker {name} limit exceeded; reduce input or overlap and retry")
 
 
-def _read_source(path: Path, limits: ChunkerLimits) -> str:
+def read_transcript_source(path: Path, limits: ChunkerLimits = DEFAULT_LIMITS) -> str:
     try:
         return read_regular_utf8(path, max_bytes=limits.source_bytes)
     except (OSError, ValueError) as exc:
@@ -266,7 +266,7 @@ def write_transcript_chunks(
     """
     with EpisodeWorkspaceStore(layout.root).publication_lock():
         _recover_chunks(layout, limits)
-    transcript_text = _read_source(transcript_path, limits)
+    transcript_text = read_transcript_source(transcript_path, limits)
     source_digest = hashlib.sha256(transcript_text.encode("utf-8")).hexdigest()
     chunks = chunk_transcript_text(transcript_text, config=config, limits=limits)
 
@@ -450,7 +450,7 @@ def _validated_chunk_ids(
 ) -> list[int] | None:
     try:
         ids, files, source_digest = _read_chunk_manifest(directory, config=config, limits=limits)
-        source = _read_source(layout.transcript_path, limits)
+        source = read_transcript_source(layout.transcript_path, limits)
         if source_digest != hashlib.sha256(source.encode("utf-8")).hexdigest():
             return None
         for count, _ in enumerate(_TOKEN_RE.finditer(source), start=1):

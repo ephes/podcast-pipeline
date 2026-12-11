@@ -318,3 +318,7 @@ as well as a supported version and source identity. Changing any setting rebuild
 the complete-set publication path. The changed manifest digest invalidates the episode summary;
 all chunk summaries and the episode summary are regenerated before candidate calls, so no summary
 from the incompatible configuration reaches drafting. Unchanged configurations reuse completed summaries.
+
+### Retrying transcript imports
+
+When replacing a transcript with `podcast draft --transcript`, the CLI checks the incoming UTF-8 text against the chunker limits before clearing existing chunks and summaries. If it rejects the input, correct the source and rerun the same command. A new draft workspace is published after transcript import, and `podcast summarize --dry-run` publishes its new workspace after the stub summary is complete. An occupied summarize destination remains an error.
