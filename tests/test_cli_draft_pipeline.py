@@ -427,3 +427,31 @@ def test_resume_interrupted_asset_draft(tmp_path: Path, monkeypatch: pytest.Monk
         assert len(list(workspace.glob(f"copy/candidates/{kind}/*.json"))) == fake.candidates_per_asset
     assert selected.read_text().strip() == "My edited copy"
     assert store.layout.state_json.read_bytes() == state
+
+
+@pytest.mark.parametrize("existing", [True, False])
+def test_resume_without_pending_draft_leaves_inputs_intact(tmp_path: Path, existing: bool) -> None:
+    workspace = tmp_path / "workspace"
+    yaml_text = "episode_id: original\nhosts: [Original]\n"
+    if existing:
+        workspace.mkdir()
+        (workspace / "episode.yaml").write_text(yaml_text)
+    result = CliRunner().invoke(
+        app,
+        [
+            "draft",
+            "--resume",
+            "--workspace",
+            str(workspace),
+            "--host",
+            "Replacement",
+            "--transcript",
+            str(_fixture_dir() / "transcript.txt"),
+        ],
+    )
+    assert result.exit_code == 1 and "No interrupted candidate generation" in result.output, result.exception
+    if existing:
+        assert sorted(p.name for p in workspace.iterdir()) == ["episode.yaml"]
+        assert (workspace / "episode.yaml").read_text() == yaml_text
+    else:
+        assert not workspace.exists()

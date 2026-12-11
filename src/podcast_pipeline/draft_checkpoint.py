@@ -32,6 +32,13 @@ class DraftCheckpoint:
     directory: Path
     config: str
 
+    def start_fresh(self) -> None:
+        marker = self.directory / "pending"
+        marker.unlink(missing_ok=True)
+        for asset in AssetKind:
+            (self.directory / f"{asset.value}.json").unlink(missing_ok=True)
+        atomic_write_text(marker, "pending\n")
+
     def key(self, *inputs: object) -> str:
         data = json.dumps([1, self.config, *inputs], ensure_ascii=False)
         return hashlib.sha256(data.encode()).hexdigest()
@@ -64,6 +71,8 @@ class DraftCheckpoint:
 @contextmanager
 def draft_checkpoint(workspace: Path, *, config: str, resume: bool) -> Iterator[DraftCheckpoint]:
     directory = workspace / ".draft-candidates"
+    if resume and not directory.exists():
+        raise DraftCheckpointError("No interrupted candidate generation. Run draft without --resume.")
     directory.mkdir(mode=0o700, exist_ok=True)
     fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
@@ -72,14 +81,8 @@ def draft_checkpoint(workspace: Path, *, config: str, resume: bool) -> Iterator[
         except BlockingIOError:
             raise DraftCheckpointError("Candidate generation is already running for this workspace.") from None
         marker = directory / "pending"
-        if resume:
-            if not marker.is_file():
-                raise DraftCheckpointError("No interrupted candidate generation. Run draft without --resume.")
-        else:
-            marker.unlink(missing_ok=True)
-            for asset in AssetKind:
-                (directory / f"{asset.value}.json").unlink(missing_ok=True)
-            atomic_write_text(marker, "pending\n")
+        if resume and not marker.is_file():
+            raise DraftCheckpointError("No interrupted candidate generation. Run draft without --resume.")
         yield DraftCheckpoint(directory, config)
         marker.unlink()
         for asset in AssetKind:

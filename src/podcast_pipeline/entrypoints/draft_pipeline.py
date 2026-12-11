@@ -55,31 +55,6 @@ def _discover_chunk_ids(store: EpisodeWorkspaceStore, config: ChunkerConfig | No
     return discover_complete_chunk_ids(store.layout, config=config)
 
 
-def _open_or_create_workspace(
-    *,
-    workspace: Path,
-    episode_id: str,
-    transcript: Path | None,
-    config: ChunkerConfig,
-) -> EpisodeWorkspaceStore:
-    """Open an existing workspace or create a new one."""
-    if workspace.exists():
-        store = EpisodeWorkspaceStore(workspace)
-        typer.echo(f"Using existing workspace: {workspace}", err=True)
-        if transcript is not None:
-            _ingest_transcript(store=store, transcript=transcript, config=config)
-    else:
-        if transcript is None:
-            typer.echo("--transcript is required when creating a new workspace", err=True)
-            raise typer.Exit(code=2)
-        with new_workspace(workspace) as staged:
-            staged.write_episode_yaml({"episode_id": episode_id})
-            _ingest_transcript(store=staged, transcript=transcript, config=config)
-        store = EpisodeWorkspaceStore(workspace)
-        typer.echo(f"Created workspace: {workspace}", err=True)
-    return store
-
-
 def _clear_stale_artifacts(store: EpisodeWorkspaceStore) -> None:
     """Remove existing chunks and summaries so they are rebuilt from a new transcript."""
     with store.publication_lock():
@@ -160,7 +135,8 @@ def _run_llm_pipeline(
     timeout_seconds: float | None,
     resume: bool = False,
     hosts: list[str] | None = None,
-    chapters_lines: list[str] | None = None,
+    imported_chapters: tuple[str, list[str]] | None = None,
+    transcript: Path | None = None,
 ) -> None:
     """Run the real LLM-backed draft pipeline."""
     from podcast_pipeline.agent_cli_config import load_agent_cli_bundle, resolve_agent_timeout
@@ -171,13 +147,6 @@ def _run_llm_pipeline(
     from podcast_pipeline.summarization_llm import run_llm_summarization
     from podcast_pipeline.tag_assets import load_tag_settings
     from podcast_pipeline.transcript_chunker import write_transcript_chunks
-
-    if chapters_lines is None:
-        chapters_lines = load_workspace_chapters(store, fallback_if_missing=True)
-
-    # Fall back to episode.yaml hosts if CLI didn't provide them
-    if hosts is None:
-        hosts = store.read_episode_hosts()
 
     workspace = store.layout.root
 
@@ -194,6 +163,21 @@ def _run_llm_pipeline(
         [asdict(bundle.drafter), resolve_agent_timeout(timeout_seconds, bundle.drafter)], sort_keys=True
     )
     with draft_checkpoint(workspace, config=config, resume=resume) as checkpoint:
+        if transcript is not None:
+            _ingest_transcript(store=store, transcript=transcript, config=chunker_config)
+        if hosts:
+            with store.update_episode_yaml() as episode_yaml:
+                episode_yaml["hosts"] = hosts
+        else:
+            hosts = store.read_episode_hosts()
+        if imported_chapters is None:
+            chapters_lines = load_workspace_chapters(store, fallback_if_missing=True)
+        else:
+            _publish_chapters(store, imported_chapters[0])
+            chapters_lines = imported_chapters[1]
+        if not resume:
+            checkpoint.start_fresh()
+
         # Discover or create chunks
         chunk_ids = _discover_chunk_ids(store, chunker_config)
         if not chunk_ids:
@@ -296,23 +280,22 @@ def run_draft_pipeline(
         return
 
     # --- Real LLM pipeline ---
-    store = _open_or_create_workspace(
-        workspace=workspace,
-        episode_id=episode_id,
-        transcript=transcript,
-        config=chunker_config,
-    )
-
-    if hosts:
-        with store.update_episode_yaml() as episode_yaml:
-            episode_yaml["hosts"] = hosts
-
-    if imported is not None:
-        _publish_chapters(store, imported[0])
+    if not workspace.exists() and not resume:
+        if transcript is None:
+            typer.echo("--transcript is required when creating a new workspace", err=True)
+            raise typer.Exit(code=2)
+        with new_workspace(workspace) as staged:
+            staged.write_episode_yaml({"episode_id": episode_id})
+            _ingest_transcript(store=staged, transcript=transcript, config=chunker_config)
+        transcript = None
+        typer.echo(f"Created workspace: {workspace}", err=True)
+    else:
+        typer.echo(f"Using existing workspace: {workspace}", err=True)
 
     _run_llm_pipeline(
-        store=store,
-        chapters_lines=imported[1] if imported is not None else None,
+        store=EpisodeWorkspaceStore(workspace),
+        transcript=transcript,
+        imported_chapters=imported,
         candidates_per_asset=candidates_per_asset,
         chunker_config=chunker_config,
         timeout_seconds=timeout_seconds,
