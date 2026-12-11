@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- CLI and dashboard transcription now refuse to publish if the selected audio path changed during the run. Rerun transcription to use the new source.
+- CLI and dashboard transcription now refuse to publish if the selected audio path changed during the run or can no longer be confirmed (missing file, unreadable `episode.yaml`). Rerun transcription to use the current source.
 
 - A failed CLI or dashboard transcription preserves concurrent episode edits and the last successful draft or final publication, including chapter files, input paths and provenance.
 
