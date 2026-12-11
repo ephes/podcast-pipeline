@@ -135,6 +135,7 @@ def run_transcribe(
             mode=mode.value,
             command=command,
             rendered_args=args,
+            audio_file=audio_file,
             episode_yaml=episode_yaml,
         )
         if cache_dir is not None:
@@ -152,6 +153,7 @@ def _publish_canonical_transcription(
     mode: str,
     command: str,
     rendered_args: list[str],
+    audio_file: Path | None,
     episode_yaml: dict[str, Any],
 ) -> None:
     transcript_root = store.layout.transcript_dir
@@ -172,8 +174,30 @@ def _publish_canonical_transcription(
     if not text.strip():
         raise typer.BadParameter("Transcript output is empty")
     default_chapters = canonical_chapters if chapter_text is not None else None
+
+    def check_audio_source(current: dict[str, Any]) -> None:
+        if audio_file is None:
+            return
+        try:
+            selected = _resolve_audio_file(episode_yaml=current, workspace=store.layout.root)
+        except typer.BadParameter as exc:
+            raise typer.BadParameter(
+                f"Cannot confirm the transcription audio source. Check it and retry. {exc}"
+            ) from exc
+        if selected != audio_file:
+            raise typer.BadParameter(
+                f"Transcription audio source changed from {audio_file} to {selected}. Retry transcription."
+            )
+
     with store.update_episode_yaml(
-        preserve=[mode_transcript, mode_chapters, default_transcript, canonical_chapters, mode_dir / "provenance.json"]
+        precondition=check_audio_source,
+        preserve=[
+            mode_transcript,
+            mode_chapters,
+            default_transcript,
+            canonical_chapters,
+            mode_dir / "provenance.json",
+        ],
     ) as current:
         atomic_write_text(mode_transcript, text)
         atomic_write_text(default_transcript, text)

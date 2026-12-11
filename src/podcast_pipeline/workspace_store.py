@@ -527,7 +527,11 @@ class EpisodeWorkspaceStore:
 
     @contextmanager
     def update_episode_yaml(
-        self, *, create_if_missing: bool = False, preserve: list[Path] | None = None
+        self,
+        *,
+        create_if_missing: bool = False,
+        preserve: list[Path] | None = None,
+        precondition: Callable[[dict[str, Any]], None] | None = None,
     ) -> Iterator[dict[str, Any]]:
         """Update the latest YAML under lock, optionally rolling back it and related files together."""
         with self._state_lock():
@@ -537,6 +541,8 @@ class EpisodeWorkspaceStore:
                 if not create_if_missing:
                     raise
                 data = {}
+            if precondition is not None:
+                precondition(data)
             with (
                 preserve_files([self.layout.episode_yaml, *preserve])
                 if preserve is not None

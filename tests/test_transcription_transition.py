@@ -248,3 +248,50 @@ def test_builtin_transcriber_does_not_republish_stale_mode_chapters(
     assert not (store.layout.transcript_dir / "chapters.txt").exists()
     assert not (store.layout.transcript_dir / "draft/chapters.txt").exists()
     assert "chapters" not in store.read_episode_yaml()["inputs"]
+
+
+@pytest.mark.parametrize("use_mix", [False, True], ids=["explicit", "mix-track"])
+def test_changed_audio_refuses_publication_and_retry_uses_new_source(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, use_mix: bool
+) -> None:
+    store, _ = _setup(tmp_path, monkeypatch)
+    for name in ("A.wav", "B.wav", "stem.wav"):
+        (tmp_path / name).touch()
+
+    def select(data: dict[str, Any], name: str) -> None:
+        if use_mix:
+            data["tracks"] = [
+                {"track_id": "speaker", "path": "stem.wav"},
+                {"track_id": "master", "role": "mix", "path": name},
+            ]
+        else:
+            data["inputs"]["transcription_audio"] = name
+
+    with store.update_episode_yaml() as data:
+        select(data, "A.wav")
+    root = store.layout.transcript_dir
+    previous = {p: (p.stat().st_ino, p.read_bytes()) for p in root.rglob("*") if p.is_file()}
+    attempts = []
+
+    def transcriber(*, args: list[str], **kwargs: Any) -> None:
+        source = Path(args[-1]).name
+        attempts.append(source)
+        target = Path(args[args.index("--output-dir") + 1])
+        (target / "transcript.txt").write_text(source)
+        with store.update_episode_yaml() as data:
+            if source == "A.wav":
+                select(data, "B.wav")
+            else:
+                data["title"] = "Edited during retry"
+
+    monkeypatch.setattr(module, "_run_transcriber", transcriber)
+    args = ["transcribe", "--workspace", str(tmp_path), "--command", "synthetic-transcriber", "--arg", "{audio_file}"]
+    conflict = CliRunner().invoke(app, args)
+    assert conflict.exit_code != 0
+    assert "audio source changed" in conflict.output
+    assert {p: (p.stat().st_ino, p.read_bytes()) for p in previous} == previous
+    retry = CliRunner().invoke(app, args)
+    assert retry.exit_code == 0, retry.output
+    assert attempts == ["A.wav", "B.wav"]
+    assert (root / "transcript.txt").read_text() == "B.wav"
+    assert store.read_episode_yaml()["title"] == "Edited during retry"
