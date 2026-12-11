@@ -186,3 +186,16 @@ def test_composition_enter_does_not_submit(page: Page, key: dict[str, object], a
     page.locator(f"#{input_id}").press("Enter")
     page.wait_for_function("server.requests.some(r => r.path !== '/api/assets')")
     assert page.evaluate("server.requests.filter(r => r.path !== '/api/assets').length") == 1
+
+
+def test_stale_refresh_keeps_a_later_selection_of_another_asset(page: Page) -> None:
+    page.evaluate(
+        "window.before = JSON.parse(JSON.stringify(server.assets));"
+        "server.hold = '/api/assets'; reloadSavedSelection(assets[0])"
+    )
+    page.wait_for_function("server.pending.length === 1")
+    page.evaluate("server.hold = ''; handleSelect('shownotes','c2','d-c2')")
+    page.wait_for_function("assets[1].selected_candidate_id === 'c2' && !pendingChoices.has('shownotes')")
+    page.evaluate("server.pending[0].resolve(response(before))")
+    page.wait_for_function("!pendingChoices.has('description')")
+    assert page.evaluate("assets[1].selected_candidate_id") == "c2"

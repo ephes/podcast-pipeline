@@ -251,6 +251,8 @@ class _ServerContext:
         self.workspace_state: EpisodeWorkspace = workspace_state
         self.tag_settings, self.hosts = load_episode_tag_settings(store.layout.root)
         self.lock = threading.Lock()
+        # The (format, text) the last candidate selection of this process published.
+        self.last_selection: tuple[TextFormat, str] | None = None
         self.refining: set[str] = set()
         self.closing = False
 
@@ -386,6 +388,8 @@ class _ServerContext:
             selected_text=selected_text,
             expected_generation=generation,
         )
+        published = selected_text if selected_text.endswith("\n") else selected_text + "\n"
+        self.last_selection = (selected_format, published.replace("\r\n", "\n").replace("\r", "\n"))
         return None
 
     def select_custom_text(
@@ -621,7 +625,8 @@ class _PickWebHandler(BaseHTTPRequestHandler):
                     return
                 error = self.ctx.select_candidate(asset_id, candidate_id, displayed_digest)
                 if error is None:
-                    current = read_current_selection(self.ctx.store.layout, asset_id)
+                    # Describe exactly this write, not a later one by another picker.
+                    current = self.ctx.last_selection
                     saved_version = selection_version(self.ctx.workspace_state, asset_id, current)
         except CandidateSelectionChanged as exc:
             self._respond_json(409, {"error": str(exc)})
@@ -977,6 +982,9 @@ let assets = [];
 let activeAsset = null;
 // Unsaved custom-text drafts per asset: {text, basedOn}
 const drafts = {};
+// Bumped when this page applies an acknowledged write; a snapshot fetched before it is stale for that asset.
+const localWrites = {};
+function noteLocalWrite(assetId) { localWrites[assetId] = (localWrites[assetId] || 0) + 1; }
 // Assets with a refine request in flight
 const refining = new Set();
 const SINGLE_LINE_ASSETS = new Set(["slug", "title_detail", "title_seo", "subtitle_auphonic"]);
@@ -1017,8 +1025,13 @@ function post(path, body, deadlineMs = 30000) {
 }
 
 async function refreshAssets() {
+  const started = {...localWrites};
   const fresh = await exchange("/api/assets");
-  assets = fresh.map(a => Object.assign(assets.find(old => old.asset_id === a.asset_id) || {}, a));
+  assets = fresh.map(a => {
+    const old = assets.find(o => o.asset_id === a.asset_id);
+    if (old && (localWrites[a.asset_id] || 0) !== (started[a.asset_id] || 0)) return old;
+    return Object.assign(old || {}, a);
+  });
 }
 
 async function choose(assetId, operation) {
@@ -1195,6 +1208,7 @@ function updateTags(asset, compute) {
 
 async function saveTags(asset, tags) {
   const data = await post("/api/tags", {asset_id: asset.asset_id, tags});
+  noteLocalWrite(asset.asset_id);
   asset.selected_tags = data.tags;
   asset.selected_candidate_id = null;
   renderSidebar();
@@ -1412,6 +1426,7 @@ async function handleSaveCustom(assetId) {
       if (err.code === "selection_changed") currentDraft(asset).conflict = true;
       throw err;
     }
+    noteLocalWrite(assetId);
     asset.selection_version = data.selection_version;
     asset.selected_candidate_id = null;
     asset.custom_selected = true;
@@ -1432,8 +1447,8 @@ async function handleSelect(assetId, candidateId, candidateDigest) {
     const data = await post("/api/select", {asset_id: assetId, candidate_id: candidateId,
       candidate_digest: candidateDigest});
     const asset = assets.find(a => a.asset_id === assetId);
+    noteLocalWrite(assetId);
     if (asset) {
-      // Update only this asset: a full refresh could overwrite a newer save of another asset.
       Object.assign(asset, {selected_candidate_id: candidateId, custom_selected: false, has_selection: true,
         selected_text: data.selected_text, selection_version: data.selection_version});
       const draft = currentDraft(asset);

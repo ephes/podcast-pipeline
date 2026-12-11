@@ -661,6 +661,30 @@ def test_select_returns_the_version_of_the_saved_candidate(pick_server: _PickSer
     assert status == 200
 
 
+def test_select_version_describes_its_own_write(
+    pick_server: _PickServerTuple, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _, url, ctx, candidates = pick_server
+    original = ctx.select_candidate
+
+    def select_then_other_writer(*args: object, **kwargs: object) -> str | None:
+        error = original(*args, **kwargs)  # type: ignore[arg-type]
+        ctx.store.write_selected_text("description", TextFormat.markdown, "Written by another picker")
+        return error
+
+    monkeypatch.setattr(ctx, "select_candidate", select_then_other_writer)
+    candidate_id = str(candidates["description"][1].candidate_id)
+    status, data = _post_json(f"{url}/api/select", {"asset_id": "description", "candidate_id": candidate_id})
+    assert status == 200
+    assert data["selected_text"] == candidates["description"][1].content.rstrip("\n") + "\n"
+    assert data["selection_version"] != _assets_by_id(url)["description"]["selection_version"]
+    status, _ = _post_json(
+        f"{url}/api/select-custom",
+        {"asset_id": "description", "text": "Stale", "selection_version": data["selection_version"]},
+    )
+    assert status == 409
+
+
 def test_post_api_select_custom_validates_slug(tmp_path: Path) -> None:
     store = EpisodeWorkspaceStore(tmp_path)
     slug_candidate = Candidate(asset_id="slug", content="python-neuigkeiten")
