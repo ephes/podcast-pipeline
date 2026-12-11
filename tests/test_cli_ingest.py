@@ -8,6 +8,7 @@ import pytest
 import typer
 from typer.testing import CliRunner
 
+from podcast_pipeline.entrypoints import ingest as ingest_module
 from podcast_pipeline.entrypoints.cli import app
 from podcast_pipeline.entrypoints.ingest import run_ingest
 from podcast_pipeline.workspace_store import EpisodeWorkspaceStore
@@ -332,3 +333,17 @@ def test_reingest_requires_complete_scan_before_removing_tracks(
     assert "Removed: host_mic  .first/mic.wav" in preview.output
     assert runner.invoke(app, args).exit_code == 0
     assert store.read_episode_yaml()["tracks"] == saved[1:]
+
+
+@pytest.mark.parametrize(
+    ("pattern", "expected"),
+    [("*.wav", ["a.wav"]), ("*.wav/.", ["a.wav"]), ("**/*.wav/.", ["a.wav", "sub/b.wav"]), ("*.wav/", [])],
+)
+def test_collect_track_paths_matches_path_glob_normalization(
+    tmp_path: Path, pattern: str, expected: list[str]
+) -> None:
+    (tmp_path / "sub").mkdir()
+    (tmp_path / "a.wav").touch()
+    (tmp_path / "sub" / "b.wav").touch()
+    found = ingest_module._collect_track_paths(tmp_path, pattern)
+    assert [path.relative_to(tmp_path).as_posix() for path in found] == expected

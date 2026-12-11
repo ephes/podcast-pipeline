@@ -89,8 +89,8 @@ def _collect_track_paths(media_dir: Path, tracks_glob: str) -> list[Path]:
     pattern = Path(tracks_glob)
     if pattern.anchor:
         raise typer.BadParameter("tracks_glob must be relative to the media directory")
-    if tracks_glob.endswith(("/", "/.")) or not pattern.parts:
-        return []  # A directory-only match cannot be a track.
+    if tracks_glob.endswith("/") or not pattern.parts:
+        return []  # A directory-only match cannot be a track; a trailing "." is normalized away.
 
     parts = list(pattern.parts)
     if parts[-1] == "**":
