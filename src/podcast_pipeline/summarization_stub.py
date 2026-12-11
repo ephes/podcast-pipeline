@@ -214,6 +214,24 @@ def write_episode_summary_artifacts(
     episode_summary: EpisodeSummary,
     chunks_sha256: str | None = None,
 ) -> tuple[Path, Path, Path]:
+    files = episode_summary_artifact_files(layout=layout, episode_summary=episode_summary, chunks_sha256=chunks_sha256)
+    with preserve_files(list(files)):
+        for path, text in files.items():
+            atomic_write_text(path, text)
+    return (
+        layout.episode_summary_json_path(),
+        layout.episode_summary_markdown_path(),
+        layout.episode_summary_html_path(),
+    )
+
+
+def episode_summary_artifact_files(
+    *,
+    layout: EpisodeWorkspaceLayout,
+    episode_summary: EpisodeSummary,
+    chunks_sha256: str | None = None,
+) -> dict[Path, str]:
+    """Render the episode summary files in write order; the completion marker comes last."""
     json_path = layout.episode_summary_json_path()
     md_path = layout.episode_summary_markdown_path()
     html_path = layout.episode_summary_html_path()
@@ -243,12 +261,7 @@ def write_episode_summary_artifacts(
         "files": {json_path.name: json_digest, md_path.name: md_digest, html_path.name: html_digest},
     }
     json_path.parent.mkdir(parents=True, exist_ok=True)
-    with preserve_files([*files, marker]):
-        for path, text in files.items():
-            atomic_write_text(path, text)
-        atomic_write_text(marker, json.dumps(manifest, sort_keys=True) + "\n")
-
-    return json_path, md_path, html_path
+    return {**files, marker: json.dumps(manifest, sort_keys=True) + "\n"}
 
 
 _T_co = TypeVar("_T_co", covariant=True)

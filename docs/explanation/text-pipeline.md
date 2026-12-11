@@ -55,7 +55,9 @@ a refused transcript.
 ## LLM-backed summaries
 
 The default `podcast draft` flow uses `podcast_pipeline.summarization_llm`. It renders structured prompts for each
-chunk, validates each JSON response, writes chunk summaries, and then renders a roll-up prompt for the episode summary.
+chunk, validates each JSON response, and then renders a roll-up prompt for the episode summary. The chunk summaries
+stay in memory until the roll-up succeeds; they are written together with the episode summary only after the chunk
+manifest is rechecked under the workspace publication lock.
 The drafter CLI is selected from the workspace or global agent configuration.
 Chunk IDs must be unique. Duplicate IDs are rejected before reading sources or calling the
 drafter. Distinct IDs are summarized in the order supplied. Progress messages go to stderr.

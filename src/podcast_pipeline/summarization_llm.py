@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from contextlib import suppress
 
 import typer
@@ -16,7 +16,7 @@ from podcast_pipeline.prompting import (
     render_chunk_summary_prompt,
     render_episode_summary_prompt,
 )
-from podcast_pipeline.summarization_stub import write_episode_summary_artifacts
+from podcast_pipeline.summarization_stub import episode_summary_artifact_files
 from podcast_pipeline.transcript_chunker import CHUNK_MANIFEST_MAX_BYTES, ChunkSourceChangedError, parse_chunk_manifest
 from podcast_pipeline.workspace_store import (
     EpisodeWorkspaceLayout,
@@ -119,6 +119,7 @@ def _summarize_chunks(
     renderer: PromptRenderer,
     hosts: Sequence[str] | None,
     files: dict[str, str] | None = None,
+    source_changed: Callable[[], bool] | None = None,
 ) -> Iterator[ChunkSummary]:
     _admit_hosts(hosts)
 
@@ -131,6 +132,8 @@ def _summarize_chunks(
                 raise ChunkSourceChangedError(_CHUNKS_CHANGED) from exc
             raise SummarizationResourceError("Unusable chunk source: file missing or changed during read.") from exc
         except (OSError, ValueError) as exc:
+            if source_changed is not None and source_changed():
+                raise ChunkSourceChangedError(_CHUNKS_CHANGED) from exc
             raise SummarizationResourceError(
                 "Unusable chunk source: expected a readable regular UTF-8 file within the byte limit."
             ) from exc
@@ -214,7 +217,14 @@ def run_llm_summarization(
     if set(ids) != set(chunk_ids):
         raise ChunkSourceChangedError(_CHUNKS_CHANGED)
     digest = hashlib.sha256(raw.encode("utf-8")).hexdigest()
-    chunk_summaries = list(_summarize_chunks(layout, chunk_ids, runner, renderer, hosts, files))
+
+    def source_changed() -> bool:
+        try:
+            return sha256_regular_file(manifest_path, max_bytes=CHUNK_MANIFEST_MAX_BYTES) != digest
+        except (OSError, ValueError):
+            return True
+
+    chunk_summaries = list(_summarize_chunks(layout, chunk_ids, runner, renderer, hosts, files, source_changed))
 
     episode_summary = reduce_chunk_summaries_to_episode_summary_llm(
         chunk_summaries=chunk_summaries,
@@ -223,16 +233,18 @@ def run_llm_summarization(
         hosts=hosts,
     )
 
+    summary_files = episode_summary_artifact_files(
+        layout=layout, episode_summary=episode_summary, chunks_sha256=digest
+    )
+    chunk_paths = [layout.chunk_summary_json_path(item.chunk_id) for item in chunk_summaries]
     with store.publication_lock():
-        try:
-            current = sha256_regular_file(manifest_path, max_bytes=CHUNK_MANIFEST_MAX_BYTES)
-        except (OSError, ValueError) as exc:
-            raise ChunkSourceChangedError(_CHUNKS_CHANGED) from exc
-        if current != digest:
+        if source_changed():
             raise ChunkSourceChangedError(_CHUNKS_CHANGED)
-        with preserve_files([layout.chunk_summary_json_path(item.chunk_id) for item in chunk_summaries]):
+        # One rollback boundary: chunk summaries and the episode summary with its marker.
+        with preserve_files([*chunk_paths, *summary_files]):
             for summary in chunk_summaries:
                 _write_chunk_summary(layout, summary)
-            write_episode_summary_artifacts(layout=layout, episode_summary=episode_summary, chunks_sha256=digest)
+            for path, text in summary_files.items():
+                atomic_write_text(path, text)
 
     return episode_summary

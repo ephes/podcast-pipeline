@@ -280,3 +280,55 @@ def test_chunk_swapped_while_reading_reports_conflict(tmp_path: Path, monkeypatc
         )
     assert swapped and not runner.prompts
     assert not layout.summaries_dir.exists()
+
+
+def test_backup_cleanup_failure_keeps_one_summary_generation(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    layout = EpisodeWorkspaceLayout(root=tmp_path)
+    layout.transcript_dir.mkdir()
+    layout.transcript_path.write_text("original")
+    write_transcript_chunks(layout=layout, transcript_path=layout.transcript_path, config=ChunkerConfig())
+    renderer = PromptRenderer(default_prompt_registry())
+
+    def summarize(name: str) -> None:
+        runner = FakeDrafterRunner([{"summary_markdown": f"Chunk {name}"}, {"summary_markdown": f"Episode {name}"}])
+        run_llm_summarization(layout=layout, chunk_ids=[1], renderer=renderer, runner=runner)
+
+    summarize("old")
+    original_unlink = Path.unlink
+
+    def failing_unlink(self: Path, missing_ok: bool = False) -> None:
+        if self.name.startswith(".backup-"):
+            raise OSError("backup cleanup failed")
+        original_unlink(self, missing_ok=missing_ok)
+
+    monkeypatch.setattr(Path, "unlink", failing_unlink)
+    with pytest.raises(OSError, match="backup cleanup failed"):
+        summarize("new")
+    monkeypatch.setattr(Path, "unlink", original_unlink)
+    current = load_complete_episode_summary(layout)
+    chunk = json.loads(layout.chunk_summary_json_path(1).read_bytes())["summary_markdown"]
+    assert current is not None
+    assert (current.summary_markdown, chunk) == ("Episode new", "Chunk new")
+
+
+def test_unreadable_chunk_after_replacement_reports_conflict(tmp_path: Path) -> None:
+    layout = EpisodeWorkspaceLayout(root=tmp_path)
+    layout.transcript_dir.mkdir()
+    layout.transcript_path.write_text("first second")
+    config = ChunkerConfig(max_tokens=1, overlap_tokens=0)
+    write_transcript_chunks(layout=layout, transcript_path=layout.transcript_path, config=config)
+
+    class ReplacingRunner(FakeDrafterRunner):
+        def run(self, prompt_text: str) -> dict[str, Any]:
+            if not self.prompts:
+                layout.transcript_path.write_text("third fourth")
+                write_transcript_chunks(layout=layout, transcript_path=layout.transcript_path, config=config)
+                layout.transcript_chunk_text_path(2).write_bytes(b"x" * (256 * 1024 + 1))
+            return super().run(prompt_text)
+
+    runner = ReplacingRunner([{"summary_markdown": "Chunk 1"}])
+    with pytest.raises(ChunkSourceChangedError, match="Transcript chunks changed"):
+        run_llm_summarization(
+            layout=layout, chunk_ids=[1, 2], renderer=PromptRenderer(default_prompt_registry()), runner=runner
+        )
+    assert len(runner.prompts) == 1
