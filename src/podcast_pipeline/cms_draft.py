@@ -336,7 +336,7 @@ def _output_mp3(outputs: Path, basename: str, recorded: set[Path] | None) -> Aud
     _validate_output_basename(basename)
     preferred = outputs / f"{basename}.mp3"
     if recorded is not None:
-        mp3s = sorted(path for path in recorded if path.suffix.lower() == ".mp3")
+        mp3s = sorted(path for path in recorded if path.name.lower().endswith(".mp3"))
         # A case-insensitive volume (macOS default) resolves the preferred name to the recorded spelling.
         same_name = [path for path in mp3s if path.name.casefold() == preferred.name.casefold()]
         if preferred not in mp3s and len(same_name) == 1:

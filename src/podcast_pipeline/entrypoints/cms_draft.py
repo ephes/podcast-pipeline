@@ -3,7 +3,7 @@ from __future__ import annotations
 import fcntl
 import json
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
@@ -116,10 +116,18 @@ def run_cms_draft(*, workspace: Path, dry_run: bool, new_audio: bool = False, tr
                 )
             )
             return
-        # Holding the production lock keeps `podcast produce` from replacing the
-        # receipt-verified outputs between the plan and the last upload.
-        with _cms_lock(store), _produce_lock(store):
+        with _cms_lock(store), ExitStack() as production:
             config, plan = _load_plan(store, workspace)
+            if config.audio_file is None:
+                # Holding the production lock keeps `podcast produce` from replacing the
+                # receipt-verified outputs between the plan and the last upload.
+                try:
+                    production.enter_context(_produce_lock(store))
+                except OSError as exc:
+                    raise typer.BadParameter(
+                        f"Cannot take the production lock in {store.layout.auphonic_dir}: {exc}"
+                    ) from exc
+                config, plan = _load_plan(store, workspace)
             token = load_cms_token(config.token_env)
             with DjangoCastClient(config.base_url, token) as client:
                 run = _DraftRun(client, store, config, plan, _read_state(store, config), steps=[])

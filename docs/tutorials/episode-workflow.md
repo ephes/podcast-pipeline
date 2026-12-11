@@ -512,7 +512,9 @@ Re-running it updates the same draft instead of creating a second one:
 - The Audio is reused: an Audio uploaded by a run whose episode request then failed (stored in `cms/draft.json`
   until it is attached), else the draft's `podcast_audio`. The editor API cannot change an Audio, so its title,
   subtitle, chapter marks and file stay as uploaded. `--new-audio` uploads the file again as a new Audio and points
-  the draft at it; once the draft uses it, `cms-draft` says which old Audio to delete in Wagtail.
+  the draft at it; once the draft uses it, `cms-draft` says which old Audio to delete in Wagtail. After a new
+  `podcast produce`, run `cms-draft --new-audio`: a reused Audio keeps the MP3 of the earlier production, while
+  further formats always come from the current production.
 - Every run reads the Audio from the editor audio list (paged by number on the configured site) and checks what is
   still missing: further formats, diarization mode. The steps for them are listed again until they are done. The
   transcript of a new Audio stays pending in `cms/draft.json` until it is started or listed as a manual step, so a
@@ -523,7 +525,8 @@ the endpoint as soon as a django-cast release offers it, and until then lists th
 
 1. **Further audio formats.** There is no endpoint to add files to an existing Audio, so the M4A, Ogg Vorbis and Opus
    outputs of the same production must be added in the Wagtail audio editor; add exactly the printed file paths,
-   not other files that happen to lie next to the MP3. `cms-draft`
+   not other files that happen to lie next to the MP3. Finish these uploads (or keep copies of the printed files)
+   before running `podcast produce` again, which replaces the files at those paths. `cms-draft`
    asks `OPTIONS api/editor/media/audios/<id>/` whether `PATCH` is allowed; once it is, each format goes there as its
    own multipart request (field `m4a`/`oga`/`opus`).
 2. **Diarization mode.** Speaker labels need `transcript_diarization_mode` = Enabled on the Audio. The upload API

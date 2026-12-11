@@ -1450,3 +1450,28 @@ def test_live_draft_refuses_while_produce_holds_the_workspace(
     with _produce_lock(EpisodeWorkspaceStore(workspace)), pytest.raises(typer.BadParameter, match="retry"):
         _run(workspace)
     assert not fake.requests
+
+
+def test_explicit_audio_file_does_not_need_the_production_lock(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fake: FakeCast
+) -> None:
+    from podcast_pipeline.entrypoints.produce import _produce_lock
+    from podcast_pipeline.workspace_store import EpisodeWorkspaceStore
+
+    workspace = _workspace(tmp_path)
+    _set_episode_yaml(workspace, cms={"audio_file": "auphonic/outputs/pp_73.mp3"})
+    _config(tmp_path, monkeypatch)
+    _all_endpoints(fake)
+    with _produce_lock(EpisodeWorkspaceStore(workspace)):
+        _run(workspace)
+    assert fake.audios
+
+
+def test_receipt_recognises_a_file_named_only_by_its_mp3_suffix(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    workspace = _workspace(tmp_path, extra_formats=False)
+    outputs = workspace / "auphonic/outputs"
+    (outputs / ".mp3").write_bytes(b"mp3")
+    _production_history(workspace, _finished_record({"auphonic/outputs/.mp3": 3}))
+    assert _plan(tmp_path, monkeypatch, workspace).audio.file.path == outputs / ".mp3"
