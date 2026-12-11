@@ -8,7 +8,7 @@ import subprocess
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from pathlib import Path
-from threading import Event
+from threading import Event, Thread
 from typing import Any
 
 import pytest
@@ -1225,3 +1225,40 @@ def test_failed_draft_preserves_concurrent_commit(
         for pointer, output in [(name, f"default_{name}"), (f"{name}_{mode}", f"mode_{name}")]:
             assert inputs[pointer] == receipt["outputs"][output]
             assert (tmp_path / inputs[pointer]).read_text() == content
+
+
+def test_staged_chapters_must_be_a_regular_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    store = EpisodeWorkspaceStore(tmp_path)
+    store.write_episode_yaml({"episode_id": "synthetic"})
+    fifos: list[Path] = []
+
+    def write_fifo_chapters(*, args: list[str], **kwargs: Any) -> None:
+        target = Path(args[args.index("--output-dir") + 1])
+        (target / "transcript.txt").write_text("spoken text")
+        os.mkfifo(target / "chapters.txt")
+        fifos.append(target / "chapters.txt")
+
+    monkeypatch.setattr(transcribe, "_run_transcriber", write_fifo_chapters)
+    errors: list[BaseException] = []
+
+    def run() -> None:
+        try:
+            _run_mode(store, transcribe.TranscriptionMode.draft)
+        except BaseException as exc:  # pragma: no cover - surfaced below
+            errors.append(exc)
+
+    worker = Thread(target=run, daemon=True)
+    worker.start()
+    worker.join(5)
+    if worker.is_alive():
+        # Release the blocked reader before failing so the test run does not hang.
+        with open(fifos[0], "w"):
+            pass
+        worker.join(5)
+        pytest.fail("publication blocked on a FIFO chapters output")
+    assert not errors
+
+    root = store.layout.transcript_dir
+    assert (root / "transcript.txt").read_text() == "spoken text"
+    assert not (root / "chapters.txt").exists()
+    assert "chapters" not in store.read_episode_yaml()["inputs"]

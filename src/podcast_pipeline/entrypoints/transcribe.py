@@ -100,7 +100,9 @@ def run_transcribe(
 
     # podcast-transcript reuses and prunes a shared audio cache within each mode.
     cache_lock = _mode_cache_lock(mode_dir) if _uses_podcast_transcript(command) else nullcontext()
-    with TemporaryDirectory(prefix=".transcribe-", dir=mode_dir) as staging, cache_lock:
+    # Cleanup must not turn an already committed publication into a reported failure.
+    staging_dir = TemporaryDirectory(prefix=".transcribe-", dir=mode_dir, ignore_cleanup_errors=True)
+    with staging_dir as staging, cache_lock:
         staged = Path(staging)
         audio_file, args = _prepare_transcriber_invocation(
             command=command,
@@ -164,7 +166,7 @@ def _publish_canonical_transcription(
         raise typer.BadParameter(f"Missing transcript output at {staged_transcript}")
     try:
         text = staged_transcript.read_bytes().decode("utf-8")
-        chapter_text = staged_chapters.read_bytes().decode("utf-8") if staged_chapters.exists() else None
+        chapter_text = staged_chapters.read_bytes().decode("utf-8") if staged_chapters.is_file() else None
     except UnicodeError as exc:
         raise typer.BadParameter("Transcript and chapter output must be UTF-8 text") from exc
     if not text.strip():
@@ -204,7 +206,9 @@ def _publish_canonical_transcription(
 
 @contextmanager
 def _mode_cache_lock(mode_dir: Path) -> Iterator[None]:
-    fd = os.open(mode_dir, os.O_RDONLY)
+    # A dedicated lock file never shares an inode with the workspace state lock,
+    # even when the mode directory resolves to the workspace root.
+    fd = os.open(mode_dir / ".transcribe-cache.lock", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
     try:
         fcntl.flock(fd, fcntl.LOCK_EX)
         yield
