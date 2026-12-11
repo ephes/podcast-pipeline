@@ -347,7 +347,7 @@ def test_cli_review_reports_oversized_context_without_traceback(
     assert not (workspace / "copy" / "protocol").exists()
 
 
-@pytest.mark.parametrize("change", ["none", "prompt", "drafter", "count", "fresh"])
+@pytest.mark.parametrize("change", ["none", "timeout", "prompt", "drafter", "count", "fresh"])
 def test_resume_interrupted_asset_draft(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, change: str) -> None:
     from typing import Any
 
@@ -405,6 +405,8 @@ def test_resume_interrupted_asset_draft(tmp_path: Path, monkeypatch: pytest.Monk
         args[-1] = "2"
         fake.candidates_per_asset = 2
     retry = args if change == "fresh" else [*args, "--resume"]
+    if change == "timeout":
+        retry = [*retry, "--timeout", "1234"]
     # Interrupt publication after the first candidate has reached the picker.
     publish = store.write_candidate
 
@@ -416,7 +418,7 @@ def test_resume_interrupted_asset_draft(tmp_path: Path, monkeypatch: pytest.Monk
         patch.setattr(EpisodeWorkspaceStore, "write_candidate", interrupted)
         partial = cli.invoke(app, retry)
         assert isinstance(partial.exception, OSError)
-    expected = {"none": [kinds[-1]], "prompt": ["description", kinds[-1]]}.get(change, kinds)
+    expected = {"none": [kinds[-1]], "timeout": [kinds[-1]], "prompt": ["description", kinds[-1]]}.get(change, kinds)
     assert calls == expected
     [published] = workspace.glob("copy/candidates/*/*.json")
     calls.clear()

@@ -5,7 +5,6 @@ import os
 import shutil
 import stat
 import uuid
-from dataclasses import asdict
 from pathlib import Path
 
 import typer
@@ -139,7 +138,7 @@ def _run_llm_pipeline(
     transcript: Path | None = None,
 ) -> None:
     """Run the real LLM-backed draft pipeline."""
-    from podcast_pipeline.agent_cli_config import load_agent_cli_bundle, resolve_agent_timeout
+    from podcast_pipeline.agent_cli_config import load_agent_cli_bundle
     from podcast_pipeline.asset_candidates_llm import generate_draft_candidates_llm
     from podcast_pipeline.draft_checkpoint import draft_checkpoint
     from podcast_pipeline.drafter_runner import DrafterCliRunner
@@ -159,9 +158,9 @@ def _run_llm_pipeline(
         cwd=str(workspace),
     )
 
-    config = json.dumps(
-        [asdict(bundle.drafter), resolve_agent_timeout(timeout_seconds, bundle.drafter)], sort_keys=True
-    )
+    # Only settings that shape the model output bind a checkpoint; a longer timeout on retry keeps completed sets.
+    drafter = bundle.drafter
+    config = json.dumps([drafter.command, list(drafter.args), drafter.kind])
     with draft_checkpoint(workspace, config=config, resume=resume) as checkpoint:
         if transcript is not None:
             _ingest_transcript(store=store, transcript=transcript, config=chunker_config)

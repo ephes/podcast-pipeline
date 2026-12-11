@@ -104,7 +104,7 @@ podcast draft --workspace ./workspaces/ep_068 --candidates 3 --resume
 
 The workspace keeps validated sets in `.draft-candidates/` until publication finishes. The picker receives
 candidates after all asset types have returned complete sets. A retry reuses each matching rendered prompt,
-count and drafter configuration, including the effective timeout. Changes to tag filters also regenerate the
+count and drafter command (command, arguments and kind). A different `--timeout` keeps completed sets. Changes to tag filters also regenerate the
 affected tag sets. Retrying interrupted publication preserves candidate IDs and existing manual selections.
 Omit `--resume` to discard pending work and generate a fresh set for every asset.
 
