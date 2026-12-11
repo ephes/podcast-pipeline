@@ -918,9 +918,9 @@ Run `podcast produce` to finish an incomplete download or restore missing or res
 `cms-draft` (also with `cms.audio_file`) takes the workspace's production lock (`auphonic/.produce.lock`, so
 `auphonic/` must be writable) before it reads its inputs: it refuses to start while `podcast produce` runs, and
 `podcast produce` refuses to start until the draft run has finished its uploads. `cms/draft.json` records which
-download an uploaded Audio came from (`audio_generation`). Further formats are added or listed only for an Audio
-from the current download; a reused Audio from an earlier (or unrecorded) download gets a step to run
-`cms-draft --new-audio` instead. A byte count
+download and MP3 an uploaded Audio came from (`audio_generation`). Further formats are added or listed only for an Audio
+from the current download and MP3; a reused Audio from an earlier (or unrecorded) download or MP3 gets a step to
+run `cms-draft --new-audio` instead, also when the new download has no further formats. A byte count
 cannot detect a same-size edit. Workspaces without production history entries, including older workspaces
 with only a production UUID, retain directory discovery. An explicit `cms.audio_file` selects that file
 and discovers sibling formats in its directory independently of the production history.

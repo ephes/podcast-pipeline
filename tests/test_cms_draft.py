@@ -1479,7 +1479,7 @@ def test_formats_join_only_an_audio_from_the_current_download(
     _all_endpoints(fake)
     _run(workspace)
     state = json.loads((workspace / "cms/draft.json").read_text(encoding="utf-8"))
-    assert state["audio_generation"] == "latest@2026-12-10 12:00:00+00:00"
+    assert state["audio_generation"] == "latest@2026-12-10 12:00:00+00:00:auphonic/outputs/pp_73.mp3"
 
     # A later production must not add its formats to the Audio uploaded from the first one.
     (outputs / "fresh.mp3").write_bytes(b"fresh mp3")
@@ -1505,3 +1505,32 @@ def test_receipt_recognises_a_file_named_only_by_its_mp3_suffix(
     (outputs / ".mp3").write_bytes(b"mp3")
     _production_history(workspace, _finished_record({"auphonic/outputs/.mp3": 3}))
     assert _plan(tmp_path, monkeypatch, workspace).audio.file.path == outputs / ".mp3"
+
+
+@pytest.mark.parametrize("change", ["basename", "mp3-only"])
+def test_reused_audio_from_another_mp3_gets_the_new_audio_step(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fake: FakeCast, capsys: pytest.CaptureFixture[str], change: str
+) -> None:
+    workspace = _workspace(tmp_path, extra_formats=False)
+    outputs = workspace / "auphonic/outputs"
+    (outputs / "alternate.mp3").write_bytes(b"alt")
+    (outputs / "alternate.m4a").write_bytes(b"m4a")
+    receipt = {"auphonic/outputs/pp_73.mp3": 12}
+    receipt |= {"auphonic/outputs/alternate.mp3": 3, "auphonic/outputs/alternate.m4a": 3}
+    _production_history(workspace, _finished_record(receipt))
+    _config(tmp_path, monkeypatch)
+    _all_endpoints(fake)
+    _run(workspace)
+    if change == "basename":
+        # Same download, another MP3 of it: its formats must not join the Audio of pp_73.mp3.
+        _set_episode_yaml(workspace, auphonic={"output_basename": "alternate"})
+    else:
+        # A new MP3-only download: the draft would otherwise keep playing the old MP3 silently.
+        _production_history(
+            workspace,
+            {**_finished_record({"auphonic/outputs/pp_73.mp3": 12}), "outputs_downloaded_at": "2026-12-11T12:00:00Z"},
+        )
+    capsys.readouterr()
+    _run(workspace)
+    assert fake.audios[83].get("added", []) == []
+    assert "run `podcast cms-draft --new-audio`" in capsys.readouterr().out

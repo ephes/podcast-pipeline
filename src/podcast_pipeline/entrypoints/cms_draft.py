@@ -416,15 +416,16 @@ def _podcast_audio_id(episode: dict[str, Any] | None) -> int | None:
 def _add_missing_formats(run: _DraftRun, audio_id: int, audio: dict[str, Any] | None) -> None:
     """Add the further formats the Audio confirmably lacks; list a check when its files cannot be read."""
     extra = run.plan.extra_audio_files
-    if not extra:
-        return
     generation = run.plan.audio_generation
     if generation is not None and (run.state.audio_id != audio_id or run.state.audio_generation != generation):
-        # Formats of the current download must not join an MP3 from another (or an unknown) download.
+        # Formats of the current download must not join an MP3 from another (or an unknown) download,
+        # and even without further formats the draft still plays the older MP3.
         run.steps.append(
-            f"Audio {audio_id} was not uploaded from the current Auphonic download, so no further formats were "
-            "added to it; run `podcast cms-draft --new-audio` to upload the current MP3 and its formats."
+            f"Audio {audio_id} was not uploaded from the current Auphonic download and MP3, so no further formats "
+            "were added to it; run `podcast cms-draft --new-audio` to upload the current MP3 and its formats."
         )
+        return
+    if not extra:
         return
     if audio is None:
         # Uploading blindly could replace files that are already there.

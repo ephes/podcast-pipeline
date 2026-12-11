@@ -321,6 +321,7 @@ def _resolve_audio_files(
     outputs = layout.auphonic_outputs_dir
     recorded: set[Path] | None = None
     generation: str | None = None
+    current = None
     if state is not None and state.auphonic_productions:
         current = current_record(state)
         if current is None or current.outputs_downloaded_at is None or not current.output_receipt:
@@ -328,12 +329,15 @@ def _resolve_audio_files(
         if problem := local_output_problem(layout, current.output_receipt):
             raise CmsConfigError(problem)
         recorded = {layout.root / relative for relative in current.output_receipt}
-        generation = f"{current.uuid}@{current.outputs_downloaded_at}"
     basename = _output_basename(episode_yaml) or layout.root.name
     primary = _output_mp3(outputs, basename, recorded)
     extras = _extra_audio_files(primary, recorded)
     for item in (primary, *extras):
         _contained_output(item.path, outputs)
+    if recorded is not None and current is not None:
+        # The download and the MP3 chosen from it: either changing means another Audio.
+        mp3 = primary.path.relative_to(layout.root).as_posix()
+        generation = f"{current.uuid}@{current.outputs_downloaded_at}:{mp3}"
     return primary, extras, generation
 
 
