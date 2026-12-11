@@ -2,26 +2,39 @@ from __future__ import annotations
 
 import os
 import shutil
+import stat
 import uuid
 from pathlib import Path
 
 import typer
 
 from podcast_pipeline.asset_candidates_stub import validate_candidate_count
-from podcast_pipeline.entrypoints.draft_candidates import run_draft_candidates
+from podcast_pipeline.entrypoints.draft_candidates import (
+    load_workspace_chapters,
+    read_chapter_import,
+    run_draft_candidates,
+)
 from podcast_pipeline.entrypoints.summarize_demo import run_summarize_demo
 from podcast_pipeline.summarization_stub import StubSummarizerConfig, load_complete_episode_summary
 from podcast_pipeline.transcript_chunker import ChunkerConfig, discover_complete_chunk_ids
-from podcast_pipeline.workspace_store import EpisodeWorkspaceStore
+from podcast_pipeline.workspace_store import EpisodeWorkspaceStore, atomic_write_text
 
 
-def _copy_chapters_into_workspace(*, workspace: Path, chapters: Path) -> None:
-    store = EpisodeWorkspaceStore(workspace)
+def _publish_chapters(store: EpisodeWorkspaceStore, text: str) -> None:
     chapters_path = store.layout.transcript_dir / "chapters.txt"
-    chapters_path.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copyfile(chapters, chapters_path)
 
-    with store.update_episode_yaml() as episode_yaml:
+    def check_destination(_data: object) -> None:
+        if chapters_path.parent.is_symlink():
+            raise typer.BadParameter("Chapter destination directory must not be a symlink")
+        try:
+            mode = chapters_path.lstat().st_mode
+        except FileNotFoundError:
+            return
+        if not stat.S_ISREG(mode):
+            raise typer.BadParameter("Chapter destination must be a regular file")
+
+    with store.update_episode_yaml(preserve=[chapters_path], precondition=check_destination) as episode_yaml:
+        atomic_write_text(chapters_path, text)
         inputs = episode_yaml.get("inputs")
         if not isinstance(inputs, dict):
             inputs = {}
@@ -32,28 +45,6 @@ def _copy_chapters_into_workspace(*, workspace: Path, chapters: Path) -> None:
 
 def _discover_chunk_ids(store: EpisodeWorkspaceStore, config: ChunkerConfig | None = None) -> list[int]:
     return discover_complete_chunk_ids(store.layout, config=config)
-
-
-def _load_chapters_lines(store: EpisodeWorkspaceStore) -> list[str]:
-    """Load chapter lines from workspace (episode.yaml inputs or fallback)."""
-    episode_yaml = store.read_episode_yaml()
-    raw_inputs = episode_yaml.get("inputs")
-    if isinstance(raw_inputs, dict):
-        raw_chapters = raw_inputs.get("chapters")
-        if isinstance(raw_chapters, str):
-            candidate = store.layout.root / raw_chapters
-            if candidate.exists() and candidate.is_file():
-                return _non_empty_lines(candidate.read_text(encoding="utf-8"))
-
-    fallback = store.layout.transcript_dir / "chapters.txt"
-    if fallback.exists() and fallback.is_file():
-        return _non_empty_lines(fallback.read_text(encoding="utf-8"))
-
-    return []
-
-
-def _non_empty_lines(text: str) -> list[str]:
-    return [stripped for line in text.splitlines() if (stripped := line.strip())]
 
 
 def _open_or_create_workspace(
@@ -155,6 +146,7 @@ def _run_llm_pipeline(
     chunker_config: ChunkerConfig,
     timeout_seconds: float | None,
     hosts: list[str] | None = None,
+    chapters_lines: list[str] | None = None,
 ) -> None:
     """Run the real LLM-backed draft pipeline."""
     from podcast_pipeline.agent_cli_config import load_agent_cli_bundle
@@ -164,6 +156,9 @@ def _run_llm_pipeline(
     from podcast_pipeline.summarization_llm import run_llm_summarization
     from podcast_pipeline.tag_assets import load_tag_settings
     from podcast_pipeline.transcript_chunker import write_transcript_chunks
+
+    if chapters_lines is None:
+        chapters_lines = load_workspace_chapters(store, fallback_if_missing=True)
 
     # Fall back to episode.yaml hosts if CLI didn't provide them
     if hosts is None:
@@ -212,7 +207,6 @@ def _run_llm_pipeline(
 
     # Generate candidates
     typer.echo("Generating asset candidates...", err=True)
-    chapters_lines = _load_chapters_lines(store)
     assets = generate_draft_candidates_llm(
         episode_summary=episode_summary,
         chapters=chapters_lines,
@@ -248,6 +242,7 @@ def run_draft_pipeline(
     hosts: list[str] | None = None,
 ) -> None:
     validate_candidate_count(candidates_per_asset)
+    imported = read_chapter_import(chapters) if chapters is not None else None
     if dry_run:
         if transcript is None:
             typer.echo("--transcript is required for --dry-run", err=True)
@@ -261,17 +256,18 @@ def run_draft_pipeline(
             summarizer_config=summarizer_config,
         )
 
+        dry_store = EpisodeWorkspaceStore(workspace)
         if hosts:
-            dry_store = EpisodeWorkspaceStore(workspace)
             with dry_store.update_episode_yaml() as episode_yaml:
                 episode_yaml["hosts"] = hosts
 
-        if chapters is not None:
-            _copy_chapters_into_workspace(workspace=workspace, chapters=chapters)
+        if imported is not None:
+            _publish_chapters(dry_store, imported[0])
 
         run_draft_candidates(
             workspace=workspace,
             chapters=None,
+            chapters_lines=imported[1] if imported is not None else None,
             candidates_per_asset=candidates_per_asset,
         )
         return
@@ -290,11 +286,12 @@ def run_draft_pipeline(
     if transcript is not None:
         _ingest_transcript(store=store, transcript=transcript)
 
-    if chapters is not None:
-        _copy_chapters_into_workspace(workspace=workspace, chapters=chapters)
+    if imported is not None:
+        _publish_chapters(store, imported[0])
 
     _run_llm_pipeline(
         store=store,
+        chapters_lines=imported[1] if imported is not None else None,
         candidates_per_asset=candidates_per_asset,
         chunker_config=chunker_config,
         timeout_seconds=timeout_seconds,

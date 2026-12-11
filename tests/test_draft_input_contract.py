@@ -89,7 +89,7 @@ def test_admitted_workspace_and_operator_inputs(tmp_path: Path) -> None:
     store.layout.episode_yaml.write_text(
         yaml.safe_dump({"episode_id": "synthetic", "inputs": {"chapters": "local.txt"}})
     )
-    assert draft_candidates._load_chapters(store=store, chapters=None) == ["00:00 Synthetic chapter"]
+    assert draft_candidates.load_workspace_chapters(store) == ["00:00 Synthetic chapter"]
     assert draft_demo._read_input_text(store, "chapters") == "00:00 Synthetic chapter\n"
 
 

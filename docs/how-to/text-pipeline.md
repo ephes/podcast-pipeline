@@ -101,6 +101,14 @@ canonical chapter file while retaining other modes' files and pointers. This ret
 imported chapters from `draft --chapters`: canonical chapters always accompany the latest transcript, so pass
 `--chapters` again on the next draft if the same source chapters should be reused.
 
+Both draft modes accept a regular UTF-8 chapter file of up to 1 MiB and 200 physical lines,
+including blank lines. Drafting uses the validated lines for the whole run. An explicit import
+stores the original text at `transcript/chapters.txt` and sets `inputs.chapters` in the same
+locked update. If validation or saving fails, the previous chapter file and reference remain usable.
+Without an import, a live draft reads the configured chapters, falls back to the canonical file
+if the configured file is missing, and can proceed without chapters if both are absent.
+
+
 Draft chunk manifests bind the canonical transcript bytes, so changing those bytes invalidates reuse of
 chunks and their episode summary. The next draft rebuilds them; identical transcription output keeps the
 completed caches. Failed publication preserves the old canonical source and its usable caches. These
