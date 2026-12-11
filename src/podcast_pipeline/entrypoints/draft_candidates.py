@@ -34,10 +34,12 @@ def read_chapter_import(chapters: Path) -> tuple[str, list[str]]:
 
 
 def load_workspace_chapters(store: EpisodeWorkspaceStore, *, fallback_if_missing: bool = False) -> list[str]:
+    from podcast_pipeline.dashboard_context import MAX_EPISODE_METADATA_BYTES
+
     default = "transcript/chapters.txt"
     with store.publication_lock():
         try:
-            raw_inputs = store.read_episode_yaml().get("inputs")
+            raw_inputs = store.read_episode_yaml(max_bytes=MAX_EPISODE_METADATA_BYTES).get("inputs")
         except (OSError, ValueError):
             raise typer.BadParameter("Invalid chapters: cannot read episode.yaml") from None
         reference = raw_inputs.get("chapters") if isinstance(raw_inputs, dict) else None

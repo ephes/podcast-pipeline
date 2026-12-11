@@ -504,7 +504,11 @@ def test_regeneration_reads_chapters_only_outside_a_chapter_publication(tmp_path
         reader.start()
         reader.join(timeout=0.3)
         assert reader.is_alive()  # waits for the publication to finish
-        chapters.write_text("New chapter\n", encoding="utf-8")
+        (chapters.parent / "edited.txt").write_text("New chapter\n", encoding="utf-8")
+        # The lock is not reentrant, so rewrite the YAML directly as the publisher would under it.
+        store.layout.episode_yaml.write_text(
+            "episode_id: synthetic\ninputs:\n  chapters: transcript/edited.txt\n", encoding="utf-8"
+        )
     reader.join(timeout=10)
 
     assert loaded == [["New chapter"]]

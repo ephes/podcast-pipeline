@@ -169,6 +169,7 @@ def _load_workspace_context(
     workspace: Path,
 ) -> tuple[EpisodeSummary, list[str], Sequence[str] | None]:
     """Load episode summary, chapters, and hosts from a workspace."""
+    from podcast_pipeline.dashboard_context import MAX_EPISODE_METADATA_BYTES
     from podcast_pipeline.workspace_store import EpisodeWorkspaceStore
 
     store = EpisodeWorkspaceStore(workspace)
@@ -183,7 +184,7 @@ def _load_workspace_context(
 
     # Read the reference and its file together, as draft --chapters publishes both under this lock.
     with store.publication_lock():
-        episode_yaml = store.read_episode_yaml()
+        episode_yaml = store.read_episode_yaml(max_bytes=MAX_EPISODE_METADATA_BYTES)
         chapters: list[str] = []
         raw_inputs = episode_yaml.get("inputs")
         if isinstance(raw_inputs, dict):

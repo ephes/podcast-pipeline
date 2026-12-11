@@ -70,9 +70,10 @@ with the same inputs to complete the batch and reuse the confirmed candidates.
 
 ## 4. (Optional) Add chapters
 
-Chapters are used when generating assets. `podcast draft` uses the first of these sources that exists:
+Chapters are used when generating assets. With `--chapters /path/to/chapters.txt`, `podcast draft` imports
+that file as `transcript/chapters.txt` and uses it; a missing or invalid file stops the command. Without
+`--chapters`, the draft uses the first of these workspace sources that exists:
 
-- `--chapters /path/to/chapters.txt` on the draft command (imported as `transcript/chapters.txt`).
 - `inputs.chapters` in `episode.yaml`: a workspace-relative path such as `transcript/chapters.txt` to an
   existing regular file. Absolute paths, `..` components and any symlink component are rejected before
   the agent starts.
