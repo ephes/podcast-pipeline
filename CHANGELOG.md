@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Draft and dashboard LLM summarization discard results if the transcript chunks change during a run. A completed summary for the replacement transcript stays available.
+
 - CLI and dashboard transcription now refuse to publish if the selected audio path changed during the run or can no longer be confirmed (missing file, unreadable `episode.yaml`). Rerun transcription to use the current source.
 
 - Reaper ingest and its preview report unreadable media directories and preserve the saved tracks on an incomplete scan.

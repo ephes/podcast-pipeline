@@ -36,6 +36,7 @@ def _snapshot(directory: Path) -> dict[str, bytes]:
 @pytest.mark.parametrize("identity", [None, 1, 999])
 def test_llm_request_identity_never_reaches_reduction(tmp_path: Path, identity: int | None) -> None:
     store = _store(tmp_path)
+    store.layout.transcript_path.write_text("one chunk")
     _chunk(store)
     response: dict[str, Any] = {"summary_markdown": "synthetic chunk"}
     if identity is not None:

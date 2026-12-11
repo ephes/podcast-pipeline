@@ -212,6 +212,7 @@ def write_episode_summary_artifacts(
     *,
     layout: EpisodeWorkspaceLayout,
     episode_summary: EpisodeSummary,
+    chunks_sha256: str | None = None,
 ) -> tuple[Path, Path, Path]:
     json_path = layout.episode_summary_json_path()
     md_path = layout.episode_summary_markdown_path()
@@ -234,9 +235,11 @@ def write_episode_summary_artifacts(
     files = {json_path: dumped, md_path: md_text, html_path: html_text}
     marker = layout.episode_summary_dir / "complete.json"
     chunk_manifest = layout.transcript_chunks_dir / "complete.json"
+    if chunks_sha256 is None and chunk_manifest.exists():
+        chunks_sha256 = sha256_regular_file(chunk_manifest, max_bytes=CHUNK_MANIFEST_MAX_BYTES)
     manifest = {
         "version": 1,
-        "chunks_sha256": hashlib.sha256(chunk_manifest.read_bytes()).hexdigest() if chunk_manifest.exists() else None,
+        "chunks_sha256": chunks_sha256,
         "files": {json_path.name: json_digest, md_path.name: md_digest, html_path.name: html_digest},
     }
     json_path.parent.mkdir(parents=True, exist_ok=True)

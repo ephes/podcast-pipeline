@@ -1,7 +1,8 @@
 from __future__ import annotations
 
+import hashlib
 import json
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from contextlib import suppress
 
 import typer
@@ -9,17 +10,26 @@ import typer
 from podcast_pipeline.domain.intermediate_formats import ChunkSummary, EpisodeSummary
 from podcast_pipeline.domain.models import ProvenanceRef
 from podcast_pipeline.drafter_runner import DrafterRunner
-from podcast_pipeline.file_inputs import read_regular_utf8
+from podcast_pipeline.file_inputs import read_regular_utf8, sha256_regular_file
 from podcast_pipeline.prompting import (
     PromptRenderer,
     render_chunk_summary_prompt,
     render_episode_summary_prompt,
 )
 from podcast_pipeline.summarization_stub import write_episode_summary_artifacts
-from podcast_pipeline.workspace_store import EpisodeWorkspaceLayout, atomic_write_text
+from podcast_pipeline.transcript_chunker import CHUNK_MANIFEST_MAX_BYTES, ChunkSourceChangedError, parse_chunk_manifest
+from podcast_pipeline.workspace_store import (
+    EpisodeWorkspaceLayout,
+    EpisodeWorkspaceStore,
+    atomic_write_text,
+    preserve_files,
+)
 
 MAX_CHUNK_SOURCE_BYTES = 256 * 1024
 MAX_SUMMARIZER_PROMPT_BYTES = 256 * 1024
+
+
+_CHUNKS_CHANGED = "Transcript chunks changed or are unavailable. Retry summarization with the current transcript."
 
 
 class SummarizationResourceError(RuntimeError):
@@ -79,23 +89,54 @@ def summarize_transcript_chunks_llm(
     hosts: Sequence[str] | None = None,
 ) -> list[ChunkSummary]:
     """Summarize unique transcript chunks via LLM calls in the given order."""
+    _check_unique_ids(chunk_ids)
+    summaries = []
+    for summary in _summarize_chunks(layout, chunk_ids, runner, renderer, hosts):
+        _write_chunk_summary(layout, summary)
+        summaries.append(summary)
+    return summaries
+
+
+def _write_chunk_summary(layout: EpisodeWorkspaceLayout, summary: ChunkSummary) -> None:
+    out_path = layout.chunk_summary_json_path(summary.chunk_id)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    dumped = json.dumps(summary.model_dump(mode="json"), indent=2, sort_keys=True) + "\n"
+    atomic_write_text(out_path, dumped)
+
+
+def _check_unique_ids(chunk_ids: list[int]) -> None:
     seen_ids: set[int] = set()
     for chunk_id in chunk_ids:
         if chunk_id in seen_ids:
             raise ValueError(f"Duplicate summary chunk ID: {chunk_id}")
         seen_ids.add(chunk_id)
 
-    summaries: list[ChunkSummary] = []
+
+def _summarize_chunks(
+    layout: EpisodeWorkspaceLayout,
+    chunk_ids: list[int],
+    runner: DrafterRunner,
+    renderer: PromptRenderer,
+    hosts: Sequence[str] | None,
+    files: dict[str, str] | None = None,
+) -> Iterator[ChunkSummary]:
     _admit_hosts(hosts)
 
     for chunk_id in chunk_ids:
         chunk_path = layout.transcript_chunk_text_path(chunk_id)
         try:
             chunk_text = read_regular_utf8(chunk_path, max_bytes=MAX_CHUNK_SOURCE_BYTES)
+        except FileNotFoundError as exc:
+            if files is not None:
+                raise ChunkSourceChangedError(_CHUNKS_CHANGED) from exc
+            raise SummarizationResourceError("Unusable chunk source: file missing.") from exc
         except (OSError, ValueError) as exc:
             raise SummarizationResourceError(
                 "Unusable chunk source: regular UTF-8 byte limit or read generation."
             ) from exc
+
+        if files is not None and hashlib.sha256(chunk_text.encode("utf-8")).hexdigest() != files[chunk_path.name]:
+            raise ChunkSourceChangedError(_CHUNKS_CHANGED)
 
         prompt = render_chunk_summary_prompt(
             renderer=renderer,
@@ -118,14 +159,7 @@ def summarize_transcript_chunks_llm(
         if summary.chunk_id != chunk_id:
             raise ValueError(f"Chunk summary identity does not match requested chunk {chunk_id}")
 
-        out_path = layout.chunk_summary_json_path(chunk_id)
-        out_path.parent.mkdir(parents=True, exist_ok=True)
-        dumped = json.dumps(summary.model_dump(mode="json"), indent=2, sort_keys=True) + "\n"
-        atomic_write_text(out_path, dumped)
-
-        summaries.append(summary)
-
-    return summaries
+        yield summary
 
 
 def reduce_chunk_summaries_to_episode_summary_llm(
@@ -169,13 +203,18 @@ def run_llm_summarization(
 
     Writes all artifacts to the workspace and returns the episode summary.
     """
-    chunk_summaries = summarize_transcript_chunks_llm(
-        layout=layout,
-        chunk_ids=chunk_ids,
-        runner=runner,
-        renderer=renderer,
-        hosts=hosts,
-    )
+    _check_unique_ids(chunk_ids)
+    store = EpisodeWorkspaceStore(layout.root)
+    manifest_path = layout.transcript_chunks_dir / "complete.json"
+    try:
+        raw = read_regular_utf8(manifest_path, max_bytes=CHUNK_MANIFEST_MAX_BYTES)
+        ids, files, _ = parse_chunk_manifest(raw)
+    except (OSError, ValueError, KeyError) as exc:
+        raise ChunkSourceChangedError(_CHUNKS_CHANGED) from exc
+    if set(ids) != set(chunk_ids):
+        raise ChunkSourceChangedError(_CHUNKS_CHANGED)
+    digest = hashlib.sha256(raw.encode("utf-8")).hexdigest()
+    chunk_summaries = list(_summarize_chunks(layout, chunk_ids, runner, renderer, hosts, files))
 
     episode_summary = reduce_chunk_summaries_to_episode_summary_llm(
         chunk_summaries=chunk_summaries,
@@ -184,6 +223,16 @@ def run_llm_summarization(
         hosts=hosts,
     )
 
-    write_episode_summary_artifacts(layout=layout, episode_summary=episode_summary)
+    with store.publication_lock():
+        try:
+            current = sha256_regular_file(manifest_path, max_bytes=CHUNK_MANIFEST_MAX_BYTES)
+        except (OSError, ValueError) as exc:
+            raise ChunkSourceChangedError(_CHUNKS_CHANGED) from exc
+        if current != digest:
+            raise ChunkSourceChangedError(_CHUNKS_CHANGED)
+        with preserve_files([layout.chunk_summary_json_path(item.chunk_id) for item in chunk_summaries]):
+            for summary in chunk_summaries:
+                _write_chunk_summary(layout, summary)
+            write_episode_summary_artifacts(layout=layout, episode_summary=episode_summary, chunks_sha256=digest)
 
     return episode_summary

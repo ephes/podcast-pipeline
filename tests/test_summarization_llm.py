@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import io
+import json
 import sys
 from pathlib import Path
 from typing import Any
@@ -8,13 +9,16 @@ from typing import Any
 import pytest
 
 from podcast_pipeline.domain.intermediate_formats import ChunkSummary
+from podcast_pipeline.entrypoints.draft_pipeline import _ingest_transcript
 from podcast_pipeline.prompting import PromptRenderer, default_prompt_registry
 from podcast_pipeline.summarization_llm import (
     reduce_chunk_summaries_to_episode_summary_llm,
     run_llm_summarization,
     summarize_transcript_chunks_llm,
 )
-from podcast_pipeline.workspace_store import EpisodeWorkspaceLayout
+from podcast_pipeline.summarization_stub import load_complete_episode_summary
+from podcast_pipeline.transcript_chunker import ChunkerConfig, ChunkSourceChangedError, write_transcript_chunks
+from podcast_pipeline.workspace_store import EpisodeWorkspaceLayout, EpisodeWorkspaceStore
 
 
 class FakeDrafterRunner:
@@ -142,15 +146,17 @@ def test_summary_progress_write_failure_preserves_all_artifacts(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, stream_error: type[Exception]
 ) -> None:
     layout = EpisodeWorkspaceLayout(root=tmp_path)
-    layout.transcript_chunks_dir.mkdir(parents=True)
-    for chunk_id in (1, 2):
-        layout.transcript_chunk_text_path(chunk_id).write_text(f"Transcript {chunk_id}", encoding="utf-8")
+    layout.transcript_dir.mkdir()
+    layout.transcript_path.write_text("first second")
+    write_transcript_chunks(
+        layout=layout, transcript_path=layout.transcript_path, config=ChunkerConfig(max_tokens=1, overlap_tokens=0)
+    )
 
     failed_writes: list[str] = []
 
     class FailingProgressStream(io.StringIO):
         def write(self, text: str) -> int:
-            if layout.chunk_summary_json_path(1).exists():
+            if runner.prompts:
                 failed_writes.append(text.strip())
                 raise stream_error("Progress stream unavailable")
             return super().write(text)
@@ -183,3 +189,65 @@ def test_summary_progress_write_failure_preserves_all_artifacts(
     assert layout.episode_summary_json_path().is_file()
     assert layout.episode_summary_markdown_path().is_file()
     assert layout.episode_summary_html_path().is_file()
+
+
+@pytest.mark.parametrize("finish_b", [False, True])
+def test_transcript_replaced_during_reduction(tmp_path: Path, finish_b: bool) -> None:
+    store = EpisodeWorkspaceStore(tmp_path / "workspace")
+    store.write_episode_yaml({"episode_id": "test"})
+    layout = store.layout
+    renderer = PromptRenderer(default_prompt_registry())
+
+    def ingest(name: str) -> None:
+        source = tmp_path / name
+        source.write_text(name)
+        _ingest_transcript(store=store, transcript=source)
+        write_transcript_chunks(layout=layout, transcript_path=layout.transcript_path, config=ChunkerConfig())
+
+    def summarize(runner: FakeDrafterRunner) -> None:
+        run_llm_summarization(layout=layout, chunk_ids=[1], renderer=renderer, runner=runner)
+
+    def responses(name: str) -> list[dict[str, Any]]:
+        return [{"summary_markdown": f"Chunk {name}"}, {"summary_markdown": f"Episode {name}"}]
+
+    saved_b: dict[Path, bytes] = {}
+    visible_during_reduction: list[Path] = []
+
+    class ReplacingRunner(FakeDrafterRunner):
+        def run(self, prompt_text: str) -> dict[str, Any]:
+            if self.prompts:
+                visible_during_reduction.extend(layout.chunk_summaries_dir.glob("*.json"))
+                ingest("B")
+                if finish_b:
+                    summarize(FakeDrafterRunner(responses("B")))
+                    saved_b.update({p: p.read_bytes() for p in layout.summaries_dir.rglob("*") if p.is_file()})
+            return super().run(prompt_text)
+
+    ingest("A")
+    with pytest.raises(ChunkSourceChangedError, match="Transcript chunks changed"):
+        summarize(ReplacingRunner(responses("A")))
+    assert not visible_during_reduction
+    if finish_b:
+        assert saved_b == {p: p.read_bytes() for p in layout.summaries_dir.rglob("*") if p.is_file()}
+    else:
+        assert load_complete_episode_summary(layout) is None
+        assert not layout.chunk_summary_json_path(1).exists()
+        summarize(FakeDrafterRunner(responses("B")))
+    current = load_complete_episode_summary(layout)
+    assert current is not None and current.summary_markdown == "Episode B"
+    assert json.loads(layout.chunk_summary_json_path(1).read_bytes())["summary_markdown"] == "Chunk B"
+
+
+def test_changed_chunk_text_is_rejected_before_model_call(tmp_path: Path) -> None:
+    layout = EpisodeWorkspaceLayout(root=tmp_path)
+    layout.transcript_dir.mkdir()
+    layout.transcript_path.write_text("original")
+    write_transcript_chunks(layout=layout, transcript_path=layout.transcript_path, config=ChunkerConfig())
+    layout.transcript_chunk_text_path(1).write_text("replacement")
+    runner = FakeDrafterRunner([])
+    with pytest.raises(ChunkSourceChangedError, match="Transcript chunks changed"):
+        run_llm_summarization(
+            layout=layout, chunk_ids=[1], renderer=PromptRenderer(default_prompt_registry()), runner=runner
+        )
+    assert not runner.prompts
+    assert not layout.summaries_dir.exists()

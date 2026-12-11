@@ -358,8 +358,8 @@ the picker's exchange/draft logic without a browser.
 
 LLM chunk sources require a coherent regular UTF-8 file of at most 256 KiB. Complete chunk and
 reduction prompts, including hosts and schemas, must fit 256 KiB of UTF-8; reduction JSON is admitted
-incrementally. Refusal keeps the current call's artifacts and makes no runner call; previously
-completed chunks remain cached. Context is never silently truncated.
+incrementally. A full LLM run publishes its chunk and episode summaries together under the workspace lock.
+If the transcript chunks change during a model call, draft reports a conflict. Retry with the current transcript. Context is never silently truncated.
 Per-asset regeneration chapters must be coherent regular workspace files without symlink components,
 at most 1 MiB and 200 physical lines. Opened file/directory identity checks reject observed swaps
 and in-place changes before starting the agent. See `docs/explanation/text-pipeline.md`.

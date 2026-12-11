@@ -67,8 +67,11 @@ chunk or reduction prompt is capped at 256 KiB of UTF-8, including schemas, host
 all context. Reduction serializes one summary at a time into a bounded compact JSON array, preserving
 all values and provenance, instead of building an unlimited aggregate first. An oversized source,
 host list or complete prompt raises `SummarizationResourceError` before that runner call and its
-artifact publication. Existing artifacts for the refused call stay intact; earlier completed chunk
-calls remain cached. Nothing is silently truncated. Split/rechunk excessive source explicitly and
+artifact publication. A full LLM run keeps intermediate summaries in memory until reduction succeeds.
+It verifies each input text against the starting chunk manifest, then compares the manifest digest under
+the workspace publication lock before writing the chunk and episode summaries. Model calls run outside
+the lock. If the chunks change, retry with the current transcript. A completed summary for the new
+transcript remains available for draft to reuse. Nothing is silently truncated. Split/rechunk excessive source explicitly and
 retry; increasing the agent timeout does not raise these limits.
 
 LLM-backed summaries use the same paths as the stub mode:
