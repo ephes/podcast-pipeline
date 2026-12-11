@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 import math
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from hashlib import sha256
 from http.cookiejar import CookieJar, DefaultCookiePolicy
@@ -163,7 +163,7 @@ def fetch_cms_examples(
 
 
 def _fetch_pages(client: httpx.Client, api_url: str, limit: int, mapping: CmsFieldMapping) -> list[CmsEpisodeExample]:
-    examples: list[CmsEpisodeExample] = []
+    examples: dict[str, CmsEpisodeExample] = {}
     remaining_bytes = _MAX_CMS_RESPONSE_BYTES
     seen_pages: set[bytes] = set()
     cookie_jars: dict[str, CookieJar] = {}
@@ -184,7 +184,8 @@ def _fetch_pages(client: httpx.Client, api_url: str, limit: int, mapping: CmsFie
                 break
             seen_pages.add(digest)
 
-        examples.extend(_parse_items(items, api_url=api_url, limit=limit - len(examples), fields=mapping))
+        page = _parse_items(items, api_url=api_url, fields=mapping)
+        _collect_unique_examples(page, examples, limit)
         if len(examples) == limit or next_url is None:
             break
         request = client.build_request("GET", next_url, headers=headers)
@@ -196,7 +197,19 @@ def _fetch_pages(client: httpx.Client, api_url: str, limit: int, mapping: CmsFie
 
     if not examples:
         raise CmsExamplesError("CMS API returned no usable episodes.")
-    return examples
+    return list(examples.values())
+
+
+def _collect_unique_examples(
+    page: Iterator[CmsEpisodeExample], examples: dict[str, CmsEpisodeExample], limit: int
+) -> None:
+    for example in page:
+        example_id = example.example_id()
+        previous = examples.setdefault(example_id, example)
+        if previous != example:
+            raise CmsExamplesError(f"Conflicting CMS records for example ID {example_id}.")
+        if len(examples) == limit:
+            break
 
 
 def _next_page_url(url: httpx.URL, payload: Any, item_count: int) -> str | None:
@@ -224,24 +237,24 @@ def parse_cms_examples(
 ) -> list[CmsEpisodeExample]:
     if limit < 1:
         raise ValueError("limit must be >= 1")
-    examples = _parse_items(_extract_items(payload), api_url=api_url, limit=limit, fields=fields or CmsFieldMapping())
+    items = _parse_items(_extract_items(payload), api_url=api_url, fields=fields or CmsFieldMapping())
+    examples = []
+    for example in items:
+        examples.append(example)
+        if len(examples) == limit:
+            break
     if not examples:
         raise CmsExamplesError("CMS API returned no usable episodes.")
     return examples
 
 
-def _parse_items(items: list[Any], *, api_url: str, limit: int, fields: CmsFieldMapping) -> list[CmsEpisodeExample]:
-    examples: list[CmsEpisodeExample] = []
+def _parse_items(items: list[Any], *, api_url: str, fields: CmsFieldMapping) -> Iterator[CmsEpisodeExample]:
     for item in items:
         if not isinstance(item, Mapping):
             continue
         example = _parse_item(item, api_url=api_url, fields=fields)
-        if example is None:
-            continue
-        examples.append(example)
-        if len(examples) >= limit:
-            break
-    return examples
+        if example is not None:
+            yield example
 
 
 def write_cms_examples_jsonl(

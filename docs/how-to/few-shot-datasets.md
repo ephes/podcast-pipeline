@@ -96,7 +96,10 @@ Notes:
 - The CLI preserves filters in `--api-url` and sets the `limit` query param to `--limit`
   (default `25`), replacing any existing `limit` values in the URL. Repeated filters are preserved.
   With Wagtail's nonnegative integer `meta.total_count`, the CLI reads further pages until it
-  has enough usable episodes. Each offset advances by the number of raw items received, even
+  has enough distinct usable episodes. The first occurrence of each example ID determines its
+  position. Identical normalized examples count once. Conflicting records encountered for the
+  same ID stop the import and preserve the previous export. This also applies when the public
+  link or title supplies the identity for an episode without a page ID. Each offset advances by the number of raw items received, even
   when the server caps the page size. After a redirect, pagination continues at the URL that
   served the page, keeping its filters and page size. Host-only cookies stay on their original host. Domain cookies
   can accompany redirects between matching fully qualified hosts.

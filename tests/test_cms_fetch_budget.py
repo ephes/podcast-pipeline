@@ -4,7 +4,7 @@ import gzip
 import json
 import threading
 import time
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterator
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -14,6 +14,7 @@ from typer.testing import CliRunner
 
 from podcast_pipeline import cms_examples
 from podcast_pipeline.entrypoints.cli import app
+from tests.cms_support import mock_cms_pages
 
 _REDIRECTS = {
     "/redirect-large": "/list",
@@ -228,26 +229,12 @@ def test_cms_fetch_preserves_query_and_overrides_url_limit(monkeypatch: pytest.M
     assert examples[0].api_url == "https://cms.example/api"
 
 
-def _mock_pages(monkeypatch: pytest.MonkeyPatch, pages: Sequence[object]) -> list[httpx.URL]:
-    requests: list[httpx.URL] = []
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        requests.append(request.url)
-        return httpx.Response(200, stream=httpx.ByteStream(json.dumps(pages[len(requests) - 1]).encode()))
-
-    client_class = httpx.Client
-    monkeypatch.setattr(
-        cms_examples.httpx, "Client", lambda **kw: client_class(**kw, transport=httpx.MockTransport(handler))
-    )
-    return requests
-
-
 def test_cli_replaces_skipped_items_from_following_page(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     pages = [
         {"meta": {"total_count": 20}, "items": [{"title": "No content"}, {"description": "No title"}]},
         {"meta": {"total_count": 20}, "items": [{"title": t, "notes": t} for t in ("Second", "First")]},
     ]
-    requests = _mock_pages(monkeypatch, pages)
+    requests = mock_cms_pages(monkeypatch, pages)
     output = tmp_path / "examples.jsonl"
     result = CliRunner().invoke(
         app,
@@ -278,7 +265,7 @@ def test_short_pages_end_with_partial_results(monkeypatch: pytest.MonkeyPatch, e
     ]
     if end == "repeat":
         pages.append({"meta": {"total_count": 49}, "items": [item]})
-    requests = _mock_pages(monkeypatch, pages)
+    requests = mock_cms_pages(monkeypatch, pages)
     examples = cms_examples.fetch_cms_examples(api_url="https://cms.example/", limit=5)
     assert [example.title for example in examples] == ["Only"]
     assert [url.params.get("offset") for url in requests] == [None, "1", "2"][: len(pages)]
@@ -293,7 +280,7 @@ def test_pagination_budget_failure_preserves_corpus(
         monkeypatch.setattr(cms_examples, "_MAX_CMS_PAGES", 1)
     else:
         monkeypatch.setattr(cms_examples, "_MAX_CMS_RESPONSE_BYTES", len(json.dumps(page)) + 1)
-    requests = _mock_pages(monkeypatch, [page, page])
+    requests = mock_cms_pages(monkeypatch, [page, page])
     output = tmp_path / "examples.jsonl"
     output.write_bytes(b"old corpus")
     result = CliRunner().invoke(app, ["cms-examples", "--api-url", "https://cms.example/", "--output", str(output)])

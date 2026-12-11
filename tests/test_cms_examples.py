@@ -13,6 +13,7 @@ from podcast_pipeline.cms_examples import (
     parse_cms_examples,
     write_cms_examples_jsonl,
 )
+from tests.cms_support import mock_cms_pages
 
 
 def test_parse_cms_examples_normalizes_and_falls_back_to_meta() -> None:
@@ -346,3 +347,54 @@ def test_cms_html_examples_share_entity_preservation() -> None:
     )
     assert example.description_html == literal
     assert example.shownotes_html == literal
+
+
+@pytest.mark.parametrize(
+    ("pages", "expected_titles"),
+    [
+        ([["A", "B"], ["B", "C"]], ["A", "B", "C"]),
+        ([["A", "B"], ["B"], ["C"]], ["A", "B", "C"]),
+        ([["A", "B"], ["A", "B"]], ["A", "B"]),
+    ],
+)
+def test_cli_counts_distinct_examples(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, pages: list[list[str]], expected_titles: list[str]
+) -> None:
+    from typer.testing import CliRunner
+
+    from podcast_pipeline.entrypoints.cli import app
+
+    requests = mock_cms_pages(
+        monkeypatch,
+        [{"items": [{"title": t, "description": t} for t in titles], "meta": {"total_count": 50}} for titles in pages],
+    )
+    output = tmp_path / "examples.jsonl"
+    result = CliRunner().invoke(
+        app, ["cms-examples", "--api-url", "https://cms.example/", "--limit", "3", "--output", str(output)]
+    )
+    assert result.exit_code == 0, result.output
+    titles = [json.loads(line)["title"] for line in output.read_text().splitlines()]
+    assert titles == expected_titles
+    assert f"Episodes: {len(titles)}" in result.output.splitlines()
+    assert [url.params.get("offset") for url in requests] == [None, "2", "3"][: len(pages)]
+
+
+@pytest.mark.parametrize("identity", [{"id": 7}, {"url": "https://cms.example/episode"}, {}])
+def test_cli_conflicting_episode_preserves_export(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, identity: dict[str, object]
+) -> None:
+    from typer.testing import CliRunner
+
+    from podcast_pipeline.entrypoints.cli import app
+
+    pages = [
+        {"items": [{**identity, "title": "Episode", "description": description}], "meta": {"total_count": 2}}
+        for description in ("Original notes", "Changed notes")
+    ]
+    mock_cms_pages(monkeypatch, pages)
+    output = tmp_path / "examples.jsonl"
+    output.write_bytes(b"previous corpus\n")
+    result = CliRunner().invoke(app, ["cms-examples", "--api-url", "https://cms.example/", "--output", str(output)])
+    assert result.exit_code == 2
+    assert "Conflicting CMS records for example ID cms_" in result.output
+    assert output.read_bytes() == b"previous corpus\n"
