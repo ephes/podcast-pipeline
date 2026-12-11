@@ -302,3 +302,34 @@ def test_changed_audio_refuses_publication_and_retry_uses_new_source(
     assert attempts == ["A.wav", "B.wav"]
     assert (root / "transcript.txt").read_text() == "B.wav"
     assert store.read_episode_yaml()["title"] == "Edited during retry"
+
+
+@pytest.mark.parametrize("change", ["unknown-user", "yaml-removed"])
+def test_unconfirmable_selection_refuses_publication_with_a_conflict(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, change: str
+) -> None:
+    store, _ = _setup(tmp_path, monkeypatch)
+    (tmp_path / "A.wav").touch()
+    with store.update_episode_yaml() as data:
+        data["inputs"]["transcription_audio"] = "A.wav"
+    root = store.layout.transcript_dir
+    previous = {p: p.read_bytes() for p in root.rglob("*") if p.is_file()}
+
+    def transcriber(*, args: list[str], **kwargs: Any) -> None:
+        target = Path(args[args.index("--output-dir") + 1])
+        (target / "transcript.txt").write_text("Audio A")
+        if change == "yaml-removed":
+            store.layout.episode_yaml.unlink()
+        else:
+            with store.update_episode_yaml() as data:
+                data["inputs"]["transcription_audio"] = "~synthetic-unknown-user-4711/mix.wav"
+
+    monkeypatch.setattr(module, "_run_transcriber", transcriber)
+    args = ["transcribe", "--workspace", str(tmp_path), "--command", "synthetic-transcriber", "--arg", "{audio_file}"]
+    result = CliRunner().invoke(app, args)
+    assert result.exit_code == 2, result.output
+    message = (
+        "Cannot read episode.yaml" if change == "yaml-removed" else "Cannot confirm the transcription audio source"
+    )
+    assert message in result.output
+    assert {p: p.read_bytes() for p in previous} == previous
