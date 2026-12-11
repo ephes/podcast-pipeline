@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import stat
 import uuid
+from dataclasses import asdict
 from pathlib import Path
 
 import typer
@@ -156,12 +158,14 @@ def _run_llm_pipeline(
     candidates_per_asset: int,
     chunker_config: ChunkerConfig,
     timeout_seconds: float | None,
+    resume: bool = False,
     hosts: list[str] | None = None,
     chapters_lines: list[str] | None = None,
 ) -> None:
     """Run the real LLM-backed draft pipeline."""
-    from podcast_pipeline.agent_cli_config import load_agent_cli_bundle
+    from podcast_pipeline.agent_cli_config import load_agent_cli_bundle, resolve_agent_timeout
     from podcast_pipeline.asset_candidates_llm import generate_draft_candidates_llm
+    from podcast_pipeline.draft_checkpoint import draft_checkpoint
     from podcast_pipeline.drafter_runner import DrafterCliRunner
     from podcast_pipeline.prompting import PromptRenderer, default_prompt_registry
     from podcast_pipeline.summarization_llm import run_llm_summarization
@@ -186,53 +190,58 @@ def _run_llm_pipeline(
         cwd=str(workspace),
     )
 
-    # Discover or create chunks
-    chunk_ids = _discover_chunk_ids(store, chunker_config)
-    if not chunk_ids:
-        transcript_path = store.layout.transcript_dir / "transcript.txt"
-        if not transcript_path.exists():
-            typer.echo(f"No transcript found at {transcript_path}", err=True)
-            raise typer.Exit(code=2)
-        typer.echo("Chunking transcript...", err=True)
-        metas = write_transcript_chunks(
-            layout=store.layout,
-            transcript_path=transcript_path,
-            config=chunker_config,
-        )
-        chunk_ids = [meta.chunk_id for meta in metas]
+    config = json.dumps(
+        [asdict(bundle.drafter), resolve_agent_timeout(timeout_seconds, bundle.drafter)], sort_keys=True
+    )
+    with draft_checkpoint(workspace, config=config, resume=resume) as checkpoint:
+        # Discover or create chunks
+        chunk_ids = _discover_chunk_ids(store, chunker_config)
+        if not chunk_ids:
+            transcript_path = store.layout.transcript_dir / "transcript.txt"
+            if not transcript_path.exists():
+                typer.echo(f"No transcript found at {transcript_path}", err=True)
+                raise typer.Exit(code=2)
+            typer.echo("Chunking transcript...", err=True)
+            metas = write_transcript_chunks(
+                layout=store.layout,
+                transcript_path=transcript_path,
+                config=chunker_config,
+            )
+            chunk_ids = [meta.chunk_id for meta in metas]
 
-    typer.echo(f"Found {len(chunk_ids)} chunks", err=True)
+        typer.echo(f"Found {len(chunk_ids)} chunks", err=True)
 
-    episode_summary = load_complete_episode_summary(store.layout)
-    if episode_summary is not None:
-        typer.echo("Episode summary already exists, skipping summarization", err=True)
-    else:
-        typer.echo("Running LLM summarization...", err=True)
-        episode_summary = run_llm_summarization(
-            layout=store.layout,
-            chunk_ids=chunk_ids,
+        episode_summary = load_complete_episode_summary(store.layout)
+        if episode_summary is not None:
+            typer.echo("Episode summary already exists, skipping summarization", err=True)
+        else:
+            typer.echo("Running LLM summarization...", err=True)
+            episode_summary = run_llm_summarization(
+                layout=store.layout,
+                chunk_ids=chunk_ids,
+                runner=runner,
+                renderer=renderer,
+                hosts=hosts,
+            )
+
+        # Generate candidates
+        typer.echo("Generating asset candidates...", err=True)
+        assets = generate_draft_candidates_llm(
+            episode_summary=episode_summary,
+            chapters=chapters_lines,
+            candidates_per_asset=candidates_per_asset,
             runner=runner,
             renderer=renderer,
             hosts=hosts,
+            tag_settings=tag_settings,
+            checkpoint=checkpoint,
         )
 
-    # Generate candidates
-    typer.echo("Generating asset candidates...", err=True)
-    assets = generate_draft_candidates_llm(
-        episode_summary=episode_summary,
-        chapters=chapters_lines,
-        candidates_per_asset=candidates_per_asset,
-        runner=runner,
-        renderer=renderer,
-        hosts=hosts,
-        tag_settings=tag_settings,
-    )
-
-    written = 0
-    for _asset_id, candidates in sorted(assets.items()):
-        for candidate in candidates:
-            store.write_candidate(candidate)
-            written += 1
+        written = 0
+        for _asset_id, candidates in sorted(assets.items()):
+            for candidate in candidates:
+                store.write_candidate(candidate, immutable=True)
+                written += 1
 
     typer.echo(f"Workspace: {workspace}")
     typer.echo(f"Wrote candidates: {written}")
@@ -250,9 +259,12 @@ def run_draft_pipeline(
     chunker_config: ChunkerConfig,
     summarizer_config: StubSummarizerConfig,
     timeout_seconds: float | None = None,
+    resume: bool = False,
     hosts: list[str] | None = None,
 ) -> None:
     validate_candidate_count(candidates_per_asset)
+    if dry_run and resume:
+        raise typer.BadParameter("--resume requires an LLM draft.")
     imported = read_chapter_import(chapters) if chapters is not None else None
     if dry_run:
         if transcript is None:
@@ -305,4 +317,5 @@ def run_draft_pipeline(
         chunker_config=chunker_config,
         timeout_seconds=timeout_seconds,
         hosts=hosts,
+        resume=resume,
     )

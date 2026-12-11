@@ -8,6 +8,7 @@ import typer
 
 from podcast_pipeline.domain.intermediate_formats import EpisodeSummary
 from podcast_pipeline.domain.models import AssetKind, Candidate, ProvenanceRef, TextFormat
+from podcast_pipeline.draft_checkpoint import DraftCheckpoint  # noqa: TC001
 from podcast_pipeline.drafter_runner import DrafterRunner  # noqa: TC001
 from podcast_pipeline.file_inputs import read_workspace_utf8
 from podcast_pipeline.pick_core import custom_selection_format, normalize_custom_selection_text
@@ -279,6 +280,7 @@ def generate_draft_candidates_llm(
     renderer: PromptRenderer,
     hosts: Sequence[str] | None = None,
     tag_settings: TagSettings | None = None,
+    checkpoint: DraftCheckpoint | None = None,
 ) -> dict[str, list[Candidate]]:
     """Generate draft candidates for all asset types via LLM calls.
 
@@ -304,6 +306,13 @@ def generate_draft_candidates_llm(
             hosts=hosts,
             few_shots=tag_few_shots(asset_id, settings=settings, topics=episode_summary.topics, hosts=hosts),
         )
+        if checkpoint is not None:
+            tag_filter = (settings.exclude, settings.max_tags, hosts) if asset_id in TAG_ASSET_IDS else None
+            key = checkpoint.key(asset_id, prompt.text, candidates_per_asset, tag_filter)
+            cached = checkpoint.load(kind, key, candidates_per_asset)
+            if cached is not None:
+                assets[asset_id] = cached
+                continue
         typer.echo(f"  Generating candidates for {asset_id}...", err=True)
         payload = runner.run(prompt.text)
 
@@ -315,5 +324,8 @@ def generate_draft_candidates_llm(
             tag_settings=settings,
             hosts=hosts,
         )
+
+        if checkpoint is not None:
+            checkpoint.save(kind, key, assets[asset_id])
 
     return assets

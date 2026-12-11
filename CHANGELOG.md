@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `podcast draft --resume` continues an interrupted LLM draft from its completed asset sets and preserves candidate IDs when retrying publication.
+
 - A rejected transcript import preserves the existing transcript, chunks and summaries. A failed transcript import into a new workspace leaves the target available for immediate retry.
 
 - Draft and dashboard LLM summarization discard results if the transcript chunks change during a run. A completed summary for the replacement transcript stays available.

@@ -96,6 +96,18 @@ podcast draft \
   --candidates 3
 ```
 
+If an LLM draft stops, retry with the same candidate count, for example:
+
+```bash
+podcast draft --workspace ./workspaces/ep_068 --candidates 3 --resume
+```
+
+The workspace keeps validated sets in `.draft-candidates/` until publication finishes. The picker receives
+candidates after all asset types have returned complete sets. A retry reuses each matching rendered prompt,
+count and drafter configuration, including the effective timeout. Changes to tag filters also regenerate the
+affected tag sets. Retrying interrupted publication preserves candidate IDs and existing manual selections.
+Omit `--resume` to discard pending work and generate a fresh set for every asset.
+
 The `--host` flag is repeatable and persists host names to `episode.yaml`. On subsequent runs without `--host`, the
 stored names are reused automatically. Host names are injected into all LLM prompts (summarization and candidate
 generation) to prevent hallucinated speaker names. The dashboard's Summarize action also uses the stored hosts

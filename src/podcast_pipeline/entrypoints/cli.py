@@ -181,6 +181,9 @@ def draft(
         bool,
         typer.Option(help="Run draft without any external LLM calls (stub backend)."),
     ] = False,
+    resume: Annotated[
+        bool, typer.Option("--resume", help="Reuse completed asset sets from an interrupted LLM draft.")
+    ] = False,
     episode_id: Annotated[
         str,
         typer.Option(help="Episode id to write into the workspace."),
@@ -205,6 +208,7 @@ def draft(
     """Create draft candidates by running the text pipeline."""
     from podcast_pipeline.agent_cli_config import AgentCliConfigError, resolve_agent_timeout
     from podcast_pipeline.agent_runners import AgentRunnerError
+    from podcast_pipeline.draft_checkpoint import DraftCheckpointError
     from podcast_pipeline.entrypoints.draft_pipeline import run_draft_pipeline
     from podcast_pipeline.prompting import PromptInputError
     from podcast_pipeline.summarization_stub import StubSummarizerConfig
@@ -221,6 +225,7 @@ def draft(
             resolve_agent_timeout(timeout)
         run_draft_pipeline(
             dry_run=dry_run,
+            resume=resume,
             workspace=workspace,
             episode_id=episode_id,
             transcript=transcript,
@@ -232,6 +237,7 @@ def draft(
             hosts=host if host else None,
         )
     except (
+        DraftCheckpointError,
         AgentRunnerError,
         AgentCliConfigError,
         TagConfigError,

@@ -345,3 +345,85 @@ def test_cli_review_reports_oversized_context_without_traceback(
     assert "Review stopped: Supplemental episode context exceeds 200 items" in result.output
     assert not isinstance(result.exception, PromptInputError)
     assert not (workspace / "copy" / "protocol").exists()
+
+
+@pytest.mark.parametrize("change", ["none", "prompt", "drafter", "count", "fresh"])
+def test_resume_interrupted_asset_draft(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, change: str) -> None:
+    from typing import Any
+
+    from podcast_pipeline import asset_candidates_llm, drafter_runner
+    from podcast_pipeline.domain.models import Candidate, EpisodeWorkspace
+    from podcast_pipeline.pick_core import save_custom_selection
+    from podcast_pipeline.workspace_store import EpisodeWorkspaceStore
+    from tests.test_draft_pipeline import _FakeRunner
+
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    store = EpisodeWorkspaceStore(workspace)
+    store.write_episode_yaml({"episode_id": "ep"})
+    save_custom_selection(
+        store=store,
+        workspace=EpisodeWorkspace(episode_id="ep", root_dir=str(workspace)),
+        asset_id="description",
+        candidates=[],
+        text="My edited copy",
+    )
+    selected = store.layout.copy_selected_dir / "description.md"
+    state = store.layout.state_json.read_bytes()
+    config = tmp_path / "config.yaml"
+    config.write_text("agents: {drafter: {command: fake}}")
+    monkeypatch.setenv("PODCAST_PIPELINE_CONFIG", str(config))
+    kinds = [kind.value for kind in AssetKind]
+    fake = _FakeRunner()
+    calls: list[str] = []
+    fail = True
+
+    def run(prompt: str) -> dict[str, Any]:
+        response = fake.run(prompt)
+        if "candidates" in response:
+            asset = response["candidates"][0]["asset_id"]
+            calls.append(asset)
+            if fail and asset == kinds[-1]:
+                raise AgentRunnerError("late failure")
+        return response
+
+    monkeypatch.setattr(drafter_runner.DrafterCliRunner, "run", lambda self, prompt: run(prompt))
+    args = ["draft", "--workspace", str(workspace), "-n", "1"]
+    cli = CliRunner()
+    first = cli.invoke(app, [*args, "--transcript", str(_fixture_dir() / "transcript.txt")])
+    assert first.exit_code == 1 and "late failure" in first.output, first.exception
+    assert calls == kinds
+    assert not list(workspace.glob("copy/candidates/*/*.json"))
+
+    fail = False
+    calls.clear()
+    if change == "prompt":
+        monkeypatch.setitem(asset_candidates_llm._ASSET_GUIDANCE, "description", "Changed instructions")
+    elif change == "drafter":
+        config.write_text("agents: {drafter: {command: other}}")
+    elif change == "count":
+        args[-1] = "2"
+        fake.candidates_per_asset = 2
+    retry = args if change == "fresh" else [*args, "--resume"]
+    # Interrupt publication after the first candidate has reached the picker.
+    publish = store.write_candidate
+
+    def interrupted(self: EpisodeWorkspaceStore, candidate: Candidate, *, immutable: bool) -> Path:
+        publish(candidate, immutable=immutable)
+        raise OSError("publication interrupted")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(EpisodeWorkspaceStore, "write_candidate", interrupted)
+        partial = cli.invoke(app, retry)
+        assert isinstance(partial.exception, OSError)
+    expected = {"none": [kinds[-1]], "prompt": ["description", kinds[-1]]}.get(change, kinds)
+    assert calls == expected
+    [published] = workspace.glob("copy/candidates/*/*.json")
+    calls.clear()
+    result = cli.invoke(app, [*args, "--resume"])
+    assert result.exit_code == 0, result.exception
+    assert not calls and published.is_file()
+    for kind in kinds:
+        assert len(list(workspace.glob(f"copy/candidates/{kind}/*.json"))) == fake.candidates_per_asset
+    assert selected.read_text().strip() == "My edited copy"
+    assert store.layout.state_json.read_bytes() == state
