@@ -99,8 +99,8 @@ Notes:
   has enough distinct usable episodes. The first occurrence of each example ID determines its
   position. Identical normalized examples count once. Conflicting records encountered for the
   same ID stop the import and preserve the previous export. This also applies when the public
-  link or title supplies the identity for an episode without a page ID. Each offset advances by the number of raw items received, even
-  when the server caps the page size. After a redirect, pagination continues at the URL that
+  link or title supplies the identity for an episode without a page ID. Each offset advances by
+  the number of raw items received, even when the server caps the page size. After a redirect, pagination continues at the URL that
   served the page, keeping its filters and page size. Host-only cookies stay on their original host. Domain cookies
   can accompany redirects between matching fully qualified hosts.
   An explicit starting offset is respected, using the last value if repeated.
