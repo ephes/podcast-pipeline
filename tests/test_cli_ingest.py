@@ -282,7 +282,7 @@ def test_reingest_requires_complete_scan_before_removing_tracks(
     store = EpisodeWorkspaceStore(tmp_path / "workspace")
     store.write_episode_yaml({"episode_id": "ep_001"})
     media = tmp_path / "media"
-    for folder in ("first", "second"):
+    for folder in (".first", "second"):
         (media / folder).mkdir(parents=True)
         (media / folder / "mic.wav").touch()
 
@@ -302,7 +302,7 @@ def test_reingest_requires_complete_scan_before_removing_tracks(
             track.update(track_id=f"{role}_mic", role=role)
     saved = store.read_episode_yaml()["tracks"]
     before = store.layout.episode_yaml.read_bytes()
-    blocked = media.resolve() / "second"
+    blocked = media.resolve() / ".first"
     iterdir = Path.iterdir
 
     def selective_iterdir(path: Path) -> Iterator[Path]:
@@ -319,11 +319,16 @@ def test_reingest_requires_complete_scan_before_removing_tracks(
             assert "Removed:" not in result.output
             assert store.layout.episode_yaml.read_bytes() == before
 
+        narrower = runner.invoke(app, [*args[:-1], "second/**/*.wav", "--dry-run"])
+        assert narrower.exit_code == 0, narrower.output
+        assert "Retained: guest_mic  second/mic.wav" in narrower.output
+        assert store.layout.episode_yaml.read_bytes() == before
+
     assert runner.invoke(app, args).exit_code == 0
     assert store.read_episode_yaml()["tracks"] == saved
     (blocked / "mic.wav").unlink()
     preview = runner.invoke(app, [*args, "--dry-run"])
     assert preview.exit_code == 0
-    assert "Removed: guest_mic  second/mic.wav" in preview.output
+    assert "Removed: host_mic  .first/mic.wav" in preview.output
     assert runner.invoke(app, args).exit_code == 0
-    assert store.read_episode_yaml()["tracks"] == saved[:1]
+    assert store.read_episode_yaml()["tracks"] == saved[1:]
