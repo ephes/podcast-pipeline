@@ -390,6 +390,17 @@ def _is_manual_selection_ref(ref: ProvenanceRef, asset_id: str) -> bool:
     return ref.kind == MANUAL_SELECTION_PROVENANCE_KIND and ref.ref == asset_id
 
 
+class CustomSelectionChanged(RuntimeError):
+    """The selection changed since the custom editor loaded its draft."""
+
+
+def selection_version(workspace: EpisodeWorkspace, asset_id: str, selection: tuple[TextFormat, str] | None) -> str:
+    selected_id = next((a.selected_candidate_id for a in workspace.assets if a.asset_id == asset_id), None)
+    manual = [ref.model_dump(mode="json") for ref in workspace.provenance if _is_manual_selection_ref(ref, asset_id)]
+    snapshot = [asset_id, str(selected_id) if selected_id else None, manual, selection]
+    return hashlib.sha256(json.dumps(snapshot, ensure_ascii=False, sort_keys=True).encode()).hexdigest()
+
+
 def save_custom_selection(
     *,
     store: EpisodeWorkspaceStore,
@@ -398,6 +409,7 @@ def save_custom_selection(
     candidates: list[Candidate],
     text: str,
     based_on: Candidate | None = None,
+    expected_version: str | None = None,
 ) -> EpisodeWorkspace:
     """Publish producer-written ``text`` as the selection for ``asset_id`` and record it in state.json.
 
@@ -443,9 +455,16 @@ def save_custom_selection(
         )
         return updated
 
+    def check_version(current: EpisodeWorkspace) -> None:
+        observed = read_current_selection(store.layout, asset_id)
+        if selection_version(current, asset_id, observed) != expected_version:
+            raise CustomSelectionChanged("The saved selection changed. Your draft is still in the editor.")
+
     paths = [store.layout.selected_text_path(asset_id, fmt) for fmt in TextFormat]
     paths.append(store.layout.provenance_json_path(provenance.kind, provenance.ref))
-    return store.update_state(update, default=workspace, artifact_paths=paths)
+    return store.update_state(
+        update, default=workspace, artifact_paths=paths, check=check_version if expected_version is not None else None
+    )
 
 
 def selected_content_agrees(asset_id: str, fmt: TextFormat, text: str, expected: str | None) -> bool:

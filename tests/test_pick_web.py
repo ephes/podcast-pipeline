@@ -559,11 +559,13 @@ def test_post_api_select_custom_saves_edited_text_and_counts_as_selected(
         {
             "asset_id": "description",
             "text": "# Description 2\n\nSecond candidate, edited.\n",
+            "selection_version": before["selection_version"],
             "based_on_candidate_id": str(candidate.candidate_id),
         },
     )
     assert status == 200
-    assert data == {"ok": True, "text": "# Description 2\n\nSecond candidate, edited.\n"}
+    assert data["ok"] is True
+    assert data["text"] == "# Description 2\n\nSecond candidate, edited.\n"
 
     layout = ctx.store.layout
     assert layout.selected_text_path("description", TextFormat.markdown).read_text(encoding="utf-8") == (
@@ -575,6 +577,7 @@ def test_post_api_select_custom_saves_edited_text_and_counts_as_selected(
 
     after = _assets_by_id(base_url)["description"]
     assert after["has_selection"] is True
+    assert after["selection_version"] == data["selection_version"] != before["selection_version"]
     assert after["custom_selected"] is True
     assert after["selected_candidate_id"] is None
     assert after["selected_text"] == "# Description 2\n\nSecond candidate, edited.\n"
@@ -594,6 +597,53 @@ def test_post_api_select_custom_saves_edited_text_and_counts_as_selected(
     assert picked["custom_selected"] is False
     assert picked["selected_candidate_id"] == str(candidate.candidate_id)
     assert not has_manual_selection_provenance(ctx.store.read_state(), "description")
+
+
+@pytest.mark.parametrize("initial", [None, "A"])
+def test_two_picker_windows_edit_from_the_displayed_selection(
+    pick_server: _PickServerTuple, initial: str | None
+) -> None:
+    _, url, ctx, candidates = pick_server
+    if initial:
+        assert ctx.select_custom_text("description", initial, None) is None
+    first, second = _assets_by_id(url), _assets_by_id(url)
+    endpoint = f"{url}/api/select-custom"
+    candidate_id = str(candidates["description"][0].candidate_id)
+    status, saved = _post_json(
+        endpoint,
+        {
+            "asset_id": "description",
+            "text": "B",
+            "selection_version": first["description"]["selection_version"],
+            "based_on_candidate_id": candidate_id,
+        },
+    )
+    assert status == 200
+    receipt = ctx.store.layout.provenance_json_path("manual_selection", "description")
+    before = receipt.read_bytes()
+    assert json.loads(before)["based_on_candidate_id"] == candidate_id
+    status, _ = _post_json(
+        endpoint,
+        {
+            "asset_id": "description",
+            "text": "C",
+            "selection_version": second["description"]["selection_version"],
+        },
+    )
+    assert status == 409
+    assert receipt.read_bytes() == before
+    status, _ = _post_json(
+        endpoint,
+        {
+            "asset_id": "shownotes",
+            "text": "Independent",
+            "selection_version": second["shownotes"]["selection_version"],
+        },
+    )
+    assert status == 200
+    current = _assets_by_id(url)["description"]
+    assert current["selected_text"] == "B\n"
+    assert current["selection_version"] == saved["selection_version"]
 
 
 def test_post_api_select_custom_validates_slug(tmp_path: Path) -> None:
@@ -625,9 +675,13 @@ def test_post_api_select_custom_validates_slug(tmp_path: Path) -> None:
     [
         ({"asset_id": "description"}, "Missing asset_id or text"),
         ({"asset_id": "description", "text": "x", "based_on_candidate_id": 1}, "must be a string"),
-        ({"asset_id": "description", "text": "x", "based_on_candidate_id": "nope"}, "Invalid based_on_candidate_id"),
-        ({"asset_id": "unknown", "text": "x"}, "Unknown asset_id"),
-        ({"asset_id": "description", "text": "  \n"}, "must not be empty"),
+        ({"asset_id": "description", "text": "x"}, "Load the selection"),
+        (
+            {"asset_id": "description", "text": "x", "selection_version": "v", "based_on_candidate_id": "nope"},
+            "Invalid based_on_candidate_id",
+        ),
+        ({"asset_id": "unknown", "text": "x", "selection_version": "v"}, "Unknown asset_id"),
+        ({"asset_id": "description", "text": "  \n", "selection_version": "v"}, "must not be empty"),
         (["not", "an", "object"], "Invalid JSON object"),
     ],
 )
@@ -850,7 +904,9 @@ def test_post_api_select_custom_rejects_tag_assets(pick_server_with_tags: _PickS
     _server, base_url, ctx, _candidates = pick_server_with_tags
     req = urllib.request.Request(
         f"{base_url}/api/select-custom",
-        data=json.dumps({"asset_id": "itunes_keywords", "text": "a, b, c, d, e"}).encode("utf-8"),
+        data=json.dumps({"asset_id": "itunes_keywords", "text": "a, b, c, d, e", "selection_version": "v"}).encode(
+            "utf-8"
+        ),
         headers={"Content-Type": "application/json"},
         method="POST",
     )

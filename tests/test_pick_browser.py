@@ -22,6 +22,9 @@ window.fetch = async (path, options = {}) => {
   const body = options.body ? JSON.parse(options.body) : {};
   server.requests.push({path, body});
   if (server.fail === path) throw Error('Synthetic failure');
+  if (path === '/api/select') {
+    server.assets.find(a => a.asset_id === body.asset_id).selected_candidate_id = body.candidate_id;
+  }
   if (server.hold === path) return new Promise(resolve => server.pending.push({resolve, body}));
   if (server.bodyHold === path) return {
     ok:true, json:() => new Promise(resolve => server.pending.push({resolve, body}))
@@ -101,7 +104,8 @@ def test_select_sends_digest_of_rendered_card(page: Page) -> None:
     page.wait_for_function("server.requests.some(r => r.path === '/api/select')")
     body = page.evaluate("server.requests.find(r => r.path === '/api/select').body")
     assert body == {"asset_id": "description", "candidate_id": "c1", "candidate_digest": "d-c1"}
-    assert page.evaluate("server.requests.filter(r => r.path === '/api/assets').length") == 2
+    page.wait_for_function("!pendingChoices.has('description')")
+    assert page.evaluate("server.requests.filter(r => r.path === '/api/assets').length") == 3
 
 
 @pytest.mark.parametrize("failed", [False, True])
