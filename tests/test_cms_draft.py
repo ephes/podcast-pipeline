@@ -1438,6 +1438,26 @@ def test_changed_or_unverified_audio_stops_preview_and_upload(
     assert not fake.requests
 
 
+def test_audio_edited_during_the_lookups_is_not_uploaded(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fake: FakeCast
+) -> None:
+    workspace = _workspace(tmp_path)
+    _production_history(workspace, _finished_record(workspace, {"auphonic/outputs/pp_73.mp3": 12}))
+    _config(tmp_path, monkeypatch)
+    _all_endpoints(fake)
+    path = workspace / "auphonic/outputs/pp_73.mp3"
+    lookup = fake._lookup
+
+    def edit_then_lookup(request: httpx.Request) -> httpx.Response:
+        path.write_bytes(path.read_bytes()[:-1] + b"X")
+        return lookup(request)
+
+    monkeypatch.setattr(fake, "_lookup", edit_then_lookup)
+    with pytest.raises(typer.BadParameter, match="inputs changed during setup"):
+        _run(workspace)
+    assert not fake.audios
+
+
 def test_unfinished_production_requires_download_or_manual_audio(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fake: FakeCast
 ) -> None:

@@ -625,6 +625,31 @@ def test_delete_skips_running_records_missing_and_reports_failures(
     assert records["cur"].status == CURRENT
 
 
+def test_an_edit_during_the_candidate_status_check_stops_the_delete(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    fake_api: Callable[[list[tuple[int, str]]], _FakeAuphonic],
+) -> None:
+    fake = fake_api([DONE])
+    fake.fixed_status.update({"cur": DONE, "old": DONE})
+    workspace = _workspace(tmp_path)
+    store = EpisodeWorkspaceStore(workspace)
+    _state_with_history(store, _record("old", SUPERSEDED), _downloaded("cur", workspace))
+    fetch = AuphonicClient.fetch_production
+
+    def edit_then_fetch(client: AuphonicClient, uuid: str) -> auphonic_api.AuphonicProduction:
+        if uuid == "old":
+            (store.layout.auphonic_outputs_dir / "ep.mp3").write_bytes(b"mp3-byteX")
+        return fetch(client, uuid)
+
+    monkeypatch.setattr(AuphonicClient, "fetch_production", edit_then_fetch)
+    with pytest.raises(typer.BadParameter, match="superseded Auphonic productions old"):
+        produce.run_auphonic_cleanup(workspace=workspace, dry_run=False)
+    assert "SHA-256 mismatch" in capsys.readouterr().err
+    assert _deletes(fake) == []
+
+
 def test_cleanup_preserves_completed_receipt_when_second_settlement_fails(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,

@@ -1,5 +1,6 @@
 """Verify the paths, byte lengths and SHA-256 digests recorded by an Auphonic download."""
 
+import re
 import stat
 from pathlib import Path
 
@@ -24,7 +25,11 @@ def local_output_size(layout: EpisodeWorkspaceLayout, path: Path) -> int:
 
 
 def has_complete_receipt(record: AuphonicProductionRecord) -> bool:
-    return bool(record.output_receipt) and record.output_sha256.keys() == record.output_receipt.keys()
+    return (
+        bool(record.output_receipt)
+        and record.output_sha256.keys() == record.output_receipt.keys()
+        and all(re.fullmatch(r"[0-9a-f]{64}", digest) for digest in record.output_sha256.values())
+    )
 
 
 def local_output_problem(layout: EpisodeWorkspaceLayout, record: AuphonicProductionRecord) -> str | None:

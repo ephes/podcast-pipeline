@@ -383,6 +383,7 @@ def _audio_for_draft(
     ):
         # Uploading with "enabled" fails today; upload with the site default and set the mode afterwards.
         upload = replace(upload, diarization_mode=None)
+    _revalidate_plan(run)  # the remote lookups took time: the file must still be the verified download
     typer.echo(f"Uploading {audio_file_label(upload.file)} to {AUDIOS_PATH} ...")
     audio = run.client.upload_audio(upload)
     audio_id = int(audio["id"])
@@ -442,6 +443,7 @@ def _add_missing_formats(run: _DraftRun, audio_id: int, audio: dict[str, Any] | 
     if not missing:
         return
     if run.audio_patch_supported(audio_id):
+        _revalidate_plan(run)
         for audio_file in missing:
             typer.echo(f"Adding {audio_file_label(audio_file)} to Audio {audio_id} ...")
             run.client.add_audio_file(audio_id, audio_file)

@@ -34,7 +34,7 @@ from podcast_pipeline.auphonic_payload import (
     build_auphonic_payload,
     resolve_cleanup_superseded,
 )
-from podcast_pipeline.domain.models import EpisodeWorkspace
+from podcast_pipeline.domain.models import AuphonicProductionRecord, EpisodeWorkspace
 from podcast_pipeline.workspace_store import EpisodeWorkspaceStore, WorkspaceStoreError
 
 RESTART_REASON = "replaced by `podcast produce --restart`"
@@ -430,7 +430,7 @@ def cleanup_superseded(
     settlement_pending: list[str] = []
     outcomes = {"deleted": deleted, "skipped": skipped, "failed": failed, "settlement_pending": settlement_pending}
     for record in plan.candidates:
-        outcome = _delete_superseded(client, store, state, record.uuid, describe_record(record))
+        outcome = _delete_superseded(client, store, state, plan.current, record.uuid, describe_record(record))
         outcomes[outcome].append(record.uuid)
         if outcome == "settlement_pending":
             break
@@ -446,6 +446,7 @@ def _delete_superseded(
     client: AuphonicClient,
     store: EpisodeWorkspaceStore,
     state: EpisodeWorkspace,
+    current: AuphonicProductionRecord,
     uuid: str,
     description: str,
 ) -> str:
@@ -460,6 +461,10 @@ def _delete_superseded(
         store.update_auphonic_productions(lambda s: update_record(s, uuid, last_known_state=observed), default=state)
         typer.echo(f"Skipping superseded Auphonic production {uuid}: it is still running.")
         return "skipped"
+    # Deleting is irreversible and the status request took time: check the local files again right before it.
+    if problem := local_output_problem(store.layout, current):
+        typer.echo(f"Not deleting superseded Auphonic production {uuid}: {problem}", err=True)
+        return "failed"
     typer.echo(f"Deleting superseded Auphonic production {description}")
     try:
         client.delete_production(uuid)
