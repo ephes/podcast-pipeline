@@ -443,8 +443,8 @@ def _add_missing_formats(run: _DraftRun, audio_id: int, audio: dict[str, Any] | 
     if not missing:
         return
     if run.audio_patch_supported(audio_id):
-        _revalidate_plan(run)
         for audio_file in missing:
+            _revalidate_plan(run)
             typer.echo(f"Adding {audio_file_label(audio_file)} to Audio {audio_id} ...")
             run.client.add_audio_file(audio_id, audio_file)
         return
