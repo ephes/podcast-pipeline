@@ -14,6 +14,7 @@ from typing import Any
 import typer
 
 from podcast_pipeline.agent_cli_config import collect_agent_cli_issues
+from podcast_pipeline.auphonic_outputs import has_complete_receipt
 from podcast_pipeline.cms_api import CmsApiError
 from podcast_pipeline.cms_draft import CmsConfig, load_cms_config
 from podcast_pipeline.control_json import load_control_json
@@ -323,8 +324,15 @@ def _production_status(
         )
     else:
         production = "no production recorded"
-    if downloaded or state_error:
+    if state_error or (downloaded and record and has_complete_receipt(record)):
         return production, None
+    if downloaded:
+        production += ", incomplete SHA-256 receipt"
+        if last_state != "missing":
+            return production, (
+                f"Before automatic CMS audio selection or cleanup, save local edits and run "
+                f"`podcast produce --workspace {workspace_arg}` to refresh the receipt."
+            )
     if uuid and last_state == "missing":
         # Plain `podcast produce` fails again on a deleted production; a restart is a new paid production.
         return production, (

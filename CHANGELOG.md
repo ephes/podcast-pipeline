@@ -3,7 +3,9 @@
 ## Unreleased
 
 - Automatic CMS audio selection and Auphonic cleanup now check SHA-256 for every recorded output, catching
-  same-size edits. Refresh older size-only receipts with `podcast produce --workspace <ep>`.
+  same-size edits. Refresh older size-only receipts with `podcast produce --workspace <ep>`. Status flags incomplete receipts.
+  A refresh changes the download timestamp, so an existing CMS Audio no longer gets additional formats.
+  Check it in Wagtail before using `--new-audio`, which creates another Audio.
 
 - The standalone web picker preserves both the saved selection and the local custom-text draft when two windows edit the same asset. The editor can reload the saved text after a conflict.
 

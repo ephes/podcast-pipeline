@@ -23,8 +23,12 @@ def local_output_size(layout: EpisodeWorkspaceLayout, path: Path) -> int:
         raise AuphonicApiError(f"Cannot verify local Auphonic output {path}: {exc}") from exc
 
 
+def has_complete_receipt(record: AuphonicProductionRecord) -> bool:
+    return bool(record.output_receipt) and record.output_sha256.keys() == record.output_receipt.keys()
+
+
 def local_output_problem(layout: EpisodeWorkspaceLayout, record: AuphonicProductionRecord) -> str | None:
-    if not record.output_receipt or record.output_sha256.keys() != record.output_receipt.keys():
+    if not has_complete_receipt(record):
         return "incomplete SHA-256 output receipt; run `podcast produce` to download the outputs again"
     for relative, size in record.output_receipt.items():
         if Path(relative).is_absolute():

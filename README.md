@@ -326,6 +326,9 @@ appear in that receipt. Before contacting the CMS, the command checks each recor
 and reads every output in blocks to compare its SHA-256 with the download. This can take time for large files.
 For missing or changed files or older size-only receipts, run `podcast produce --workspace <ep>` without
 `--restart` or `--update` to download the existing production again. Save any local edits elsewhere first.
+Each download gets a new timestamp, even for identical bytes. A draft can reuse an earlier Audio, but
+`cms-draft` will skip adding formats to it. Check the existing Audio in Wagtail before using `--new-audio`,
+which creates another Audio and leaves the previous one in place.
 Workspaces without production history entries, including older workspaces
 with only a production UUID, retain directory discovery. An explicit `cms.audio_file` selects that file
 and discovers sibling formats in its directory independently of the production history.

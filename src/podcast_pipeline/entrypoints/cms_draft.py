@@ -422,7 +422,9 @@ def _add_missing_formats(run: _DraftRun, audio_id: int, audio: dict[str, Any] | 
         # and even without further formats the draft still plays the older MP3.
         run.steps.append(
             f"Audio {audio_id} was not uploaded from the current Auphonic download and MP3, so no further formats "
-            "were added to it; run `podcast cms-draft --new-audio` to upload the current MP3 and its formats, "
+            "were added to it. Even a repeat download gets a new timestamp. Check the existing Audio in Wagtail "
+            "first. If you need another Audio, run `podcast cms-draft --new-audio` to upload the current MP3 "
+            "and its formats, "
             f"then follow that run's steps instead of the remaining steps for Audio {audio_id}."
         )
         return

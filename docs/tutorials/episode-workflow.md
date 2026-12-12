@@ -951,6 +951,9 @@ local edits elsewhere and run `podcast produce --workspace <ep>` to download the
 download and MP3 an uploaded Audio came from (`audio_generation`). Further formats are added or listed only for an Audio
 from the current download and MP3; a reused Audio from an earlier (or unrecorded) download or MP3 gets a step to
 run `cms-draft --new-audio` instead, also when the new download has no further formats.
+Each download gets a new timestamp, even for identical bytes. A draft can reuse an earlier Audio, but
+`cms-draft` will skip adding formats to it. Check the existing Audio in Wagtail before using `--new-audio`,
+which creates another Audio and leaves the previous one in place.
 Workspaces without production history entries, including older workspaces
 with only a production UUID, retain directory discovery. An explicit `cms.audio_file` selects that file
 and discovers sibling formats in its directory independently of the production history.
@@ -991,7 +994,8 @@ Status only reads the evidence. These reads count toward its 8 MiB per-file and 
 total limits. If either prevents verification, status reports an incomplete inspection.
 
 Status shows the current Auphonic UUID, last known state and recorded download time from
-`state.json`. Use `podcast produce` to start or resume production. When the recorded
+`state.json`. It flags missing or incomplete sets of SHA-256 entries without reading the audio files.
+Use `podcast produce` to start or resume production. When the recorded
 production no longer exists in Auphonic, status names `podcast produce --restart`, which starts
 a new paid production; run it only when you want that. The CMS line shows the
 episode ID, audio attachment flag and pending transcript flag from `cms/draft.json`.

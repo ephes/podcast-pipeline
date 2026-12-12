@@ -80,7 +80,8 @@ def test_status_shows_recorded_production_and_cms_steps(tmp_path: Path, monkeypa
     state.write_text(
         '{"episode_id":"ep","root_dir":".","auphonic_production_uuid":"new",'
         '"auphonic_productions":[{"uuid":"new","last_known_state":"done",'
-        '"outputs_downloaded_at":"2026-12-10T00:00:00Z"}]}'
+        '"outputs_downloaded_at":"2026-12-10T00:00:00Z","output_receipt":{"auphonic/outputs/ep.mp3":3},'
+        '"output_sha256":{"auphonic/outputs/ep.mp3":"' + "a" * 64 + '"}}]}'
     )
     cms.write_text('{"base_url":"https://example.org","episode_id":42}')
     result = runner.invoke(app, args)
@@ -88,6 +89,18 @@ def test_status_shows_recorded_production_and_cms_steps(tmp_path: Path, monkeypa
     assert "uuid=new, last_known_state=done, outputs_downloaded_at=2026-12-10T00:00:00" in result.output
     assert "podcast produce --workspace" not in result.output
     assert "podcast cms-publish --workspace" in result.output
+
+
+def test_status_suggests_refresh_for_size_only_receipt(tmp_path: Path) -> None:
+    (tmp_path / "state.json").write_text(
+        '{"episode_id":"ep","root_dir":".","auphonic_production_uuid":"new",'
+        '"auphonic_productions":[{"uuid":"new","last_known_state":"done",'
+        '"outputs_downloaded_at":"2026-12-10T00:00:00Z","output_receipt":{"auphonic/outputs/ep.mp3":3}}]}'
+    )
+    result = CliRunner().invoke(app, ["status", "--workspace", str(tmp_path)])
+    assert result.exit_code == 0
+    assert "incomplete SHA-256 receipt" in result.output
+    assert result.output.index("podcast produce --workspace") < result.output.index("podcast cms-draft --workspace")
 
 
 def test_status_asks_for_the_transcript_even_when_chunks_exist(tmp_path: Path) -> None:

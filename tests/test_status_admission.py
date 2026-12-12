@@ -44,7 +44,13 @@ def test_status_refuses_unusable_artifact(
     assert result.exception is None or isinstance(result.exception, SystemExit), repr(result.exception)
     assert "invalid" in result.output.lower() or "incomplete" in result.output.lower()
     assert "review convergence: ok" not in result.output
-    assert path.lstat() == before
+    # A read may advance atime, including across a whole-second boundary.
+    after = path.lstat()
+    assert os.path.samestat(before, after)
+    assert after.st_mode == before.st_mode
+    assert after.st_size == before.st_size
+    assert after.st_mtime_ns == before.st_mtime_ns
+    assert after.st_ctime_ns == before.st_ctime_ns
 
 
 def test_status_stops_inventory_at_total_entry_limit(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

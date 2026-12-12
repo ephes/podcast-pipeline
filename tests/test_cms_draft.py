@@ -1569,4 +1569,7 @@ def test_reused_audio_from_another_mp3_gets_the_new_audio_step(
     capsys.readouterr()
     _run(workspace)
     assert fake.audios[83].get("added", []) == []
-    assert "run `podcast cms-draft --new-audio`" in capsys.readouterr().out
+    message = capsys.readouterr().out
+    assert "Check the existing Audio in Wagtail" in message
+    assert "run `podcast cms-draft --new-audio`" in message
+    assert len(fake.audios) == 1
