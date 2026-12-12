@@ -6,6 +6,7 @@ goes through ``httpx.MockTransport``.
 
 from __future__ import annotations
 
+import hashlib
 import json
 from collections.abc import AsyncIterator, Callable, Iterator
 from pathlib import Path
@@ -1322,7 +1323,9 @@ def test_produce_marks_downloaded_only_after_complete_set(
     else:
         original_mark = produce.mark_outputs_downloaded
 
-        def mark(state: EpisodeWorkspace, uuid: str, receipt: dict[str, int]) -> EpisodeWorkspace:
+        def mark(
+            state: EpisodeWorkspace, uuid: str, receipt: dict[str, int], digests: dict[str, str]
+        ) -> EpisodeWorkspace:
             assert {p.name: p.read_bytes() for p in output_dir.iterdir()} == {
                 "ep.mp3": b"mp3-bytes",
                 "ep.ogg": b"ogg-bytes",
@@ -1331,7 +1334,11 @@ def test_produce_marks_downloaded_only_after_complete_set(
                 "auphonic/outputs/ep.mp3": len(b"mp3-bytes"),
                 "auphonic/outputs/ep.ogg": len(b"ogg-bytes"),
             }
-            return original_mark(state, uuid, receipt)
+            assert digests == {
+                "auphonic/outputs/ep.mp3": hashlib.sha256(b"mp3-bytes").hexdigest(),
+                "auphonic/outputs/ep.ogg": hashlib.sha256(b"ogg-bytes").hexdigest(),
+            }
+            return original_mark(state, uuid, receipt, digests)
 
         monkeypatch.setattr(produce, "mark_outputs_downloaded", mark)
         produce.run_produce(workspace=workspace, dry_run=False)

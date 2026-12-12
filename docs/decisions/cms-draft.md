@@ -95,9 +95,11 @@ or write files.
 
 For automatic CMS audio selection, both the dry run and upload use the current production's download receipt
 in `state.json`. The preferred MP3 (or the only recorded MP3) and its same-stem additional formats must
-appear in that receipt. Before contacting the CMS, the command verifies every recorded file and byte length.
-Run `podcast produce` to finish an incomplete download or restore missing or resized files. A byte count
-cannot detect a same-size edit. Workspaces without production history entries, including older workspaces
+appear in that receipt. Before contacting the CMS, the command checks each recorded path and byte length
+and reads every output in blocks to compare its SHA-256 with the download. This can take time for large files.
+For missing or changed files or older size-only receipts, run `podcast produce --workspace <ep>` without
+`--restart` or `--update` to download the existing production again. Save any local edits elsewhere first.
+Workspaces without production history entries, including older workspaces
 with only a production UUID, retain directory discovery. An explicit `cms.audio_file` selects that file
 and discovers sibling formats in its directory independently of the production history.
 A live run holds the production lock from reading its inputs to the last upload, and `cms/draft.json` records

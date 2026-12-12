@@ -28,7 +28,7 @@ from podcast_pipeline.auphonic_history import (
     plan_cleanup,
     update_record,
 )
-from podcast_pipeline.auphonic_outputs import local_output_problem, local_output_size
+from podcast_pipeline.auphonic_outputs import local_output_problem
 from podcast_pipeline.auphonic_payload import (
     AuphonicConfigError,
     build_auphonic_payload,
@@ -133,11 +133,16 @@ def _produce(
         output_files = client.list_output_files(production_uuid)
     if not output_files:
         raise AuphonicApiError("Auphonic production completed without output files.")
-    paths = client.download_outputs(output_files, store.layout.auphonic_outputs_dir)
-    receipt = {path.relative_to(store.layout.root).as_posix(): local_output_size(store.layout, path) for path in paths}
+    downloads = client.download_outputs_with_receipt(output_files, store.layout.auphonic_outputs_dir)
+    receipt = {path.relative_to(store.layout.root).as_posix(): digest for path, digest in downloads.items()}
     finished = production_uuid
     store.update_auphonic_productions(
-        lambda state: mark_outputs_downloaded(state, finished, receipt),
+        lambda state: mark_outputs_downloaded(
+            state,
+            finished,
+            {name: d.size for name, d in receipt.items()},
+            {name: d.sha256 for name, d in receipt.items()},
+        ),
         default=workspace_state,
     )
     return production
@@ -370,7 +375,7 @@ def _print_plan(plan: CleanupPlan, store: EpisodeWorkspaceStore) -> None:
         typer.echo(f"  {describe_record(record)}")
     blocked = plan.blocked_reason
     if blocked is None and plan.current is not None:
-        blocked = local_output_problem(store.layout, plan.current.output_receipt)
+        blocked = local_output_problem(store.layout, plan.current)
     if blocked is not None:
         typer.echo(f"Nothing would be deleted right now: {blocked}.")
     else:
@@ -416,7 +421,7 @@ def cleanup_superseded(
             f"(status: {current.status_string or current.status})."
         )
 
-    if problem := local_output_problem(store.layout, plan.current.output_receipt):
+    if problem := local_output_problem(store.layout, plan.current):
         raise AuphonicCleanupBlockedError(f"Not deleting superseded Auphonic productions: {problem}.")
 
     deleted: list[str] = []

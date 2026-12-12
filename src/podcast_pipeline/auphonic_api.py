@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import hashlib
 import json
 import logging
 import math
@@ -22,6 +23,12 @@ from urllib.parse import quote, urlparse, urlsplit
 import httpx
 
 from podcast_pipeline.review_loop_engine import unique_json_members
+
+
+@dataclass(frozen=True)
+class OutputDigest:
+    size: int
+    sha256: str
 
 
 class AuphonicApiError(RuntimeError):
@@ -512,6 +519,12 @@ class AuphonicClient:
         return ()
 
     def download_outputs(self, outputs: Sequence[AuphonicOutputFile], output_dir: Path) -> tuple[Path, ...]:
+        return tuple(self.download_outputs_with_receipt(outputs, output_dir))
+
+    def download_outputs_with_receipt(
+        self, outputs: Sequence[AuphonicOutputFile], output_dir: Path
+    ) -> dict[Path, OutputDigest]:
+        """Publish the complete set and return measurements from the download streams."""
         staging: Path | None = None
         keep_staging = False
         try:
@@ -519,9 +532,9 @@ class AuphonicClient:
             staging = Path(tempfile.mkdtemp(dir=output_dir, prefix=".outputs-"))
             incoming = staging / "incoming"
             incoming.mkdir()
-            filenames = asyncio.run(self._stage_outputs(outputs, incoming))
-            _publish_outputs(incoming, output_dir, filenames)
-            return tuple(output_dir / filename for filename in filenames)
+            digests = asyncio.run(self._stage_outputs(outputs, incoming))
+            _publish_outputs(incoming, output_dir, list(digests))
+            return {output_dir / name: digest for name, digest in digests.items()}
         except _OutputRollbackError:
             keep_staging = True
             raise
@@ -538,7 +551,8 @@ class AuphonicClient:
                         "Could not remove download staging directory %s: %s", staging, exc
                     )
 
-    async def _stage_outputs(self, outputs: Sequence[AuphonicOutputFile], incoming: Path) -> list[str]:
+    async def _stage_outputs(self, outputs: Sequence[AuphonicOutputFile], incoming: Path) -> dict[str, OutputDigest]:
+        digests: dict[str, OutputDigest] = {}
         assert self._transport is None or isinstance(self._transport, httpx.AsyncBaseTransport)
         used: set[str] = set()
         filenames = [_unique_filename(output.filename, used, idx) for idx, output in enumerate(outputs, start=1)]
@@ -553,14 +567,15 @@ class AuphonicClient:
             for output, filename in zip(outputs, filenames, strict=True):
                 if remaining_bytes == 0:
                     raise AuphonicApiError(f"Failed to download {filename}: staging byte limit exceeded")
-                remaining_bytes -= await _download_file(
+                digests[filename] = await _download_file(
                     client,
                     output.url,
                     incoming / filename,
                     max_bytes=min(self._download_max_bytes, remaining_bytes),
                     timeout_seconds=self._download_timeout_seconds,
                 )
-        return filenames
+                remaining_bytes -= digests[filename].size
+        return digests
 
 
 def _positive_finite(name: str, value: float) -> None:
@@ -1194,7 +1209,7 @@ async def _download_file(
     *,
     max_bytes: int,
     timeout_seconds: float,
-) -> int:
+) -> OutputDigest:
     deadline = time.monotonic() + timeout_seconds
     try:
         async with asyncio.timeout(timeout_seconds):
@@ -1254,7 +1269,8 @@ def _check_download_response(response: httpx.Response, max_bytes: int, filename:
 
 async def _atomic_write_stream(
     path: Path, chunks: AsyncIterable[bytes], *, max_bytes: int, deadline: float, expected_length: int | None
-) -> int:
+) -> OutputDigest:
+    digest = hashlib.sha256()
     tmp_path: Path | None = None
     total = 0
     try:
@@ -1273,7 +1289,9 @@ async def _atomic_write_stream(
                 total += len(chunk)
                 if total > max_bytes:
                     raise AuphonicApiError(f"Failed to download {path.name}: byte limit exceeded")
-                tmp.write(chunk)
+                if tmp.write(chunk) != len(chunk):
+                    raise OSError("short output write")
+                digest.update(chunk)
             if expected_length is not None and total != expected_length:
                 raise AuphonicApiError(f"Failed to download {path.name}: Content-Length mismatch")
             tmp.flush()
@@ -1283,7 +1301,7 @@ async def _atomic_write_stream(
         if total == 0:
             raise AuphonicApiError(f"Failed to download {path.name}: empty output")
         os.replace(tmp_path, path)
-        return total
+        return OutputDigest(total, digest.hexdigest())
     finally:
         if tmp_path is not None:
             try:

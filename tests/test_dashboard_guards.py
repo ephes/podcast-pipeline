@@ -5,6 +5,7 @@ The Auphonic API is never called: ``run_produce`` tests patch ``AuphonicClient``
 
 from __future__ import annotations
 
+import hashlib
 import http.client
 import json
 import threading
@@ -19,7 +20,7 @@ import pytest
 import typer
 from starlette.testclient import TestClient
 
-from podcast_pipeline.auphonic_api import AuphonicApiError
+from podcast_pipeline.auphonic_api import AuphonicApiError, OutputDigest
 from podcast_pipeline.dashboard_context import DashboardContext
 from podcast_pipeline.domain.models import Asset, AssetKind, Candidate, EpisodeWorkspace, TextFormat
 from podcast_pipeline.entrypoints import dashboard_web, produce
@@ -348,11 +349,11 @@ class _FakeAuphonicClient:
     def list_output_files(self, _uuid: str) -> list[object]:
         return []
 
-    def download_outputs(self, _files: object, target: Path) -> tuple[Path, ...]:
+    def download_outputs_with_receipt(self, _files: object, target: Path) -> dict[Path, OutputDigest]:
         target.mkdir(parents=True, exist_ok=True)
         output = target / "ep.mp3"
         output.write_bytes(b"mp3-bytes")
-        return (output,)
+        return {output: OutputDigest(9, hashlib.sha256(b"mp3-bytes").hexdigest())}
 
 
 @pytest.fixture()

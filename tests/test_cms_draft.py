@@ -6,6 +6,7 @@ backed by a small in-memory fake of the editor endpoints.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 from pathlib import Path
@@ -1348,12 +1349,19 @@ def _production_history(workspace: Path, *records: dict[str, Any]) -> None:
     (workspace / "state.json").write_text(json.dumps(state), encoding="utf-8")
 
 
-def _finished_record(receipt: dict[str, int]) -> dict[str, Any]:
+def _finished_record(workspace: Path, receipt: dict[str, int]) -> dict[str, Any]:
     return {
         "uuid": "latest",
         "last_known_state": "done",
         "outputs_downloaded_at": "2026-12-10T12:00:00Z",
         "output_receipt": receipt,
+        "output_sha256": {
+            name: hashlib.sha256(path.read_bytes()).hexdigest()
+            if path.parent == workspace / "auphonic/outputs" and path.is_file()
+            else "0" * 64
+            for name in receipt
+            for path in [workspace / name]
+        },
     }
 
 
@@ -1370,8 +1378,12 @@ def test_receipt_selects_same_audio_for_preview_and_upload(
     if extra:
         (outputs / "fresh.m4a").write_bytes(b"m4a")
         receipt["auphonic/outputs/fresh.m4a"] = 3
-    previous = {**_finished_record({"auphonic/outputs/pp_73.opus": 4}), "uuid": "old", "status": "superseded"}
-    _production_history(workspace, previous, _finished_record(receipt))
+    previous = {
+        **_finished_record(workspace, {"auphonic/outputs/pp_73.opus": 4}),
+        "uuid": "old",
+        "status": "superseded",
+    }
+    _production_history(workspace, previous, _finished_record(workspace, receipt))
     _config(tmp_path, monkeypatch)
     _all_endpoints(fake)
 
@@ -1398,10 +1410,31 @@ def test_invalid_receipt_stops_before_cms(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fake: FakeCast, relative: str, size: int, error: str
 ) -> None:
     workspace = _workspace(tmp_path)
-    _production_history(workspace, _finished_record({"auphonic/outputs/pp_73.mp3": 12, relative: size}))
+    _production_history(workspace, _finished_record(workspace, {"auphonic/outputs/pp_73.mp3": 12, relative: size}))
     _config(tmp_path, monkeypatch)
     with pytest.raises(typer.BadParameter, match=error):
         _run(workspace)
+    assert not fake.requests
+
+
+@pytest.mark.parametrize("damage", ["mp3", "opus", "legacy", "partial"])
+def test_changed_or_unverified_audio_stops_preview_and_upload(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fake: FakeCast, damage: str
+) -> None:
+    workspace = _workspace(tmp_path)
+    record = _finished_record(workspace, {"auphonic/outputs/pp_73.mp3": 12, "auphonic/outputs/pp_73.opus": 4})
+    if damage == "legacy":
+        del record["output_sha256"]
+    elif damage == "partial":
+        del record["output_sha256"]["auphonic/outputs/pp_73.opus"]
+    else:
+        path = workspace / f"auphonic/outputs/pp_73.{damage}"
+        path.write_bytes(path.read_bytes()[:-1] + b"X")
+    _production_history(workspace, record)
+    _config(tmp_path, monkeypatch)
+    for dry_run in (True, False):
+        with pytest.raises(typer.BadParameter, match="SHA-256.*podcast produce"):
+            cms_entry.run_cms_draft(workspace=workspace, dry_run=dry_run)
     assert not fake.requests
 
 
@@ -1434,7 +1467,7 @@ def test_receipt_matches_audio_suffixes_case_insensitively(tmp_path: Path, monke
     (outputs / "pp_73.OPUS").write_bytes(b"opus")
     (outputs / "alternate.mp3").write_bytes(b"other")
     receipt = {"auphonic/outputs/pp_73.MP3": 3, "auphonic/outputs/pp_73.OPUS": 4, "auphonic/outputs/alternate.mp3": 5}
-    _production_history(workspace, _finished_record(receipt))
+    _production_history(workspace, _finished_record(workspace, receipt))
     plan = _plan(tmp_path, monkeypatch, workspace)
     assert plan.audio.file.path == outputs / "pp_73.MP3"
     assert [(item.field, item.path) for item in plan.extra_audio_files] == [("opus", outputs / "pp_73.OPUS")]
@@ -1474,7 +1507,7 @@ def test_formats_join_only_an_audio_from_the_current_download(
     outputs = workspace / "auphonic/outputs"
     (outputs / "pp_73.m4a").write_bytes(b"m4a")
     first = {"auphonic/outputs/pp_73.mp3": 12, "auphonic/outputs/pp_73.m4a": 3}
-    _production_history(workspace, _finished_record(first))
+    _production_history(workspace, _finished_record(workspace, first))
     _config(tmp_path, monkeypatch)
     _all_endpoints(fake)
     _run(workspace)
@@ -1485,7 +1518,7 @@ def test_formats_join_only_an_audio_from_the_current_download(
     (outputs / "fresh.mp3").write_bytes(b"fresh mp3")
     (outputs / "fresh.m4a").write_bytes(b"new")
     second = {
-        **_finished_record({"auphonic/outputs/fresh.mp3": 9, "auphonic/outputs/fresh.m4a": 3}),
+        **_finished_record(workspace, {"auphonic/outputs/fresh.mp3": 9, "auphonic/outputs/fresh.m4a": 3}),
         "outputs_downloaded_at": "2026-12-11T12:00:00Z",
     }
     _production_history(workspace, second)
@@ -1503,7 +1536,7 @@ def test_receipt_recognises_a_file_named_only_by_its_mp3_suffix(
     workspace = _workspace(tmp_path, extra_formats=False)
     outputs = workspace / "auphonic/outputs"
     (outputs / ".mp3").write_bytes(b"mp3")
-    _production_history(workspace, _finished_record({"auphonic/outputs/.mp3": 3}))
+    _production_history(workspace, _finished_record(workspace, {"auphonic/outputs/.mp3": 3}))
     assert _plan(tmp_path, monkeypatch, workspace).audio.file.path == outputs / ".mp3"
 
 
@@ -1517,7 +1550,7 @@ def test_reused_audio_from_another_mp3_gets_the_new_audio_step(
     (outputs / "alternate.m4a").write_bytes(b"m4a")
     receipt = {"auphonic/outputs/pp_73.mp3": 12}
     receipt |= {"auphonic/outputs/alternate.mp3": 3, "auphonic/outputs/alternate.m4a": 3}
-    _production_history(workspace, _finished_record(receipt))
+    _production_history(workspace, _finished_record(workspace, receipt))
     _config(tmp_path, monkeypatch)
     _all_endpoints(fake)
     _run(workspace)
@@ -1528,7 +1561,10 @@ def test_reused_audio_from_another_mp3_gets_the_new_audio_step(
         # A new MP3-only download: the draft would otherwise keep playing the old MP3 silently.
         _production_history(
             workspace,
-            {**_finished_record({"auphonic/outputs/pp_73.mp3": 12}), "outputs_downloaded_at": "2026-12-11T12:00:00Z"},
+            {
+                **_finished_record(workspace, {"auphonic/outputs/pp_73.mp3": 12}),
+                "outputs_downloaded_at": "2026-12-11T12:00:00Z",
+            },
         )
     capsys.readouterr()
     _run(workspace)

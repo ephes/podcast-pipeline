@@ -326,7 +326,7 @@ def _resolve_audio_files(
         current = current_record(state)
         if current is None or current.outputs_downloaded_at is None or not current.output_receipt:
             raise CmsConfigError("No current Auphonic download receipt; run `podcast produce` first.")
-        if problem := local_output_problem(layout, current.output_receipt):
+        if problem := local_output_problem(layout, current):
             raise CmsConfigError(problem)
         recorded = {layout.root / relative for relative in current.output_receipt}
     basename = _output_basename(episode_yaml) or layout.root.name

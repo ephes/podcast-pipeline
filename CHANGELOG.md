@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Automatic CMS audio selection and Auphonic cleanup now check SHA-256 for every recorded output, catching
+  same-size edits. Refresh older size-only receipts with `podcast produce --workspace <ep>`.
+
 - The standalone web picker preserves both the saved selection and the local custom-text draft when two windows edit the same asset. The editor can reload the saved text after a conflict.
 
 - `podcast cms-examples` counts overlapping episodes once toward `--limit` and preserves the previous export if it encounters conflicting records for one example ID.

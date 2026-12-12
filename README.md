@@ -45,8 +45,8 @@ uploading the stems again: it applies the current preset, metadata, chapters and
 again (`--update --dry-run` prints the update requests). Re-running a finished production costs credits again.
 `state.json` records every production the workspace created; `podcast auphonic-cleanup` lists the ones a `--restart`
 superseded and `--delete` removes them from the Auphonic account (irreversible, and only while the current production
-is Done and the local output files match the recorded paths and byte lengths). If the receipt is missing or the
-files have changed size or disappeared, run `podcast produce` to download the current outputs again.
+is Done and the local output files match the recorded paths, byte lengths and SHA-256 digests). If the receipt
+lacks digests or any file is missing or changed, run `podcast produce` to download the current outputs again.
 `podcast produce --cleanup`, or `auphonic.cleanup_superseded: true`, cleans up automatically after a successful run.
 Deleting the current production in the Auphonic web UI also deletes its stems:
 `produce` and `--update` then stop and ask for `--restart`. Outputs are named after the episode (`output_basename`,
@@ -322,9 +322,11 @@ or write files.
 
 For automatic CMS audio selection, both the dry run and upload use the current production's download receipt
 in `state.json`. The preferred MP3 (or the only recorded MP3) and its same-stem additional formats must
-appear in that receipt. Before contacting the CMS, the command verifies every recorded file and byte length.
-Run `podcast produce` to finish an incomplete download or restore missing or resized files. A byte count
-cannot detect a same-size edit. Workspaces without production history entries, including older workspaces
+appear in that receipt. Before contacting the CMS, the command checks each recorded path and byte length
+and reads every output in blocks to compare its SHA-256 with the download. This can take time for large files.
+For missing or changed files or older size-only receipts, run `podcast produce --workspace <ep>` without
+`--restart` or `--update` to download the existing production again. Save any local edits elsewhere first.
+Workspaces without production history entries, including older workspaces
 with only a production UUID, retain directory discovery. An explicit `cms.audio_file` selects that file
 and discovers sibling formats in its directory independently of the production history.
 

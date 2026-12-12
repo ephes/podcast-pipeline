@@ -75,16 +75,23 @@ def update_record(workspace: EpisodeWorkspace, uuid: str, **changes: object) -> 
 
 
 def mark_outputs_downloaded(
-    workspace: EpisodeWorkspace, uuid: str, output_receipt: dict[str, int]
+    workspace: EpisodeWorkspace, uuid: str, output_receipt: dict[str, int], output_sha256: dict[str, str]
 ) -> EpisodeWorkspace:
     return update_record(
-        workspace, uuid, last_known_state="done", outputs_downloaded_at=_now(), output_receipt=output_receipt
+        workspace,
+        uuid,
+        last_known_state="done",
+        outputs_downloaded_at=_now(),
+        output_receipt=output_receipt,
+        output_sha256=output_sha256,
     )
 
 
 def mark_rerun_started(workspace: EpisodeWorkspace, uuid: str) -> EpisodeWorkspace:
     """The production runs again (``--update``): the downloaded outputs no longer match its latest run."""
-    return update_record(workspace, uuid, last_known_state=None, outputs_downloaded_at=None, output_receipt={})
+    return update_record(
+        workspace, uuid, last_known_state=None, outputs_downloaded_at=None, output_receipt={}, output_sha256={}
+    )
 
 
 def mark_deleted(workspace: EpisodeWorkspace, uuid: str, *, last_known_state: str | None = None) -> EpisodeWorkspace:

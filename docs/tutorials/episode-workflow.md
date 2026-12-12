@@ -416,7 +416,9 @@ redone) in the Auphonic account. `state.json` therefore records every production
 in `auphonic_productions`, not only the current one in `auphonic_production_uuid`. Each entry has the production's
 `uuid`, its `status` in the history (`current`, `superseded` or `deleted`), `created_at`, `last_known_state` (the
 Auphonic state last seen: `done`, `error`, `not_started`, `changed`, `running` or `missing`), `outputs_downloaded_at`
-and `output_receipt` (workspace-relative paths and byte lengths of the downloaded files), and for a replaced one `superseded_at`, `superseded_by` and `superseded_reason` (for example
+and two maps keyed by workspace-relative path. `output_receipt` stores byte lengths and `output_sha256` stores
+SHA-256 digests computed while downloading. Both are saved together after all files have been published.
+For a replaced production the history also records `superseded_at`, `superseded_by` and `superseded_reason` (for example
 "replaced by `podcast produce --restart`"). A production UUID stored before this history existed is added to it the
 next time `produce` replaces it (without `created_at`).
 
@@ -437,10 +439,11 @@ What is deleted, and when:
   `deleted`, and anything that is not in the history (for example productions of other episodes, or ones created in
   the Auphonic web UI) are never deleted.
 - Before deleting, cleanup confirms with Auphonic that the current production is still Done and checks that every
-  file in its latest output receipt is a regular file at the recorded workspace path with the recorded byte length
+  file in its latest output receipt is a regular file at the recorded workspace path with the recorded byte length and SHA-256
   (`auphonic/` or `auphonic/outputs/` may be a symlink, for example to an external media disk).
-  Run `podcast produce` again to refresh the current outputs if a legacy workspace lacks a receipt or a file no longer
-  matches. An `--update` clears the receipt until the new run's outputs have been downloaded.
+  A missing or size-only receipt also blocks cleanup. Back up any local edits, then run
+  `podcast produce --workspace <ep>` to download the existing production again and refresh both maps.
+  `--update` clears both maps until the new run's outputs have been downloaded.
 - A superseded production that Auphonic reports as still running is skipped; one that no longer exists (404 on the
   status check or on the delete request, for example because it was deleted in the Auphonic web UI) is recorded as
   deleted. Failed deletions stay `superseded` and are retried by the next cleanup.
@@ -939,15 +942,16 @@ or write files.
 
 For automatic CMS audio selection, both the dry run and upload use the current production's download receipt
 in `state.json`. The preferred MP3 (or the only recorded MP3) and its same-stem additional formats must
-appear in that receipt. Before contacting the CMS, the command verifies every recorded file and byte length.
-Run `podcast produce` to finish an incomplete download or restore missing or resized files. Every live
+appear in that receipt. Before contacting the CMS, the command checks every recorded path, byte length and SHA-256.
+Reading all files in blocks can take time. For a size-only receipt or missing or changed files, save any
+local edits elsewhere and run `podcast produce --workspace <ep>` to download the existing outputs again. Every live
 `cms-draft` (also with `cms.audio_file`) takes the workspace's production lock (`auphonic/.produce.lock`, so
 `auphonic/` must be writable) before it reads its inputs: it refuses to start while `podcast produce` runs, and
 `podcast produce` refuses to start until the draft run has finished its uploads. `cms/draft.json` records which
 download and MP3 an uploaded Audio came from (`audio_generation`). Further formats are added or listed only for an Audio
 from the current download and MP3; a reused Audio from an earlier (or unrecorded) download or MP3 gets a step to
-run `cms-draft --new-audio` instead, also when the new download has no further formats. A byte count
-cannot detect a same-size edit. Workspaces without production history entries, including older workspaces
+run `cms-draft --new-audio` instead, also when the new download has no further formats.
+Workspaces without production history entries, including older workspaces
 with only a production UUID, retain directory discovery. An explicit `cms.audio_file` selects that file
 and discovers sibling formats in its directory independently of the production history.
 

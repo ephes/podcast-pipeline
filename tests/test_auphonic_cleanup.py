@@ -8,6 +8,7 @@ outputs. Every request goes through ``httpx.MockTransport``.
 
 from __future__ import annotations
 
+import hashlib
 from collections.abc import Callable, Iterator
 from datetime import UTC, datetime
 from pathlib import Path
@@ -92,6 +93,7 @@ def _downloaded(uuid: str, workspace: Path) -> AuphonicProductionRecord:
         last_known_state="done",
         outputs_downloaded_at=datetime.now(UTC),
         output_receipt={path.relative_to(workspace).as_posix(): len(content)},
+        output_sha256={path.relative_to(workspace).as_posix(): hashlib.sha256(content).hexdigest()},
     )
 
 
@@ -321,7 +323,7 @@ def test_no_cleanup_when_the_download_fails(
     def failing_download(*_args: object, **_kwargs: object) -> None:
         raise AuphonicApiError("disk full")
 
-    monkeypatch.setattr(AuphonicClient, "download_outputs", failing_download)
+    monkeypatch.setattr(AuphonicClient, "download_outputs_with_receipt", failing_download)
     with pytest.raises(typer.BadParameter, match="disk full"):
         produce.run_produce(workspace=workspace, dry_run=False, restart=True, cleanup=True)
 
@@ -343,6 +345,7 @@ def test_update_forgets_the_downloaded_outputs_until_the_rerun_is_downloaded(
     current = store.read_state().auphonic_productions[-1]
     assert (current.uuid, current.outputs_downloaded_at, current.last_known_state) == ("prod-2", None, None)
     assert current.output_receipt == {}
+    assert current.output_sha256 == {}
     with pytest.raises(typer.BadParameter, match="have not been downloaded"):
         produce.run_auphonic_cleanup(workspace=workspace, dry_run=False)
 
@@ -420,7 +423,7 @@ def test_dry_run_says_when_nothing_would_be_deleted_yet(tmp_path: Path) -> None:
     assert "Nothing would be deleted right now" in result.output
 
 
-@pytest.mark.parametrize("damage", ["missing", "truncated"])
+@pytest.mark.parametrize("damage", ["missing", "truncated", "replaced"])
 def test_cleanup_requires_the_downloaded_output_until_refreshed(
     tmp_path: Path, fake_api: Callable[[list[tuple[int, str]]], _FakeAuphonic], damage: str
 ) -> None:
@@ -432,6 +435,10 @@ def test_cleanup_requires_the_downloaded_output_until_refreshed(
     output = store.layout.auphonic_outputs_dir / "ep.mp3"
     if damage == "missing":
         output.unlink()
+    elif damage == "replaced":
+        output.write_bytes(b"mp3-byteX")
+        preview = CliRunner().invoke(app, ["auphonic-cleanup", "--workspace", str(workspace)])
+        assert "Nothing would be deleted" in preview.output and "SHA-256" in preview.output
     else:
         output.write_bytes(b"short")
 
@@ -443,6 +450,29 @@ def test_cleanup_requires_the_downloaded_output_until_refreshed(
     produce.run_auphonic_cleanup(workspace=workspace, dry_run=False)
     assert fake.started == ["prod-1", "prod-2"]
     assert fake.deleted == ["prod-1"]
+
+
+def test_auto_cleanup_checks_the_stream_even_if_published_bytes_change(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    fake_api: Callable[[list[tuple[int, str]]], _FakeAuphonic],
+) -> None:
+    fake = fake_api([DONE])
+    workspace = _workspace(tmp_path)
+    produce.run_produce(workspace=workspace, dry_run=False)
+    publish = auphonic_api._publish_outputs
+
+    def replace_after_publish(incoming: Path, output_dir: Path, filenames: list[str]) -> None:
+        publish(incoming, output_dir, filenames)
+        (output_dir / "ep.mp3").write_bytes(b"mp3-byteX")
+
+    monkeypatch.setattr(auphonic_api, "_publish_outputs", replace_after_publish)
+    produce.run_produce(workspace=workspace, dry_run=False, restart=True, cleanup=True)
+    assert "SHA-256" in capsys.readouterr().err
+    assert _deletes(fake) == []
+    current = EpisodeWorkspaceStore(workspace).read_state().auphonic_productions[-1]
+    assert current.output_sha256 == {"auphonic/outputs/ep.mp3": hashlib.sha256(b"mp3-bytes").hexdigest()}
 
 
 def test_cleanup_accepts_a_symlinked_output_directory(
@@ -466,8 +496,9 @@ def test_cleanup_accepts_a_symlinked_output_directory(
     assert fake.deleted == ["prod-1"]
 
 
+@pytest.mark.parametrize("sizes_only", [True, False])
 def test_cleanup_prompts_legacy_workspaces_to_refresh_outputs(
-    tmp_path: Path, fake_api: Callable[[list[tuple[int, str]]], _FakeAuphonic]
+    tmp_path: Path, sizes_only: bool, fake_api: Callable[[list[tuple[int, str]]], _FakeAuphonic]
 ) -> None:
     fake = fake_api([DONE])
     fake.fixed_status.update({"cur": DONE, "old": DONE})
@@ -476,7 +507,9 @@ def test_cleanup_prompts_legacy_workspaces_to_refresh_outputs(
     _state_with_history(
         store,
         _record("old", SUPERSEDED),
-        _record("cur", CURRENT, last_known_state="done", outputs_downloaded_at=datetime.now(UTC)),
+        _downloaded("cur", workspace).model_copy(update={"output_sha256": {}})
+        if sizes_only
+        else _record("cur", CURRENT, last_known_state="done", outputs_downloaded_at=datetime.now(UTC)),
     )
 
     preview = CliRunner().invoke(app, ["auphonic-cleanup", "--workspace", str(workspace)])

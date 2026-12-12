@@ -1,9 +1,11 @@
-"""Verify the paths and byte lengths recorded by an Auphonic download."""
+"""Verify the paths, byte lengths and SHA-256 digests recorded by an Auphonic download."""
 
 import stat
 from pathlib import Path
 
 from podcast_pipeline.auphonic_api import AuphonicApiError
+from podcast_pipeline.domain.models import AuphonicProductionRecord
+from podcast_pipeline.file_inputs import sha256_regular_file
 from podcast_pipeline.workspace_store import EpisodeWorkspaceLayout
 
 
@@ -21,8 +23,10 @@ def local_output_size(layout: EpisodeWorkspaceLayout, path: Path) -> int:
         raise AuphonicApiError(f"Cannot verify local Auphonic output {path}: {exc}") from exc
 
 
-def local_output_problem(layout: EpisodeWorkspaceLayout, receipt: dict[str, int]) -> str | None:
-    for relative, size in receipt.items():
+def local_output_problem(layout: EpisodeWorkspaceLayout, record: AuphonicProductionRecord) -> str | None:
+    if not record.output_receipt or record.output_sha256.keys() != record.output_receipt.keys():
+        return "incomplete SHA-256 output receipt; run `podcast produce` to download the outputs again"
+    for relative, size in record.output_receipt.items():
         if Path(relative).is_absolute():
             return "the output receipt contains an absolute path; run `podcast produce` to refresh the outputs"
         path = layout.root / relative
@@ -32,4 +36,10 @@ def local_output_problem(layout: EpisodeWorkspaceLayout, receipt: dict[str, int]
             return f"{exc}; run `podcast produce` to refresh the outputs"
         if actual_size != size:
             return f"local Auphonic output {path} changed size; run `podcast produce` to refresh the outputs"
+        try:
+            actual_digest = sha256_regular_file(path, max_bytes=size)
+        except (OSError, ValueError) as exc:
+            return f"Cannot verify local Auphonic output {path}: {exc}; run `podcast produce` to refresh the outputs"
+        if actual_digest != record.output_sha256[relative]:
+            return f"local Auphonic output {path} SHA-256 mismatch; run `podcast produce` to refresh the outputs"
     return None
