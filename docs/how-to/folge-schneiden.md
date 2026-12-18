@@ -140,7 +140,9 @@ Das Audit liest ausschließlich lokal und gibt JSON aus. Es gibt keinen Anwenden
 - `conditional_moves` ordnet alte Pfade neuen zu. `replace_with` nennt die
   dazu passenden Pfade im jeweiligen Projekt. Änderungen gehören zusammen.
   `candidate_project` zeigt auch bei Konflikten das gewünschte Schema.
-  Nur `conditional_moves` enthält konkrete Vorschläge. Eine fehlende Quelle
+  Nur `conditional_moves` enthält konkrete Vorschläge. Für reine Änderungen der
+  Großschreibung wie `PP_12/` → `pp_12/` auf macOS bei der späteren Umsetzung
+  einen freien Zwischennamen verwenden. Eine fehlende Quelle
   vor Freigabe prüfen, auch wenn der Plan schon einen Zielpfad ausweist.
   Absolute PROJBAY-Verweise behalten ihr Format und ändern sich nur, wenn die
   referenzierte Datei umzieht. Relative Quellen werden vom neuen RPP-Ort aus berechnet.

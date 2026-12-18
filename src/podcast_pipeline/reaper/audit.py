@@ -96,7 +96,7 @@ def _questions(
 ) -> list[str]:
     if top.is_relative_to(ARCHIVE):
         return ["Archivbestand – nicht erneut verschieben"]
-    if top.name == "pp_73":
+    if top.name.casefold() == "pp_73":
         return ["Geschützt – unverändert lassen"]
     if number is None:
         return ["Keiner Aufnahme eindeutig zugeordnet – Test, Fremdprojekt oder Archiv?"]
@@ -126,7 +126,7 @@ def _destination(path: Path, number: int, project: Path, media: set[Path]) -> Pa
 
 
 def _conflict(root: Path, top: Path, base: Path, proposed: dict[Path, Path]) -> bool:
-    if top != base and (root / base).exists():
+    if top != base and (root / base).exists() and not (root / base).samefile(root / top):
         return True
     for target in proposed.values():
         if (root / target).is_dir() or (target.parts[0] == "_aufraeumen" and (root / target).exists()):
@@ -197,7 +197,7 @@ def _dependencies(
                 relative = media_by_id.get((root / relative).stat().st_ino, relative)
             if local:
                 used.add(relative)
-            if project.parts[0] == "pp_73" and local and relative.parts:
+            if project.parts[0].casefold() == "pp_73" and local and relative.parts:
                 protected.add(_group(relative))
             refs.append(
                 dict(
@@ -264,7 +264,7 @@ def audit(root: Path) -> dict[str, Any]:
 
 def _replacement(root: Path, ref: dict[str, Any], moves: dict[Path, Path]) -> str | None:
     project, target = Path(ref["project"]), Path(ref["target"])
-    if project.parts[0] == "pp_73":
+    if project.parts[0].casefold() == "pp_73":
         return None
     raw = Path(ref["path"])
     if ref["external"]:

@@ -379,3 +379,17 @@ def test_archive_collision_is_scoped_to_affected_episode(tmp_path: Path) -> None
         "pp_69/pp_69.RPP": "_verworfen/pp_69/pp_69.RPP",
         "pp_69/old.rpp-bak": "_aufraeumen/pp_69/old.rpp-bak",
     }
+
+
+def test_case_only_folder_rename_keeps_protected_project_untouched(tmp_path: Path) -> None:
+    for folder in ("PP_12", "PP_73"):
+        source = tmp_path / folder
+        source.mkdir()
+        (source / "mic.flac").touch()
+        (source / f"{folder}.rpp").write_text("<REAPER_PROJECT\n FILE mic.flac\n>")
+    data = audit(tmp_path)
+    assert data["conditional_moves"] == {
+        "PP_12/PP_12.rpp": "pp_12/pp_12.RPP",
+        "PP_12/mic.flac": "pp_12/Recordings/mic.flac",
+    }
+    assert [r["replace_with"] for r in data["references"] if "replace_with" in r] == ["Recordings/mic.flac"]
