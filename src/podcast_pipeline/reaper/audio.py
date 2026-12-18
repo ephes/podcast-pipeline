@@ -44,7 +44,7 @@ def _windows(items: list[Item], start: float, end: float, *, fade: bool) -> Iter
                 "-",
             ],
             check=True,
-            capture_output=True,
+            stdout=subprocess.PIPE,
         ).stdout
         samples = array("f", pcm)
         if not samples or len(samples) < count - FRAME:

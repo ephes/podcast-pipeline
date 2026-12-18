@@ -102,6 +102,8 @@ class Project:
         markers: dict[int, tuple[int, float, str]] = {}
         first = 0
         for index, scope, key in scoped(lines):
+            if key == "PT" and "ENV" in scope[-1] and _number(lines[index].split(maxsplit=1)[1]) != 0:
+                raise ValueError("Cut projects with automation or tempo changes manually")
             if scope == ROOT and key == "MARKER":
                 _, number, time, rest = lines[index].split(maxsplit=3)
                 markers[index] = (int(number), _number(time), rest)

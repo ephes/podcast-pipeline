@@ -14,7 +14,8 @@ Verwende ein gespeichertes, ungeschnittenes Ultraschall-Projekt mit einfachen Au
 (ein Take, kein Loop, kein Time-Stretching, Wiedergaberate 1).
 Die Spuren dürfen unterschiedlich beginnen und enden. Der Vorschnitt verschiebt
 Items, Kapitelmarker und Regionsgrenzen. Er passt keine Spurautomation oder
-Tempoänderungen an. Solche Projekte manuell schneiden. Für die Audiovorschau
+Tempoänderungen an. Bei erkannten Hüllkurvenpunkten außerhalb von Sekunde null
+bricht er ab. Projekte mit Automation oder Tempowechseln manuell schneiden. Für die Audiovorschau
 und die Suche nach Stille muss `ffmpeg` mit MP3-Encoder im PATH liegen.
 
 ```bash
@@ -125,7 +126,8 @@ Das Audit liest ausschließlich lokal und gibt JSON aus. Es gibt keinen Anwenden
   `feed_as_of`. `feed_count` zählt die üblichen Namen, `other_filename` die Sonderfälle.
 - `references` nennt pro RPP und RPP-Backup die Pfade aus `FILE` und der
   Projektablage (`PROJBAY`, einschließlich `ITEM 1`), Zeilennummern, Ziele
-  und fehlende bzw. externe Dateien. Bei Backups im Ordner `backup/` markiert
+  und fehlende bzw. externe Dateien. Absolute Windows-Pfade bleiben externe Verweise.
+  Bei einem unlesbaren Projekt bricht das Audit mit dem Dateinamen ab. Bei Backups im Ordner `backup/` markiert
   `backup_parent` eine Auflösung vom Projektordner aus, wenn die Datei nur dort existiert.
 - `conditional_moves` ordnet alte Pfade neuen zu. `replace_with` nennt die
   dazu passenden Pfade im jeweiligen Projekt. Änderungen gehören zusammen.

@@ -3,7 +3,7 @@
 import os
 import re
 from collections import Counter, defaultdict
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import Any
 
 from .rpp import media_path, scoped
@@ -130,6 +130,62 @@ def _plan(
     return moves
 
 
+def _resolve(root: Path, project: Path, raw: str) -> tuple[Path, bool, bool, bool]:
+    """Return target, local, missing and whether the parent of backup/ supplied the media."""
+    if PureWindowsPath(raw).is_absolute() and not Path(raw).is_absolute():
+        return Path(raw), False, True, False
+    path = Path(raw.replace("\\", "/"))
+    target = (root / project.parent / path).resolve()
+    backup_base = (
+        project.parent.name.lower() == "backup"
+        and not target.exists()
+        and not path.is_absolute()
+        and (root / project.parent.parent / path).is_file()
+    )
+    if backup_base:
+        target = (root / project.parent.parent / path).resolve()
+    local = target.is_relative_to(root)
+    return (target.relative_to(root) if local else target, local, not target.is_file(), backup_base)
+
+
+def _dependencies(
+    root: Path, files: dict[Path, int], media: set[Path]
+) -> tuple[list[dict[str, Any]], set[Path], set[Path]]:
+    refs: list[dict[str, Any]] = []
+    used: set[Path] = set()
+    protected = {Path("pp_73")}
+    media_by_id = {(root / p).stat().st_ino: p for p in media}
+    for project in files:
+        if project.suffix.lower() not in {".rpp", ".rpp-bak"}:
+            continue
+        try:
+            references = _references(root / project)
+        except ValueError as exc:
+            raise ValueError(f"Cannot audit {project}: {exc}") from exc
+        for (kind, raw), lines in references.items():
+            relative, local, missing, backup_base = _resolve(root, project, raw)
+            if local and relative not in media and not missing:
+                relative = media_by_id.get((root / relative).stat().st_ino, relative)
+            if local:
+                used.add(relative)
+            if project.parts[0] == "pp_73" and local and relative.parts:
+                protected.add(Path(relative.parts[0]))
+            refs.append(
+                dict(
+                    project=str(project),
+                    kind=kind,
+                    path=raw,
+                    lines=lines,
+                    target=str(relative),
+                    backup_parent=backup_base,
+                    missing=missing,
+                    external=not local,
+                    cross_folder=not relative.is_relative_to(project.parent) or not local,
+                )
+            )
+    return refs, used, protected
+
+
 def audit(root: Path) -> dict[str, Any]:
     root = root.resolve(strict=True)
     files = _inventory(root)
@@ -151,49 +207,10 @@ def audit(root: Path) -> dict[str, Any]:
                 media=[str(p) for p in paths if p in media],
             )
         )
-    refs: list[dict[str, Any]] = []
-    used: set[Path] = set()
-    protected = {Path("pp_73")}
-    media_by_id = {(root / p).stat().st_ino: p for p in media}
-    for project in files:
-        if project.suffix.lower() not in {".rpp", ".rpp-bak"}:
-            continue
-        for (kind, raw), lines in _references(root / project).items():
-            target = (root / project.parent / raw).resolve()
-            local = target.is_relative_to(root)
-            relative = target.relative_to(root) if local else target
-            backup_base = False
-            if (
-                project.parent.name.lower() == "backup"
-                and not target.exists()
-                and not Path(raw).is_absolute()
-                and (root / project.parent.parent / raw).is_file()
-            ):
-                target = (root / project.parent.parent / raw).resolve()
-                local = target.is_relative_to(root)
-                relative = target.relative_to(root) if local else target
-                backup_base = True
-            if local and relative not in media and target.is_file():
-                relative = media_by_id.get(target.stat().st_ino, relative)
-            used.add(relative)
-            if project.parts[0] == "pp_73" and local and relative.parts:
-                protected.add(Path(relative.parts[0]))
-            refs.append(
-                dict(
-                    project=str(project),
-                    kind=kind,
-                    path=raw,
-                    lines=lines,
-                    target=str(relative),
-                    backup_parent=backup_base,
-                    missing=not target.is_file(),
-                    external=not local,
-                    cross_folder=not relative.is_relative_to(project.parent) or not local,
-                )
-            )
+    refs, used, protected = _dependencies(root, files, media)
     used_ids = {(root / p).stat().st_ino for p in used if not p.is_absolute() and (root / p).is_file()}
     loose = sorted(p for p in media - used if len(p.parts) == 1 and (root / p).stat().st_ino not in used_ids)
-    possible = {Path(ref["path"]).name.casefold() for ref in refs if ref["missing"]}
+    possible = {PureWindowsPath(ref["path"]).name.casefold() for ref in refs if ref["missing"]}
     check = [p for p in loose if p.name.casefold() in possible]
     sources = media & used
     moves = _plan(entries, children, sources, protected)
@@ -232,7 +249,7 @@ def _patches(entries: list[dict[str, Any]], refs: list[dict[str, Any]], moves: d
         new_target = moves.get(target, target)
         if ref["external"]:
             # Absolute external references remain absolute.
-            if Path(ref["path"]).is_absolute():
+            if Path(ref["path"]).is_absolute() or PureWindowsPath(ref["path"]).is_absolute():
                 continue
             patch = str(target)
         else:

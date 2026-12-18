@@ -278,3 +278,31 @@ def test_protected_and_ambiguous_projects(tmp_path: Path) -> None:
     assert all(r["questions"] for r in data["entries"] if r["episode"] != 70)
     assert any(r["backup_parent"] and not r["missing"] for r in data["references"])
     assert not any("replace_with" in r for r in data["references"] if r["project"].startswith("pp_73"))
+
+
+def test_windows_media_in_old_project(tmp_path: Path) -> None:
+    folder = tmp_path / "python-podcast-episode18"
+    folder.mkdir()
+    (folder / "mic.wav").touch()
+    external = r"X:\Recordings\other.flac"
+    (folder / "episode18.RPP").write_text(f'<REAPER_PROJECT\n FILE "{external}"\n FILE ".\\mic.wav"\n>')
+    remote, local = audit(tmp_path)["references"]
+    assert remote["external"] and remote["missing"] and remote["target"] == external
+    assert "replace_with" not in remote
+    assert not local["missing"] and local["replace_with"] == "Recordings/mic.wav"
+
+
+def test_invalid_backup_stops_audit_with_path(tmp_path: Path) -> None:
+    (tmp_path / "broken.rpp-bak").write_text("<REAPER_PROJECT\n")
+    with pytest.raises(ValueError, match=r"broken.rpp-bak: Incomplete RPP"):
+        audit(tmp_path)
+
+
+@pytest.mark.parametrize("chunk", ["TEMPOENVEX", "VOLENV2", "MUTEENV"])
+def test_automation_cannot_go_out_of_sync(episode: tuple[Path, Path, Path], chunk: str) -> None:
+    workspace, project, backup = episode
+    tag = "<REAPER_PROJECT 0.1" if chunk == "TEMPOENVEX" else "<TRACK"
+    project.write_text(project.read_text().replace(tag, f"{tag}\n  <{chunk}\n    PT 0 1\n    PT 10 0\n  >"))
+    with pytest.raises(ValueError, match="automation"):
+        precut(workspace, project, Path("cuts.yaml"), dry_run=True)
+    assert not backup.exists()
