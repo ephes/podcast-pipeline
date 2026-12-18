@@ -252,13 +252,14 @@ def test_audit_paths_and_snapshot(tmp_path: Path) -> None:
     assert data["unreferenced_loose"] == ["maybe.wav", "orphan.flac"]
     assert data["possible_missing_matches"] == ["maybe.wav"]
     moves = data["conditional_moves"]
-    assert moves["pp68/pp68.rpp"] == "pp_68/pp_68.RPP"
+    assert moves["pp68/pp68.rpp"] == "_verworfen/pp_68/pp_68.RPP"
     assert moves["orphan.flac"] == "_aufraeumen/orphan.flac" and "maybe.wav" not in moves
     bay = next(r for r in data["references"] if r["kind"] == "PROJBAY")
-    assert bay["lines"] == [3, 6] and bay["replace_with"] == "pp_68/Recordings/a b.flac"
+    assert bay["lines"] == [3, 6] and bay["replace_with"] == str(tmp_path / "_verworfen/pp_68/Recordings/a b.flac")
     assert any(r.get("replace_with") == "Recordings/a b.flac" for r in data["references"])
     snapshot = {e["episode"]: e for e in data["episodes"]}
     assert snapshot[68]["recorded"] and snapshot[68]["feed_count"] == 0
+    assert {n for n, row in snapshot.items() if row["discarded"]} == {68, 69, 70, 71}
     assert snapshot[42]["feed_count"] == 2 and snapshot[2]["other_filename"]
 
 
@@ -274,7 +275,13 @@ def test_protected_and_ambiguous_projects(tmp_path: Path) -> None:
     backup.mkdir()
     (backup / "early.rpp-bak").write_text('<REAPER_PROJECT\n FILE "Recordings/track.wav"\n>')
     data = audit(tmp_path)
-    assert data["conditional_moves"] == {"pp_70/backup/early.rpp-bak": "_aufraeumen/pp_70/backup/early.rpp-bak"}
+    assert data["conditional_moves"] == {
+        "pp_70/pp_70.RPP": "_verworfen/pp_70/pp_70.RPP",
+        "pp_70/Recordings/track.wav": "_verworfen/pp_70/Recordings/track.wav",
+        "pp_70/backup/early.rpp-bak": "_aufraeumen/pp_70/backup/early.rpp-bak",
+    }
+    early = next(r for r in data["references"] if r["backup_parent"])
+    assert early["replace_with"] == "../../../_verworfen/pp_70/Recordings/track.wav"
     assert all(r["questions"] for r in data["entries"] if r["episode"] != 70)
     assert any(r["backup_parent"] and not r["missing"] for r in data["references"])
     assert not any("replace_with" in r for r in data["references"] if r["project"].startswith("pp_73"))
@@ -306,3 +313,69 @@ def test_automation_cannot_go_out_of_sync(episode: tuple[Path, Path, Path], chun
     with pytest.raises(ValueError, match="automation"):
         precut(workspace, project, Path("cuts.yaml"), dry_run=True)
     assert not backup.exists()
+
+
+def test_discarded_projects_retain_sources_and_cross_references(tmp_path: Path) -> None:
+    for folder in ("pp67", "pp_69", "pp_70", "pp_73"):
+        recordings = tmp_path / folder / "Recordings"
+        recordings.mkdir(parents=True)
+        (recordings / "mic.flac").touch()
+        (recordings.parent / f"{folder}.RPP").write_text("<REAPER_PROJECT\n FILE Recordings/mic.flac\n>")
+    old = tmp_path / "pp67/Recordings/mic.flac"
+    moved = tmp_path / "pp_69/Recordings/mic.flac"
+    (tmp_path / "pp_73/pp_73.RPP").write_text(f'<REAPER_PROJECT\n <PROJBAY\n ITEM 1 "{old}"\n >\n>')
+    (tmp_path / "pp_69/pp_69_original-ungeschnitten.RPP").write_text("<REAPER_PROJECT\n FILE Recordings/mic.flac\n>")
+    (tmp_path / "pp_70/pp_70.RPP").write_text(f"""<REAPER_PROJECT
+ FILE Recordings/mic.flac
+ FILE ../pp67/Recordings/mic.flac
+ <PROJBAY
+  ITEM 1 "{old}"
+  ITEM 1 "{moved}"
+  <DATA
+   FILE "{moved}"
+  >
+ >
+>""")
+    data = audit(tmp_path)
+    entries = {row["path"]: row for row in data["entries"]}
+    assert entries["pp_69"]["discarded"] and entries["pp_70"]["discarded"]
+    assert entries["pp_70"]["candidate_project"] == "_verworfen/pp_70/pp_70.RPP"
+    assert not entries["pp_73"]["discarded"] and entries["pp67"]["candidate_project"] == "pp_67/pp_67.RPP"
+    moves = data["conditional_moves"]
+    assert len(moves) == 5 and all(v == f"_verworfen/{k}" for k, v in moves.items())
+    changed = {ref["path"]: ref["replace_with"] for ref in data["references"] if "replace_with" in ref}
+    assert changed == {
+        "../pp67/Recordings/mic.flac": "../../pp67/Recordings/mic.flac",
+        str(moved): str(tmp_path / "_verworfen/pp_69/Recordings/mic.flac"),
+    }
+
+
+def test_archived_recordings_stay_visible_and_block_collisions(tmp_path: Path) -> None:
+    archived = tmp_path / "_verworfen/pp_71"
+    archived.mkdir(parents=True)
+    (archived / "pp_71.RPP").write_text("<REAPER_PROJECT\n FILE mic.wav\n>")
+    (archived / "mic.wav").touch()
+    (tmp_path / "_verworfen/pp_68").mkdir()
+    (tmp_path / "pp68").mkdir()
+    (tmp_path / "pp68/pp68.RPP").write_text("<REAPER_PROJECT\n>")
+    data = audit(tmp_path)
+    assert not data["conditional_moves"]
+    assert next(row for row in data["episodes"] if row["episode"] == 71)["recorded"]
+    assert next(row for row in data["entries"] if row["path"] == "pp68")["questions"]
+    assert not data["references"][0]["missing"]
+
+
+def test_archive_collision_is_scoped_to_affected_episode(tmp_path: Path) -> None:
+    for number in (68, 69):
+        folder = tmp_path / f"pp_{number}"
+        folder.mkdir()
+        (folder / f"pp_{number}.RPP").write_text("<REAPER_PROJECT\n>")
+        (folder / "old.rpp-bak").write_text("<REAPER_PROJECT\n>")
+    existing = tmp_path / "_aufraeumen/pp_68/old.rpp-bak"
+    existing.parent.mkdir(parents=True)
+    existing.write_text("<REAPER_PROJECT\n>")
+    data = audit(tmp_path)
+    assert data["conditional_moves"] == {
+        "pp_69/pp_69.RPP": "_verworfen/pp_69/pp_69.RPP",
+        "pp_69/old.rpp-bak": "_aufraeumen/pp_69/old.rpp-bak",
+    }

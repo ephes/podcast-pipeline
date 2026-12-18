@@ -24,6 +24,8 @@ MEDIA = {
     ".wv",
     ".mid",
 }
+DISCARDED = {68, 69, 70, 71}
+ARCHIVE = Path("_verworfen")
 ORIGINAL = "_original-ungeschnitten.rpp"
 EPISODE = re.compile(r"(?:pp[_-]?|python[-_]podcast[-_](?:episode)?)(\d+)(?=[._-]|$)", re.I)
 
@@ -31,6 +33,16 @@ EPISODE = re.compile(r"(?:pp[_-]?|python[-_]podcast[-_](?:episode)?)(\d+)(?=[._-
 def episode(path: Path) -> int | None:
     match = EPISODE.match(path.name)
     return int(match[1]) if match else None
+
+
+def _group(path: Path) -> Path:
+    # Keep archived IDs visible on subsequent audits.
+    return Path(*path.parts[:2]) if path.is_relative_to(ARCHIVE) else Path(path.parts[0])
+
+
+def _base(number: int) -> Path:
+    folder = Path(f"pp_{number:02d}")
+    return ARCHIVE / folder if number in DISCARDED else folder
 
 
 def _scan_error(error: OSError) -> None:
@@ -62,18 +74,28 @@ def _references(path: Path) -> dict[tuple[str, str], list[int]]:
 
 def _feed(recorded: set[int]) -> list[dict[str, Any]]:
     # Owner's dated snapshot, not inferred from the number of RSS items.
-    missing = {2, 16, 36, 68, 69, 70, 71, 73}
+    missing = {2, 16, 36, 73, *DISCARDED}
     variants = {2: "pp-02.mp3 (PP02 - Django)", 35: "python_podcast_35.mp3 (Python 3.10)"}
     rows = []
     for n in sorted(set(range(1, 74)) | recorded):
         count = None if n > 73 else 0 if n in missing else 2 if n == 42 else 1
-        rows.append(dict(episode=n, recorded=n in recorded, feed_count=count, other_filename=variants.get(n)))
+        rows.append(
+            dict(
+                episode=n,
+                recorded=n in recorded,
+                discarded=n in DISCARDED,
+                feed_count=count,
+                other_filename=variants.get(n),
+            )
+        )
     return rows
 
 
 def _questions(
     top: Path, number: int | None, projects: list[Path], groups: Counter[int], protected: set[Path]
 ) -> list[str]:
+    if top.is_relative_to(ARCHIVE):
+        return ["Archivbestand – nicht erneut verschieben"]
     if top.name == "pp_73":
         return ["Geschützt – unverändert lassen"]
     if number is None:
@@ -91,7 +113,7 @@ def _questions(
 
 
 def _destination(path: Path, number: int, project: Path, media: set[Path]) -> Path:
-    base = Path(f"pp_{number:02d}")
+    base = _base(number)
     if path == project:
         return base / (base.name + ".RPP")
     if path.name.lower().endswith(ORIGINAL):
@@ -103,8 +125,19 @@ def _destination(path: Path, number: int, project: Path, media: set[Path]) -> Pa
     return base / path.relative_to(path.parts[0])
 
 
+def _conflict(root: Path, top: Path, base: Path, proposed: dict[Path, Path]) -> bool:
+    if top != base and (root / base).exists():
+        return True
+    for target in proposed.values():
+        if (root / target).is_dir() or (target.parts[0] == "_aufraeumen" and (root / target).exists()):
+            return True
+        if any((root / parent).exists() and not (root / parent).is_dir() for parent in target.parents):
+            return True
+    return False
+
+
 def _plan(
-    entries: list[dict[str, Any]], children: dict[Path, list[Path]], media: set[Path], protected: set[Path]
+    root: Path, entries: list[dict[str, Any]], children: dict[Path, list[Path]], media: set[Path], protected: set[Path]
 ) -> dict[Path, Path]:
     moves: dict[Path, Path] = {}
     groups = Counter(row["episode"] for row in entries if row["episode"] is not None and row["projects"])
@@ -113,17 +146,15 @@ def _plan(
         n = row["episode"]
         projects = [Path(p) for p in row["projects"] if not p.lower().endswith(ORIGINAL)]
         issues = row["questions"] = _questions(top, n, projects, groups, protected)
-        if n is not None:
-            row["candidate_project"] = f"pp_{n:02d}/pp_{n:02d}.RPP"
-        if issues or n is None:
+        if n is None:
+            continue
+        base = _base(n)
+        row["candidate_project"] = str(base / f"{base.name}.RPP")
+        if issues:
             continue
         proposed = {p: _destination(p, n, projects[0], media) for p in children[top]}
         targets = {str(p).casefold() for p in proposed.values()}
-        base = f"pp_{n:02d}"
-        archive_exists = Path("_aufraeumen") in children and any(
-            p.parts[0] == "_aufraeumen" for p in proposed.values()
-        )
-        if archive_exists or len(targets) != len(proposed) or (top.name != base and Path(base) in children):
+        if len(targets) != len(proposed) or _conflict(root, top, base, proposed):
             issues.append("Zielkonflikt – nicht zusammenführen")
             continue
         moves.update({p: q for p, q in proposed.items() if p != q})
@@ -149,15 +180,13 @@ def _resolve(root: Path, project: Path, raw: str) -> tuple[Path, bool, bool, boo
 
 
 def _dependencies(
-    root: Path, files: dict[Path, int], media: set[Path]
+    root: Path, projects: list[Path], media: set[Path]
 ) -> tuple[list[dict[str, Any]], set[Path], set[Path]]:
     refs: list[dict[str, Any]] = []
     used: set[Path] = set()
     protected = {Path("pp_73")}
     media_by_id = {(root / p).stat().st_ino: p for p in media}
-    for project in files:
-        if project.suffix.lower() not in {".rpp", ".rpp-bak"}:
-            continue
+    for project in projects:
         try:
             references = _references(root / project)
         except ValueError as exc:
@@ -169,7 +198,7 @@ def _dependencies(
             if local:
                 used.add(relative)
             if project.parts[0] == "pp_73" and local and relative.parts:
-                protected.add(Path(relative.parts[0]))
+                protected.add(_group(relative))
             refs.append(
                 dict(
                     project=str(project),
@@ -190,32 +219,36 @@ def audit(root: Path) -> dict[str, Any]:
     root = root.resolve(strict=True)
     files = _inventory(root)
     children: dict[Path, list[Path]] = defaultdict(list)
-    media = {p for p in files if p.suffix.lower() in MEDIA}
+    media: set[Path] = set()
     for path in files:
-        children[Path(path.parts[0])]
+        group = children[_group(path)]
         if (root / path).is_file():
-            children[Path(path.parts[0])].append(path)
+            group.append(path)
+            if path.suffix.lower() in MEDIA:
+                media.add(path)
     entries: list[dict[str, Any]] = []
     for top, paths in children.items():
         entries.append(
             dict(
                 path=str(top),
                 episode=episode(top),
+                discarded=episode(top) in DISCARDED,
                 bytes=sum(files[p] for p in paths),
                 projects=[str(p) for p in paths if p.suffix.lower() == ".rpp"],
                 backups=[str(p) for p in paths if p.suffix.lower() == ".rpp-bak"],
                 media=[str(p) for p in paths if p in media],
             )
         )
-    refs, used, protected = _dependencies(root, files, media)
+    projects = [p for paths in children.values() for p in paths if p.suffix.lower() in {".rpp", ".rpp-bak"}]
+    refs, used, protected = _dependencies(root, projects, media)
     used_ids = {(root / p).stat().st_ino for p in used if not p.is_absolute() and (root / p).is_file()}
     loose = sorted(p for p in media - used if len(p.parts) == 1 and (root / p).stat().st_ino not in used_ids)
     possible = {PureWindowsPath(ref["path"]).name.casefold() for ref in refs if ref["missing"]}
     check = [p for p in loose if p.name.casefold() in possible]
     sources = media & used
-    moves = _plan(entries, children, sources, protected)
+    moves = _plan(root, entries, children, sources, protected)
     moves.update({p: Path("_aufraeumen") / p for p in loose if p not in check and Path("_aufraeumen") not in children})
-    _patches(entries, refs, moves)
+    _patches(root, entries, refs, moves)
     recorded = {e["episode"] for e in entries if e["episode"] and (e["media"] or e["projects"])}
     return dict(
         entries=entries,
@@ -229,30 +262,32 @@ def audit(root: Path) -> dict[str, Any]:
     )
 
 
-def _patches(entries: list[dict[str, Any]], refs: list[dict[str, Any]], moves: dict[Path, Path]) -> None:
+def _replacement(root: Path, ref: dict[str, Any], moves: dict[Path, Path]) -> str | None:
+    project, target = Path(ref["project"]), Path(ref["target"])
+    if project.parts[0] == "pp_73":
+        return None
+    raw = Path(ref["path"])
+    if ref["external"]:
+        if raw.is_absolute() or PureWindowsPath(raw).is_absolute() or project not in moves:
+            return None
+        return str(target)
+    if ref["kind"] == "PROJBAY" and raw.is_absolute():
+        # REAPER stores absolute paths here, even for files in the same project.
+        return str(root / moves[target]) if target in moves else None
+    if project not in moves and target not in moves and not ref["backup_parent"]:
+        if ref["kind"] == "PROJBAY" or not target.is_relative_to(project.parent):
+            return None
+    return os.path.relpath(moves.get(target, target), moves.get(project, project).parent)
+
+
+def _patches(root: Path, entries: list[dict[str, Any]], refs: list[dict[str, Any]], moves: dict[Path, Path]) -> None:
     rows = {e["path"]: e for e in entries}
     for ref in refs:
-        project, target = Path(ref["project"]), Path(ref["target"])
-        row = rows[project.parts[0]]
+        row = rows[str(_group(Path(ref["project"])))]
         if ref["missing"]:
             warning = "Fehlende Medien zuerst klären"
             if warning not in row["questions"]:
                 row["questions"].append(warning)
-        if project.parts[0] == "pp_73" or (
-            project not in moves
-            and target not in moves
-            and not ref["backup_parent"]
-            and (ref["kind"] == "PROJBAY" or not target.is_relative_to(project.parent))
-        ):
-            continue
-        dest = moves.get(project, project)
-        new_target = moves.get(target, target)
-        if ref["external"]:
-            # Absolute external references remain absolute.
-            if Path(ref["path"]).is_absolute() or PureWindowsPath(ref["path"]).is_absolute():
-                continue
-            patch = str(target)
-        else:
-            patch = os.path.relpath(new_target, dest.parent)
-        if patch != ref["path"]:
+        patch = _replacement(root, ref, moves)
+        if patch is not None and patch != ref["path"]:
             ref["replace_with"] = patch

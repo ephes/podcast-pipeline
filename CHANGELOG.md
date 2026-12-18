@@ -5,6 +5,8 @@
 - `podcast precut` previews cuts and candidates, shortens pauses and shifts chapters.
   `--install` preserves the original once and replaces the single working REAPER project.
   `podcast reaper-audit` reports local media dependencies and a read-only relocation plan.
+  The audit flags discarded recording IDs 68–71 and proposes `_verworfen/pp_NN/`
+  without reusing their numbers. Absolute project bay links follow relocated sources.
   See [Folge schneiden](docs/how-to/folge-schneiden.md).
 
 - Automatic CMS audio selection and Auphonic cleanup now check SHA-256 for every recorded output, catching

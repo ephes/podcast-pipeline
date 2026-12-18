@@ -108,7 +108,13 @@ enthalten weiterhin die entfernten Passagen.
 Die Nummer in `pp_NN` ist die Aufnahme-ID. Die Anzahl der Feed-Einträge ist kein
 Zähler für die nächste Aufnahme. Stand 18.12.2026 hatte python-podcast.de
 68 Einträge. Zuletzt erschien pp_72 am 16.10.2026 („Was ist neu in Python 3.15?“),
-davor pp_67 am 08.12.2025. pp_68 bis pp_71 waren aufgenommen und unveröffentlicht.
+davor pp_67 am 08.12.2025.
+
+**pp_68 bis pp_71 sind verworfen.** Die Aufnahmen werden nicht veröffentlicht.
+Die IDs bleiben vergeben. Die DjangoCon-Folge bleibt **pp_73**. Für eine neue
+Aufnahme die nächste freie Aufnahme-ID in der laufenden Reihe verwenden,
+mit Unterstrich und mindestens zwei Stellen (etwa `pp_04`, `pp_74`).
+
 Im üblichen Dateinamensschema fehlen 2, 16 und 36, die 42 kommt zweimal vor
 (`pp_42`, `pp_42_c`). Im selben Feed stehen auch `pp-02.mp3` („PP02 - Django“)
 und `python_podcast_35.mp3` („Python 3.10“) zusätzlich zu `pp_35.mp3`.
@@ -124,6 +130,8 @@ Das Audit liest ausschließlich lokal und gibt JSON aus. Es gibt keinen Anwenden
   je Wurzeleintrag. `files` enthält einzelne Pfade und Größen. `episodes` vergleicht
   lokale Hinweise (Projekt oder Medien, auch Restbestände) mit dem festen Feed-Stand
   `feed_as_of`. `feed_count` zählt die üblichen Namen, `other_filename` die Sonderfälle.
+  `discarded` kennzeichnet sowohl bei den Einträgen als auch in der Nummernliste
+  die vier verworfenen IDs. Die Kennzeichnung bleibt auch nach dem Archivieren erhalten.
 - `references` nennt pro RPP und RPP-Backup die Pfade aus `FILE` und der
   Projektablage (`PROJBAY`, einschließlich `ITEM 1`), Zeilennummern, Ziele
   und fehlende bzw. externe Dateien. Absolute Windows-Pfade bleiben externe Verweise.
@@ -131,7 +139,18 @@ Das Audit liest ausschließlich lokal und gibt JSON aus. Es gibt keinen Anwenden
   `backup_parent` eine Auflösung vom Projektordner aus, wenn die Datei nur dort existiert.
 - `conditional_moves` ordnet alte Pfade neuen zu. `replace_with` nennt die
   dazu passenden Pfade im jeweiligen Projekt. Änderungen gehören zusammen.
-  `pp_73` bleibt unangetastet. Seine Verweise halten auch die Quellordner
+  `candidate_project` zeigt auch bei Konflikten das gewünschte Schema.
+  Nur `conditional_moves` enthält konkrete Vorschläge. Eine fehlende Quelle
+  vor Freigabe prüfen, auch wenn der Plan schon einen Zielpfad ausweist.
+  Absolute PROJBAY-Verweise behalten ihr Format und ändern sich nur, wenn die
+  referenzierte Datei umzieht. Relative Quellen werden vom neuen RPP-Ort aus berechnet.
+- Für pp_68 bis pp_71 sind die Ziele `_verworfen/pp_NN/pp_NN.RPP` mit
+  `Recordings/` und einer etwaigen Original-Sicherung daneben. Die historischen
+  `.rpp-bak`-Stände gehen wie bei anderen Folgen unter ihrem bisherigen
+  relativen Pfad nach `_aufraeumen/`. Bestehende Zielordner der verworfenen
+  Aufnahmen werden nicht zusammengeführt. Bei pp_70 die absoluten Verweise
+  auf pp_69 in der Projektablage mitziehen, auch in den Backups.
+- `pp_73` bleibt unangetastet. Seine Verweise halten auch die Quellordner
   pp67 und pp_72 an Ort und Stelle. Für konkurrierende Fassungen entscheidet Jochen.
 - `unreferenced_loose` umfasst lose Medien ohne direkten Treffer. Gleichnamige
   mögliche Ersatzdateien unter `possible_missing_matches` bleiben liegen.
