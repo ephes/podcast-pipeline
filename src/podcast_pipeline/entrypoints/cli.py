@@ -710,5 +710,51 @@ def status(
     run_status(workspace=workspace)
 
 
+@app.command()
+def precut(
+    *,
+    workspace: Annotated[Path, typer.Option(exists=True, file_okay=False)],
+    project: Annotated[Path, typer.Option(exists=True, dir_okay=False, help="Live project pp_NN/pp_NN.RPP")],
+    cuts: Annotated[Path, typer.Option(help="YAML or JSON relative to workspace")] = Path("cuts.yaml"),
+    dry_run: Annotated[bool, typer.Option("--dry-run", help="Print the edit plan without writing files.")] = False,
+    install: Annotated[
+        bool, typer.Option("--install", help="Back up the original once and replace the live RPP.")
+    ] = False,
+) -> None:
+    """Preview approved cuts and optional candidates from the uncut recording."""
+    import subprocess
+
+    import yaml
+
+    from podcast_pipeline.reaper.precut import precut as run_precut
+
+    try:
+        typer.echo(run_precut(workspace, project, cuts, dry_run=dry_run, install=install))
+    except (OSError, ValueError, subprocess.CalledProcessError, yaml.YAMLError) as exc:
+        typer.echo(f"Error: {exc}", err=True)
+        raise typer.Exit(1) from exc
+    if not dry_run:
+        typer.echo(f"Reports and previews: {workspace / 'precut'}")
+    if install:
+        typer.echo(f"Installed: {project}")
+
+
+@app.command("reaper-audit")
+def reaper_audit(
+    *,
+    root: Annotated[Path, typer.Option(exists=True, file_okay=False, help="REAPER Media directory")],
+) -> None:
+    """Print a read-only JSON inventory, media references and conditional move plan."""
+    import json
+
+    from podcast_pipeline.reaper.audit import audit
+
+    try:
+        typer.echo(json.dumps(audit(root), indent=2, ensure_ascii=False))
+    except (OSError, ValueError) as exc:
+        typer.echo(f"Error: {exc}", err=True)
+        raise typer.Exit(1) from exc
+
+
 def main() -> None:
     app()

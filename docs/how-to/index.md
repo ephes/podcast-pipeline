@@ -17,6 +17,7 @@ Use this checklist when shipping an epic or a significant feature:
 
 few-shot-datasets
 text-pipeline
+folge-schneiden
 reaper-ingest
 review-loop
 ```

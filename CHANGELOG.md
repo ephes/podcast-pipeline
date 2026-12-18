@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- `podcast precut` previews cuts and candidates, shortens pauses and shifts chapters.
+  `--install` preserves the original once and replaces the single working REAPER project.
+  `podcast reaper-audit` reports local media dependencies and a read-only relocation plan.
+  See [Folge schneiden](docs/how-to/folge-schneiden.md).
+
 - Automatic CMS audio selection and Auphonic cleanup now check SHA-256 for every recorded output, catching
   same-size edits. Refresh older size-only receipts with `podcast produce --workspace <ep>`. Status flags incomplete receipts.
   A refresh changes the download timestamp, so an existing CMS Audio no longer gets additional formats.
