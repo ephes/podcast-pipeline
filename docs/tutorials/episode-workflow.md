@@ -485,7 +485,7 @@ cms:
     Jochen: https://fedi.wersdoerfer.de/@jochen
     Dominik: https://mastodon.social/@oryon_dominik
     Johannes: https://mastodon.world/@shezi
-  contributors:               # host name -> django-cast Contributor slug (role host), or {slug, role}
+  contributors:               # host name -> django-cast Contributor slug (role host), or {slug, role, name, link}
     Jochen: jochen
     Dominik: dominik
     Johannes: johannes

@@ -795,6 +795,16 @@ def _cms_section(data: Mapping[str, Any], *, source: str) -> dict[str, Any]:
     return dict(section)
 
 
+def _validate_profile_link(url: str, *, key: str, source: str) -> None:
+    try:
+        parsed = urlparse(url)
+        if parsed.scheme in {"http", "https"} and parsed.hostname and not any(c.isspace() for c in url):
+            return
+    except ValueError:
+        pass
+    raise CmsConfigError(f"{key} in {source} must be an http(s) URL")
+
+
 def _host_links(value: object, *, source: str) -> dict[str, str]:
     if value is None:
         return {}
@@ -805,8 +815,7 @@ def _host_links(value: object, *, source: str) -> dict[str, str]:
     for name, url in value.items():
         if not isinstance(name, str) or not name.strip() or not isinstance(url, str) or not url.strip():
             raise CmsConfigError(f"cms.host_links in {source} must map host names to URLs")
-        if urlparse(url.strip()).scheme not in {"http", "https"}:
-            raise CmsConfigError(f"cms.host_links.{name} in {source} must be an http(s) URL")
+        _validate_profile_link(url.strip(), key=f"cms.host_links.{name}", source=source)
         _claim_host_name(keys, name, field="cms.host_links", source=source)
         links[name.strip()] = url.strip()
     return links
@@ -826,7 +835,9 @@ def _contributors(value: object, *, source: str) -> dict[str, ContributorRef]:
     """``cms.contributors``: host name -> contributor slug, or -> {slug, role, name, link}."""
     if value is None:
         return {}
-    message = f"cms.contributors in {source} must map host names to a contributor slug or to {{slug, role}}"
+    message = (
+        f"cms.contributors in {source} must map host names to a contributor slug or to {{slug, role, name, link}}"
+    )
     if not isinstance(value, Mapping):
         raise CmsConfigError(message)
     refs: dict[str, ContributorRef] = {}
@@ -841,12 +852,16 @@ def _contributors(value: object, *, source: str) -> dict[str, ContributorRef]:
         if isinstance(entry, Mapping):
             display_name = _optional_str(entry.get("name"), key=f"cms.contributors.{name}.name")
             link = _optional_str(entry.get("link"), key=f"cms.contributors.{name}.link")
-            if link and (urlparse(link).scheme not in {"http", "https"} or not urlparse(link).hostname):
-                raise CmsConfigError(f"cms.contributors.{name}.link in {source} must be an http(s) URL")
+            if link:
+                _validate_profile_link(link, key=f"cms.contributors.{name}.link", source=source)
             slug = entry.get("slug")
             role = entry.get("role", "host")
         if not isinstance(slug, str) or not slug.strip():
             raise CmsConfigError(message)
+        if not re.fullmatch(r"[a-zA-Z0-9_-]{1,50}", slug.strip()):
+            raise CmsConfigError(
+                f"cms.contributors.{name}.slug in {source} must be a valid django-cast slug (max 50 characters)"
+            )
         if not isinstance(role, str) or role not in CONTRIBUTOR_ROLES:
             raise CmsConfigError(f"cms.contributors.{name}.role in {source} must be host or guest")
         refs[name.strip()] = ContributorRef(slug=slug.strip(), role=role, name=display_name, link=link)

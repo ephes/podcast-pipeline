@@ -258,6 +258,9 @@ cms:
 | `transcript_diarization` | global or episode | Diarization mode of the uploaded Audio. `enabled` (default) gives speaker labels regardless of the site's Voxhelm settings; `inherit` follows them. The transcript is only started automatically when the Audio reports `enabled`. |
 | `audio_file` | episode only | File to upload as the Audio (relative to the workspace or absolute; `.mp3`, `.m4a`, `.ogg`/`.oga` or `.opus`). Automatic selection uses the preferred MP3 or the only MP3 and same-stem formats from the current download receipt. Without history entries it searches `auphonic/outputs`. An explicit path uses sibling formats beside that file. |
 
+Episode credits require the exact contributor lookup shipped with django-cast 0.2.68.
+Creating a missing profile also requires the contributor POST introduced in django-cast 0.2.71
+(develop commit `b55e2c98`). A slug contains 1–50 ASCII letters, digits, hyphens or underscores.
 The episode's first host for each slug supplies the new profile. Optional `name` defaults to the
 host key. Optional `link` defaults to the matching `cms.host_links` HTTP(S) URL if present. The role
 becomes the default for the new contributor. Existing profiles are never edited. Creation requires

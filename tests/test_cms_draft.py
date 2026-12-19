@@ -1226,13 +1226,29 @@ def test_unconfirmed_guest_stops_before_credit_or_transcript(
     assert json.loads((workspace / "cms/draft.json").read_text())["transcript_pending"] is True
 
 
-def test_bad_contributor_link_fails_before_upload(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fake: FakeCast
+@pytest.mark.parametrize(
+    ("config", "message"),
+    [
+        ({"contributors": {"Guest": {"slug": "guest", "link": "javascript:alert(1)"}}}, "must be an http"),
+        ({"contributors": {"Guest": {"slug": "guest", "link": "https://[example.org/"}}}, "must be an http"),
+        ({"host_links": {"Guest": "https://"}}, "must be an http"),
+        ({"contributors": {"Guest": "Guest Example"}}, "valid django-cast slug"),
+        ({"contributors": {"Guest": "a" * 51}}, "valid django-cast slug"),
+    ],
+)
+@pytest.mark.parametrize("dry_run", [True, False])
+def test_bad_contributor_config_fails_before_upload(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    fake: FakeCast,
+    config: dict[str, Any],
+    message: str,
+    dry_run: bool,
 ) -> None:
     workspace = _workspace(tmp_path)
-    _config(tmp_path, monkeypatch, contributors={"Guest": {"slug": "guest", "link": "javascript:alert(1)"}})
-    with pytest.raises(typer.BadParameter, match="must be an http"):
-        _run(workspace)
+    _config(tmp_path, monkeypatch, **config)
+    with pytest.raises(typer.BadParameter, match=message):
+        cms_entry.run_cms_draft(workspace=workspace, dry_run=dry_run)
     assert not fake.requests
 
 
