@@ -219,6 +219,7 @@ def _describe_plan(
             },
         },
         "contributors": plan.contributors_payload(),
+        "create_contributors_if_missing": list(plan.contributor_profiles),
         "hosts_without_contributor": list(plan.unmapped_hosts),
     }
 
@@ -515,6 +516,11 @@ def _ensure_contributors(run: _DraftRun, episode: dict[str, Any]) -> tuple[dict[
         )
         return episode, False
     if _contributor_refs(episode["contributors"]) != wanted:
+        for profile in plan.contributor_profiles:
+            if not run.client.has_contributor(profile["slug"]):
+                _revalidate_plan(run)
+                run.client.create_contributor(profile)
+                typer.echo(f"Confirmed contributor: {profile['slug']}.")
         _revalidate_plan(run)
         episode = run.client.update_episode(
             int(episode["id"]),

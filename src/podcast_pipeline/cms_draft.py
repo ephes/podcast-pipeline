@@ -87,6 +87,8 @@ class ContributorRef:
 
     slug: str
     role: str = "host"
+    name: str | None = None
+    link: str | None = None
 
 
 @dataclass(frozen=True)
@@ -125,6 +127,7 @@ class CmsDraftPlan:
     audio: AudioUpload
     extra_audio_files: tuple[AudioFile, ...]
     contributors: tuple[ContributorRef, ...] = ()
+    contributor_profiles: tuple[dict[str, str], ...] = ()
     unmapped_hosts: tuple[str, ...] = ()
     selected_copy: tuple[tuple[TextFormat, str] | None, ...] = ()
     hosts_listed: bool = True
@@ -271,6 +274,20 @@ def build_cms_draft_plan(
     )
     hosts = _episode_hosts(episode_yaml) or []
     known = config.contributors or {}
+    # One profile per slug, one episode credit per (slug, role). First host wins for aliases.
+    profiles: dict[str, dict[str, str]] = {}
+    credits: dict[tuple[str, str], ContributorRef] = {}
+    for host in hosts:
+        if host not in known:
+            continue
+        ref = known[host]
+        credits.setdefault((ref.slug, ref.role), ref)
+        if ref.slug not in profiles:
+            profile = {"slug": ref.slug, "display_name": ref.name or host, "default_role": ref.role}
+            link = ref.link or (config.host_links or {}).get(host)
+            if link:
+                profile["link"] = link
+            profiles[ref.slug] = profile
     return CmsDraftPlan(
         slug=slug,
         title=title,
@@ -279,7 +296,8 @@ def build_cms_draft_plan(
         detail_html=detail_html,
         audio=audio,
         extra_audio_files=extra_audio_files,
-        contributors=tuple(dict.fromkeys(known[name] for name in hosts if name in known)),
+        contributors=tuple(credits.values()),
+        contributor_profiles=tuple(profiles.values()),
         unmapped_hosts=tuple(name for name in hosts if name not in known),
         selected_copy=tuple(selections.values()),
         hosts_listed=bool(hosts),
@@ -805,7 +823,7 @@ def _claim_host_name(keys: dict[str, str], name: str, *, field: str, source: str
 
 
 def _contributors(value: object, *, source: str) -> dict[str, ContributorRef]:
-    """``cms.contributors``: host name -> contributor slug, or -> {slug, role}."""
+    """``cms.contributors``: host name -> contributor slug, or -> {slug, role, name, link}."""
     if value is None:
         return {}
     message = f"cms.contributors in {source} must map host names to a contributor slug or to {{slug, role}}"
@@ -819,14 +837,19 @@ def _contributors(value: object, *, source: str) -> dict[str, ContributorRef]:
         _claim_host_name(keys, name, field="cms.contributors", source=source)
         slug: object = entry
         role: object = "host"
+        display_name = link = None
         if isinstance(entry, Mapping):
+            display_name = _optional_str(entry.get("name"), key=f"cms.contributors.{name}.name")
+            link = _optional_str(entry.get("link"), key=f"cms.contributors.{name}.link")
+            if link and (urlparse(link).scheme not in {"http", "https"} or not urlparse(link).hostname):
+                raise CmsConfigError(f"cms.contributors.{name}.link in {source} must be an http(s) URL")
             slug = entry.get("slug")
             role = entry.get("role", "host")
         if not isinstance(slug, str) or not slug.strip():
             raise CmsConfigError(message)
         if not isinstance(role, str) or role not in CONTRIBUTOR_ROLES:
             raise CmsConfigError(f"cms.contributors.{name}.role in {source} must be host or guest")
-        refs[name.strip()] = ContributorRef(slug=slug.strip(), role=role)
+        refs[name.strip()] = ContributorRef(slug=slug.strip(), role=role, name=display_name, link=link)
     return refs
 
 

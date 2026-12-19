@@ -240,7 +240,7 @@ cms:
     Jochen: https://fedi.wersdoerfer.de/@jochen
   contributors:                             # episode host -> django-cast Contributor slug
     Jochen: jochen                          # role host
-    Gast: {slug: gast, role: guest}         # usually per episode, in episode.yaml
+    Gast: {slug: gast, role: guest, name: Ada Example, link: "https://example.org/"}         # usually per episode, in episode.yaml
   transcript_diarization: enabled           # Audio transcript_diarization_mode: enabled (default), disabled, inherit
 ```
 
@@ -254,9 +254,15 @@ cms:
 | `explicit` | global or episode | iTunes explicit flag of the episode. |
 | `detail_intro_html` | global or episode | HTML placed before the shownotes in the detail section. |
 | `host_links` | global and episode (merged) | Host name → profile URL. Only hosts in `hosts` of `episode.yaml` are linked (all configured names when `hosts` is unset); names already linked, or whose URL is already in the overview, are left alone. |
-| `contributors` | global and episode (merged) | Host name → Contributor slug (role `host`) or `{slug, role}` with role `host` or `guest`. The episode's `hosts` are credited in that order; hosts that map to the same slug and role (aliases of one person) are credited once, at the first. A host without an entry, or an episode without `hosts`, is listed as a manual step, and the transcript is not started automatically. Sent to django-cast once its editor API accepts episode contributors. |
+| `contributors` | global and episode (merged) | Host name → Contributor slug (role `host`) or `{slug, role, name, link}` with role `host` or `guest`. The episode's `hosts` are credited in that order; hosts that map to the same slug and role (aliases of one person) are credited once, at the first. A host without an entry, or an episode without `hosts`, is listed as a manual step, and the transcript is not started automatically. Missing profiles are created before credits are attached. |
 | `transcript_diarization` | global or episode | Diarization mode of the uploaded Audio. `enabled` (default) gives speaker labels regardless of the site's Voxhelm settings; `inherit` follows them. The transcript is only started automatically when the Audio reports `enabled`. |
 | `audio_file` | episode only | File to upload as the Audio (relative to the workspace or absolute; `.mp3`, `.m4a`, `.ogg`/`.oga` or `.opus`). Automatic selection uses the preferred MP3 or the only MP3 and same-stem formats from the current download receipt. Without history entries it searches `auphonic/outputs`. An explicit path uses sibling formats beside that file. |
+
+The episode's first host for each slug supplies the new profile. Optional `name` defaults to the
+host key. Optional `link` defaults to the matching `cms.host_links` HTTP(S) URL if present. The role
+becomes the default for the new contributor. Existing profiles are never edited. Creation requires
+`cast.add_contributor` and, for scoped tokens, `write`. The offline dry run shows all candidate
+profiles under `create_contributors_if_missing`. Only exact slugs absent on the site are created.
 
 For a contributor mapping, omitting `role` defaults to `host`. When specified, the role must be the
 string `host` or `guest`. Invalid values such as lists, mappings and explicit `null` raise a configuration

@@ -71,10 +71,10 @@ draft (ids in `cms/draft.json`) and reuse the Audio; `--dry-run` prints the payl
 publishes: `podcast cms-publish` does that after a confirmation. Configure `cms.base_url` (https only), the podcast
 page, the token's environment variable and the host → contributor mapping in the global config. The draft is meant
 to end with a Voxhelm transcript with speaker labels: the Audio gets diarization mode Enabled and the episode its
-contributors before the transcript is started. django-cast's API cannot yet add further formats to an Audio, upload
-with diarization Enabled, set contributors or start a transcript, so the command ends with a numbered list of the
-remaining Wagtail steps in order (M4A/Ogg/Opus, diarization mode, contributors, "Generate transcript") and uses each
-endpoint automatically once django-cast offers it. Details:
+contributors before the transcript is started. Current django-cast sites also accept
+M4A, Ogg and Opus uploads. Missing contributors are created by slug from the episode's mapped speakers before
+the draft credits are set. The offline dry run shows candidate profiles. Existing profiles are left unchanged.
+Details:
 `docs/tutorials/episode-workflow.md` ("Create the episode draft on the website"), `docs/reference/configuration.md`
 and `docs/decisions/cms-draft.md`.
 

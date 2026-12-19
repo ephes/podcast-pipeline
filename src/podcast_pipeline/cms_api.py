@@ -4,25 +4,9 @@ The token is only ever sent to the configured https base URL: every request URL
 is built from it, and redirects are never followed (a redirect is an error), so
 the ``Authorization`` header cannot leak to another host.
 
-Two operations depend on editor endpoints django-cast does not offer yet. They
-are feature-detected with an ``OPTIONS`` request, so a django-cast release that
-adds them is used without a change here:
-
-- :data:`AUDIO_DETAIL_PATH` with ``PATCH``: add a further file format (one
-  multipart file per request, field ``m4a``/``oga``/``opus``) to an existing
-  Audio. Until then those formats are added by hand in the Wagtail admin.
-  The same ``PATCH`` (form field ``transcript_diarization_mode``) sets the
-  diarization mode of an Audio that was uploaded without it.
-- :data:`EPISODE_TRANSCRIPT_PATH` with ``POST``: enqueue Voxhelm transcript
-  generation for an episode's podcast audio. Until then "Generate transcript"
-  in the Wagtail episode editor starts it.
-
-Two more are detected from the API's answers instead:
-
-- ``transcript_diarization_mode=enabled`` on the audio upload, which django-cast
-  rejects today: probed with a file-less upload request that creates nothing.
-- An episode ``contributors`` field (``[{"slug": ..., "role": "host"|"guest"}]``):
-  sent in a follow-up ``PATCH`` once episode responses contain ``contributors``.
+Audio updates and transcript generation are detected with OPTIONS.
+A file-less upload probes diarization support. When an episode exposes
+contributors, resolve their exact slugs before attaching the credits.
 """
 
 from __future__ import annotations
@@ -40,6 +24,7 @@ import httpx
 from podcast_pipeline.cms_draft import AudioFile, AudioUpload, validate_base_url
 from podcast_pipeline.control_json import load_control_json
 
+CONTRIBUTORS_PATH = "api/editor/contributors/"
 PARENTS_PATH = "api/editor/parents/"
 POST_LOOKUP_PATH = "api/editor/posts/"
 EPISODES_PATH = "api/editor/episodes/"
@@ -83,6 +68,9 @@ _ERROR_FIELDS = frozenset(
         "overview",
         "detail",
         "contributors",
+        "display_name",
+        "default_role",
+        "link",
         "base_revision_id",
         "require_unpublished",
         "subtitle",
@@ -202,6 +190,22 @@ class DjangoCastClient:
             if match is not None or next_page is None:
                 return match
         raise CmsApiError(f"{prefix}, page limit ({max_pages}) reached")
+
+    def has_contributor(self, slug: str) -> bool:
+        """The exact slug filter can return at most one result. Never infer absence from a partial list."""
+        page = _expect_dict(self._json("GET", CONTRIBUTORS_PATH, params={"slug": slug}), "GET", CONTRIBUTORS_PATH)
+        results = page.get("results")
+        if isinstance(results, list) and page.get("next", False) is None and page.get("count") == len(results):
+            if not results:
+                return False
+            if len(results) == 1 and _identity(results[0], "GET", CONTRIBUTORS_PATH).get("slug") == slug:
+                return True
+        raise CmsApiError(f"GET {CONTRIBUTORS_PATH} returned an invalid exact-slug result")
+
+    def create_contributor(self, profile: Mapping[str, str]) -> None:
+        result = self._dict("POST", CONTRIBUTORS_PATH, json=dict(profile))
+        if result.get("slug") != profile["slug"]:
+            raise CmsApiError(f"POST {CONTRIBUTORS_PATH} returned a mismatched slug")
 
     def create_episode(self, payload: Mapping[str, Any]) -> dict[str, Any]:
         return self._dict("POST", EPISODES_PATH, revision=True, json=dict(payload))

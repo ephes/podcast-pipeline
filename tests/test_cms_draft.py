@@ -61,6 +61,7 @@ class FakeCast:
         self.accept_enabled_diarization = False
         self.supports_contributors = False
         self.contributors_read_only = False
+        self.contributors = {"jochen": 1, "dominik": 2}
         self.list_page_size_cap = 200
         self.hidden_audios: set[int] = set()
         self.fail_episode_patch = False
@@ -90,6 +91,8 @@ class FakeCast:
             )
         if path == "/api/editor/posts/" and request.method == "GET":
             return self._lookup(request)
+        if path == "/api/editor/contributors/":
+            return self._contributors(request)
         if path.startswith("/api/editor/media/audios/"):
             return self._audio_route(request, path)
         if path == "/api/editor/episodes/" and request.method == "POST":
@@ -98,6 +101,18 @@ class FakeCast:
         if match:
             return self._episode_route(request, int(match.group(1)), match.group(2))
         return httpx.Response(404, json={"code": "not_found", "detail": "Not found."})
+
+    def _contributors(self, request: httpx.Request) -> httpx.Response:
+        if request.method == "GET":
+            slug = request.url.params["slug"]
+            results = [{"slug": slug, "id": self.contributors[slug]}] if slug in self.contributors else []
+            return httpx.Response(200, json={"results": results, "count": len(results), "next": None})
+        assert request.method == "POST"
+        body = json.loads(request.content)
+        slug = body["slug"]
+        assert slug not in self.contributors
+        self.contributors[slug] = len(self.contributors) + 1
+        return httpx.Response(201, json={**body, "id": self.contributors[slug]})
 
     def _audio_route(self, request: httpx.Request, path: str) -> httpx.Response:
         if path == "/api/editor/media/audios/" and request.method == "POST":
@@ -1126,6 +1141,99 @@ def _set_episode_yaml(workspace: Path, **changes: Any) -> None:
         else:
             data[key] = value
     path.write_text(yaml.safe_dump(data, allow_unicode=True), encoding="utf-8")
+
+
+def test_missing_guests_are_previewed_created_once_and_credited_before_transcription(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fake: FakeCast, capsys: pytest.CaptureFixture[str]
+) -> None:
+    workspace = _workspace(tmp_path)
+    _config(tmp_path, monkeypatch)
+    _all_endpoints(fake)
+    _set_episode_yaml(
+        workspace,
+        hosts=["Jochen", "Ada", "Alias", "Bea"],
+        cms={
+            "host_links": {"Bea": "https://bea.example.org/"},
+            "contributors": {
+                "Ada": {"name": "Ada Example", "slug": "ada", "role": "guest", "link": "https://ada.example.org/"},
+                "Alias": {"slug": "ada", "role": "guest"},
+                "Bea": {"slug": "bea", "role": "guest"},
+                "Unused": "unused",
+            },
+        },
+    )
+    expected = [
+        {"slug": "ada", "display_name": "Ada Example", "default_role": "guest", "link": "https://ada.example.org/"},
+        {"slug": "bea", "display_name": "Bea", "default_role": "guest", "link": "https://bea.example.org/"},
+    ]
+    cms_entry.run_cms_draft(workspace=workspace, dry_run=True)
+    preview = json.loads(capsys.readouterr().out)
+    assert preview["create_contributors_if_missing"] == [
+        {"slug": "jochen", "display_name": "Jochen", "default_role": "host", "link": HOST_LINKS["Jochen"]},
+        *expected,
+    ]
+    assert not fake.requests
+    _run(workspace)
+    path = "/api/editor/contributors/"
+    assert [r.url.params["slug"] for r in fake.calls("GET", path)] == ["jochen", "ada", "bea"]
+    posts = fake.calls("POST", path)
+    assert [json.loads(r.content) for r in posts] == expected
+    assert fake.episodes[141]["contributors"] == [
+        {"slug": "jochen", "role": "host"},
+        {"slug": "ada", "role": "guest"},
+        {"slug": "bea", "role": "guest"},
+    ]
+    (patch,) = fake.calls("PATCH", "/api/editor/episodes/141/")
+    (start,) = fake.calls("POST", "/api/editor/episodes/141/transcript/")
+    assert fake.requests.index(posts[-1]) < fake.requests.index(patch) < fake.requests.index(start)
+    assert "No manual steps remain." in capsys.readouterr().out
+    fake.episodes[141]["contributors"] = []
+    _run(workspace)
+    assert len(fake.calls("POST", path)) == 2
+
+
+@pytest.mark.parametrize("failure", ["incomplete-list", "permission", "wrong-slug"])
+def test_unconfirmed_guest_stops_before_credit_or_transcript(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fake: FakeCast, failure: str
+) -> None:
+    workspace = _workspace(tmp_path)
+    _config(tmp_path, monkeypatch)
+    _all_endpoints(fake)
+    _set_episode_yaml(workspace, hosts=["Guest"], cms={"contributors": {"Guest": {"slug": "guest", "role": "guest"}}})
+    original = fake.handle
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/api/editor/contributors/":
+            if failure == "incomplete-list":
+                assert request.method == "GET"
+                return httpx.Response(200, json={"count": 1, "results": [], "next": "more"})
+            if request.method == "POST":
+                assert json.loads(request.content) == {
+                    "slug": "guest",
+                    "display_name": "Guest",
+                    "default_role": "guest",
+                }
+                if failure == "permission":
+                    return httpx.Response(403, json={"code": "permission_denied"})
+                return httpx.Response(201, json={"id": 3, "slug": "wrong"})
+        return original(request)
+
+    monkeypatch.setattr(fake, "handle", handle)
+    with pytest.raises(typer.BadParameter, match="api/editor/contributors/"):
+        _run(workspace)
+    assert not fake.calls("PATCH", "/api/editor/episodes/141/")
+    assert not fake.calls("POST", "/api/editor/episodes/141/transcript/")
+    assert json.loads((workspace / "cms/draft.json").read_text())["transcript_pending"] is True
+
+
+def test_bad_contributor_link_fails_before_upload(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fake: FakeCast
+) -> None:
+    workspace = _workspace(tmp_path)
+    _config(tmp_path, monkeypatch, contributors={"Guest": {"slug": "guest", "link": "javascript:alert(1)"}})
+    with pytest.raises(typer.BadParameter, match="must be an http"):
+        _run(workspace)
+    assert not fake.requests
 
 
 def test_no_listed_hosts_blocks_the_transcript(

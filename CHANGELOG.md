@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `podcast cms-draft` creates missing contributors by slug before attaching the episode credits.
+  Set optional `name` and `link` in `cms.contributors`. The offline dry run previews the profiles.
+
 - `podcast precut` previews cuts and candidates, shortens pauses and shifts chapters.
   `--install` preserves the original once and replaces the single working REAPER project.
   `podcast reaper-audit` reports local media dependencies and a read-only relocation plan.

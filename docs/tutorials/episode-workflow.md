@@ -491,6 +491,21 @@ cms:
     Johannes: johannes
 ```
 
+For a guest, list everyone speaking in `episode.yaml` and add a mapping for the guest there.
+Use the public name as the key or set `name` explicitly. The token user needs
+`cast.add_contributor` to create missing people and the `write` scope if scoped.
+
+```yaml
+hosts: [Jochen, Dominik, Ada]
+cms:
+  contributors:
+    Ada: {slug: ada-example, role: guest, name: Ada Example, link: "https://example.org/"}
+```
+
+Check `create_contributors_if_missing` in the dry run. It shows the proposed profiles for this episode
+without contacting the site. Check the slugs carefully. A new slug creates a public profile, even
+while the episode is a draft. An existing profile is reused unchanged.
+
 ```bash
 export PYTHON_PODCAST_API_TOKEN=...                      # DRF token of a user with Wagtail admin access
 podcast cms-draft --workspace ./workspaces/pp_73 --dry-run   # print the upload and episode payloads, no API call
@@ -516,8 +531,10 @@ What `cms-draft` sends:
   to their `cms.host_links` profile at their first unlinked mention; links already in the selected description (host
   links, inline topic links) are kept as they are. The detail section is `cms.detail_intro_html` followed by the
   selected shownotes.
-- **Contributors**: the episode's `hosts`, mapped through `cms.contributors` to django-cast Contributor slugs, once the
-  editor API accepts an episode `contributors` field (see below).
+- **Contributors**: before changing credits, the command looks up each mapped slug with
+  `GET api/editor/contributors/?slug=…`. It creates missing profiles with `POST api/editor/contributors/`,
+  then sends just the slugs and episode roles in a draft `PATCH` and checks the returned credits.
+  Without a mapping for every speaker, the transcript waits. Add the missing entries and rerun.
 - **Transcript**: Voxhelm transcript generation, but only once diarization is enabled on the Audio and the
   contributors are set, so the transcript gets speaker labels.
 - It prints the Wagtail preview and edit URLs, says plainly that nothing was published, and ends with the numbered
@@ -533,7 +550,7 @@ Re-running it updates the same draft instead of creating a second one:
   edit in Wagtail). django-cast refuses the update when the draft changes between reading and writing it (re-run) and
   when the episode is already live; `cms-draft` never changes a published episode.
 - The Audio is reused: an Audio uploaded by a run whose episode request then failed (stored in `cms/draft.json`
-  until it is attached), else the draft's `podcast_audio`. The editor API cannot change an Audio, so its title,
+  until it is attached), else the draft's `podcast_audio`. On reuse the Audio's title,
   subtitle, chapter marks and file stay as uploaded. `--new-audio` uploads the file again as a new Audio and points
   the draft at it; once the draft uses it, `cms-draft` says which old Audio to delete in Wagtail. After a new
   `podcast produce`, run `cms-draft --new-audio`: a reused Audio keeps the MP3 of the earlier production, and
@@ -543,39 +560,21 @@ Re-running it updates the same draft instead of creating a second one:
   transcript of a new Audio stays pending in `cms/draft.json` until it is started or listed as a manual step, so a
   run that failed after the upload does not lose it.
 
-Limitations of the current django-cast editor API. `cms-draft` detects each missing capability on every run, uses
-the endpoint as soon as a django-cast release offers it, and until then lists the manual step:
+On current django-cast, a complete configuration can finish with “No manual steps remain.”
+Older servers or incomplete responses can still require action in Wagtail.
 
-1. **Further audio formats.** There is no endpoint to add files to an existing Audio, so the M4A, Ogg Vorbis and Opus
-   outputs of the same production must be added in the Wagtail audio editor; add exactly the printed file paths,
-   not other files that happen to lie next to the MP3. Finish these uploads (or keep copies of the printed files)
-   before running `podcast produce` again, which replaces the files at those paths. `cms-draft`
-   asks `OPTIONS api/editor/media/audios/<id>/` whether `PATCH` is allowed; once it is, each format goes there as its
-   own multipart request (field `m4a`/`oga`/`opus`).
-2. **Diarization mode.** Speaker labels need `transcript_diarization_mode` = Enabled on the Audio. The upload API
-   rejects `enabled` today, and `inherit` follows the site's Voxhelm settings (on python-podcast.de these currently
-   switch diarization off even though the environment enables it). Before uploading, `cms-draft` probes with a
-   file-less upload request. The editor's `required` diagnostic "Submit one audio file." in `non_field_errors`
-   confirms support and `enabled` is sent with the upload. An explicit mode rejection uploads with the site
-   default and sets the mode with the audio `PATCH` above, or lists "Set Transcript diarization mode to Enabled"
-   in the audio editor. Ambiguous validation, including an empty error map or a collection error, stops before
-   upload and reports that support is indeterminate. The Audio's current mode is read from the editor
-   audio list on every run, so a mode set by hand counts, and a mode set through the API counts only when the
-   response reports it. When the Audio is not in the list, checking its formats and its mode are manual steps
-   (nothing is uploaded blindly).
-3. **Contributors.** The editor API cannot set episode contributors yet; Voxhelm uses them for the speaker count and
-   the known speakers. `cms-draft` sends `contributors: [{"slug": ..., "role": "host"|"guest"}]` in a follow-up
-   `PATCH` once episode responses contain a `contributors` field; until then it lists the contributors to add in the
-   episode editor. The contributors are confirmed from the `PATCH` response; a response without them is a manual
-   step too. Hosts without a `cms.contributors` entry, and an `episode.yaml` without `hosts`, are always a manual
-   step (add the entries to automate it; guests go into `hosts` and get a `cms.contributors` entry with
-   `role: guest` in `episode.yaml`).
-4. **Transcript.** There is no editor endpoint to start Voxhelm transcript generation yet. `cms-draft` probes
-   `OPTIONS api/editor/episodes/<id>/transcript/` and, once `POST` is allowed, enqueues the transcript of a new
-   Audio (`--transcript` also requests it for a reused Audio) - but only when the Audio reports diarization mode
-   Enabled and the contributors are confirmed. Otherwise the last manual step is "Generate transcript" in the episode
-   editor, after the steps above; when the endpoint exists, the transcript stays pending and a re-run starts it once
-   the steps are done.
+- **Further audio formats** are added one at a time with `PATCH api/editor/media/audios/<id>/`
+  (fields `m4a`, `oga`, `opus`). If the site lacks support, use the printed paths in the Audio
+  editor before another production replaces the files.
+- **Diarization** is probed before upload with a file-less request. The missing-file diagnostic
+  confirms support for `enabled`. An explicit mode rejection falls back to the site default and
+  an Audio update. An ambiguous response stops the upload. Check the Audio in Wagtail if the
+  API cannot report its mode or files.
+- **Transcript generation** starts via `POST api/editor/episodes/<id>/transcript/` for a new Audio
+  once diarization and credits are confirmed. Use `--transcript` to request it for reused Audio.
+  If creation of a contributor fails, fix the configuration, permissions or server version and
+  rerun. A pending transcript resumes after the credits are confirmed. Only sites without a
+  transcript endpoint need “Generate transcript” in the episode editor.
 
 `podcast cms-publish` finds the same draft, shows its title, slug, status, Audio and preview URL, asks for
 confirmation (`--yes` skips the question) and publishes it with `POST api/editor/episodes/<id>/publish/` and the
