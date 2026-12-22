@@ -512,12 +512,14 @@ def test_preview_reports_global_config_read_errors(
         assert json.loads(result.output)["preset"] == "episode_preset"
     else:
         assert result.exit_code == 2
-        assert f"Cannot read Auphonic config at {config_path}" in result.output
+        # The error box wraps long temporary paths.
+        output = " ".join(result.output.replace("│", " ").split())
+        assert f"Cannot read Auphonic config at {config_path}" in output
         assert {
             "invalid-utf8": "invalid start byte",
             "permission-denied": "config access denied",
             "read-failed": "config read failed",
-        }[config_state] in result.output
+        }[config_state] in output
 
 
 def test_payload_parses_selected_itunes_keywords_from_markdown_list(
