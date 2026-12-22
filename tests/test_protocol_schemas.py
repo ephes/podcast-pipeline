@@ -7,7 +7,8 @@ from typing import Any
 import pytest
 from pydantic import ValidationError
 
-from podcast_pipeline.agent_runners import AgentRunnerError, extract_json_payload
+from podcast_pipeline.agent_runners import extract_json_payload
+from podcast_pipeline.cli_process import AgentRunnerError
 from podcast_pipeline.domain.models import DomainModel, IssueSeverity, ReviewVerdict, TextFormat
 from podcast_pipeline.protocol_schemas import (
     asset_candidates_response_json_schema,

@@ -3,8 +3,8 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from podcast_pipeline.agent_runners import FakeCreatorRunner, FakeReviewerRunner
 from podcast_pipeline.domain.models import ReviewVerdict, TextFormat
+from podcast_pipeline.fake_agent_runners import FakeCreatorRunner, FakeReviewerRunner
 from podcast_pipeline.review_loop_engine import (
     LoopOutcome,
     ProtocolWrite,

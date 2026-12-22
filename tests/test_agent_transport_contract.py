@@ -9,16 +9,16 @@ from typing import Any
 
 import pytest
 
-from podcast_pipeline import agent_runners as runners
+from podcast_pipeline import agent_runners, cli_process
 from podcast_pipeline.agent_cli_config import AgentCliConfig
 
 
 def run(script: str, text: str = "") -> subprocess.CompletedProcess[str]:
-    return runners.run_cli_process([sys.executable, "-c", script], input=text, cwd=None, timeout=3)
+    return cli_process.run_cli_process([sys.executable, "-c", script], input=text, cwd=None, timeout=3)
 
 
 def test_early_stdin_close_refuses_success() -> None:
-    with pytest.raises(runners.AgentRunnerError, match="stdin"):
+    with pytest.raises(cli_process.AgentRunnerError, match="stdin"):
         run("import os; os.close(0); print('{\"done\": true}')", "x" * 1_000_000)
 
 
@@ -26,8 +26,8 @@ def test_surrogate_input_never_launches(monkeypatch: pytest.MonkeyPatch) -> None
     def forbidden(*args: Any, **kwargs: Any) -> None:
         pytest.fail("must admit encoding before launch")
 
-    monkeypatch.setattr(runners.subprocess, "Popen", forbidden)
-    with pytest.raises(runners.AgentRunnerError, match="input"):
+    monkeypatch.setattr(cli_process.subprocess, "Popen", forbidden)
+    with pytest.raises(cli_process.AgentRunnerError, match="input"):
         run("", "\ud800")
 
 
@@ -57,36 +57,36 @@ def test_group_signal_precedes_reap(monkeypatch: pytest.MonkeyPatch) -> None:
     def signal_owned(pid: int, sig: int) -> None:
         nonlocal signaled
         assert process.returncode is None
-        assert runners._observe_cli_exit(pid, block=True).si_pid == pid
+        assert cli_process._observe_cli_exit(pid, block=True).si_pid == pid
         signaled = True
         real_killpg(pid, sig)
 
-    monkeypatch.setattr(runners.os, "killpg", signal_owned)
-    runners._kill_process_group(process)
+    monkeypatch.setattr(cli_process.os, "killpg", signal_owned)
+    cli_process._kill_process_group(process)
     assert signaled
     assert process.returncode is not None
 
 
 def test_thread_construction_failure_reaps_child_and_closes_pipes(monkeypatch: pytest.MonkeyPatch) -> None:
     real_popen = subprocess.Popen
-    real_thread = runners.threading.Thread
+    real_thread = cli_process.threading.Thread
     children: list[subprocess.Popen[bytes]] = []
-    threads: list[runners.threading.Thread] = []
+    threads: list[cli_process.threading.Thread] = []
 
     def spawn(*args: Any, **kwargs: Any) -> subprocess.Popen[bytes]:
         child = real_popen(*args, **kwargs)
         children.append(child)
         return child
 
-    def construct_thread(**kwargs: Any) -> runners.threading.Thread:
+    def construct_thread(**kwargs: Any) -> cli_process.threading.Thread:
         if threads:
             raise RuntimeError("synthetic thread construction failure")
         thread = real_thread(**kwargs)
         threads.append(thread)
         return thread
 
-    monkeypatch.setattr(runners.subprocess, "Popen", spawn)
-    monkeypatch.setattr(runners.threading, "Thread", construct_thread)
+    monkeypatch.setattr(cli_process.subprocess, "Popen", spawn)
+    monkeypatch.setattr(cli_process.threading, "Thread", construct_thread)
     try:
         with pytest.raises(RuntimeError, match="synthetic thread construction failure"):
             run("import time; time.sleep(10)")
@@ -126,7 +126,7 @@ def test_cleanup_is_finite_and_preserves_timeout(monkeypatch: pytest.MonkeyPatch
             raise subprocess.TimeoutExpired("private wait", timeout)
 
     process = Process()
-    monkeypatch.setattr(runners.subprocess, "Popen", lambda *a, **kw: process)
+    monkeypatch.setattr(cli_process.subprocess, "Popen", lambda *a, **kw: process)
 
     def timeout(*args: Any) -> None:
         raise subprocess.TimeoutExpired("synthetic", 3)
@@ -134,9 +134,9 @@ def test_cleanup_is_finite_and_preserves_timeout(monkeypatch: pytest.MonkeyPatch
     def failed_signal(*args: Any) -> None:
         raise PermissionError("private signal failure")
 
-    monkeypatch.setattr(runners, "_wait_for_cli", timeout)
-    monkeypatch.setattr(runners.os, "waitid", lambda *args: None)
-    monkeypatch.setattr(runners.os, "killpg", failed_signal)
+    monkeypatch.setattr(cli_process, "_wait_for_cli", timeout)
+    monkeypatch.setattr(cli_process.os, "waitid", lambda *args: None)
+    monkeypatch.setattr(cli_process.os, "killpg", failed_signal)
     with pytest.raises(subprocess.TimeoutExpired, match="synthetic") as caught:
         run("")
     assert process.waited
@@ -151,23 +151,23 @@ def test_lost_ownership_never_signals(monkeypatch: pytest.MonkeyPatch) -> None:
     def forbidden(*args: Any) -> None:
         pytest.fail("cannot signal after reaping the reserved leader")
 
-    monkeypatch.setattr(runners.os, "killpg", forbidden)
-    with pytest.raises(runners.AgentRunnerError, match="ownership"):
-        runners._kill_process_group(process)
+    monkeypatch.setattr(cli_process.os, "killpg", forbidden)
+    with pytest.raises(cli_process.AgentRunnerError, match="ownership"):
+        cli_process._kill_process_group(process)
 
 
 def test_missing_waitid_refuses_before_launch(monkeypatch: pytest.MonkeyPatch) -> None:
     def forbidden(*args: Any, **kwargs: Any) -> None:
         pytest.fail("must not launch without waitid supervision")
 
-    monkeypatch.delattr(runners.os, "waitid", raising=False)
-    monkeypatch.setattr(runners.subprocess, "Popen", forbidden)
-    with pytest.raises(runners.AgentRunnerError, match=r"Python 3\.13\+ on macOS"):
+    monkeypatch.delattr(cli_process.os, "waitid", raising=False)
+    monkeypatch.setattr(cli_process.subprocess, "Popen", forbidden)
+    with pytest.raises(cli_process.AgentRunnerError, match=r"Python 3\.13\+ on macOS"):
         run("")
 
 
 def test_protocol_stdout_requires_exact_utf8() -> None:
-    with pytest.raises(runners.AgentRunnerError, match="UTF-8"):
+    with pytest.raises(cli_process.AgentRunnerError, match="UTF-8"):
         run('import os; os.write(1, b\'{"content":"\\xff"}\')')
 
 
@@ -178,13 +178,15 @@ def test_invalid_stdout_preserves_nonzero_agent_exit() -> None:
         args=("-c", 'import os, sys; sys.stdin.read(); os.write(1, b"synthetic \\xff"); sys.exit(73)'),
     )
 
-    with pytest.raises(runners.AgentRunnerError, match=r"Drafter CLI failed with exit code 73;") as caught:
-        runners.run_agent_cli(config=config, prompt_text="synthetic", cwd=None, timeout_seconds=3, label="Drafter")
+    with pytest.raises(cli_process.AgentRunnerError, match=r"Drafter CLI failed with exit code 73;") as caught:
+        agent_runners.run_agent_cli(
+            config=config, prompt_text="synthetic", cwd=None, timeout_seconds=3, label="Drafter"
+        )
     assert "synthetic" not in str(caught.value)
 
 
 def test_non_protocol_stdout_keeps_replacement_decoding() -> None:
-    result = runners.run_cli_process(
+    result = cli_process.run_cli_process(
         [sys.executable, "-c", 'import os; os.write(1, b"progress \\xff done")'],
         input="",
         cwd=None,
@@ -209,17 +211,17 @@ def test_darwin_permission_fallback_refuses_descendants() -> None:
     try:
         time.sleep(0.15)
         os.kill(process.pid, 9)
-        runners._observe_cli_exit(process.pid, block=True)
-        assert not runners._darwin_leader_only(process.pid)
+        cli_process._observe_cli_exit(process.pid, block=True)
+        assert not cli_process._darwin_leader_only(process.pid)
     finally:
-        runners._kill_process_group(process)
+        cli_process._kill_process_group(process)
 
 
 def test_interruption_retains_primary_and_cleans(monkeypatch: pytest.MonkeyPatch) -> None:
     def interrupt(*args: Any) -> None:
         raise KeyboardInterrupt
 
-    monkeypatch.setattr(runners, "_wait_for_cli", interrupt)
+    monkeypatch.setattr(cli_process, "_wait_for_cli", interrupt)
     with pytest.raises(KeyboardInterrupt):
         run("import time; time.sleep(10)")
 
@@ -234,22 +236,22 @@ def test_pipe_failure_cannot_race_success(monkeypatch: pytest.MonkeyPatch) -> No
         event.set()
 
     def observe(*args: Any) -> object:
-        failures.append(runners.AgentRunnerError("CLI stdin delivery failed"))
+        failures.append(cli_process.AgentRunnerError("CLI stdin delivery failed"))
         return object()
 
-    monkeypatch.setattr(runners.os, "waitid", observe)
+    monkeypatch.setattr(cli_process.os, "waitid", observe)
     process: Any = SimpleNamespace(pid=1234)
-    with pytest.raises(runners.AgentRunnerError, match="stdin"):
-        runners._wait_for_cli(process, failures, done, ["synthetic"], 1, time.monotonic() + 1)
+    with pytest.raises(cli_process.AgentRunnerError, match="stdin"):
+        cli_process._wait_for_cli(process, failures, done, ["synthetic"], 1, time.monotonic() + 1)
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="Darwin libproc membership contract")
 def test_darwin_permission_fallback_requires_exited_leader() -> None:
     process = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(10)"], start_new_session=True)
     try:
-        assert not runners._darwin_leader_only(process.pid)
+        assert not cli_process._darwin_leader_only(process.pid)
     finally:
-        runners._kill_process_group(process)
+        cli_process._kill_process_group(process)
 
 
 def test_external_reap_revokes_group_authority(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -259,10 +261,10 @@ def test_external_reap_revokes_group_authority(monkeypatch: pytest.MonkeyPatch) 
     def forbidden(*args: Any) -> None:
         pytest.fail("external reap revoked group ownership")
 
-    monkeypatch.setattr(runners.os, "killpg", forbidden)
+    monkeypatch.setattr(cli_process.os, "killpg", forbidden)
     try:
-        with pytest.raises(runners.AgentRunnerError, match="ownership"):
-            runners._kill_process_group(process)
+        with pytest.raises(cli_process.AgentRunnerError, match="ownership"):
+            cli_process._kill_process_group(process)
     finally:
         process.returncode = os.waitstatus_to_exitcode(status)
 
@@ -273,9 +275,9 @@ def test_invalid_protocol_never_publishes(tmp_path: Path, role: str, output: byt
     from podcast_pipeline.workspace_store import EpisodeWorkspaceLayout
 
     config = AgentCliConfig(role=role, command=sys.executable, args=("-c", f"import os; os.write(1,{output!r})"))
-    cls = runners.CodexCliCreatorRunner if role == "creator" else runners.ClaudeCodeReviewerRunner
+    cls = agent_runners.CodexCliCreatorRunner if role == "creator" else agent_runners.ClaudeCodeReviewerRunner
     runner = cls(layout=EpisodeWorkspaceLayout(root=tmp_path), config=config)
-    with pytest.raises(runners.AgentRunnerError):
+    with pytest.raises(cli_process.AgentRunnerError):
         runner.run_prompt(prompt_text="synthetic", asset_id="description", iteration=1)
     assert not list(tmp_path.rglob("*.json"))
 
@@ -290,6 +292,6 @@ def test_feeder_close_failure_is_reported_and_settled() -> None:
 
     failures: list[BaseException] = []
     done = threading.Event()
-    runners._feed_cli_pipe(cast(BinaryIO, BrokenClose()), b"", failures, done)
+    cli_process._feed_cli_pipe(cast(BinaryIO, BrokenClose()), b"", failures, done)
     assert done.is_set()
     assert len(failures) == 1 and "stdin close" in str(failures[0])

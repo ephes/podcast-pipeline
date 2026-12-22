@@ -11,7 +11,7 @@ import pytest
 
 from podcast_pipeline import agent_runners
 from podcast_pipeline.agent_cli_config import AgentCliConfig
-from podcast_pipeline.agent_runners import AgentRunnerError
+from podcast_pipeline.cli_process import AgentRunnerError
 from podcast_pipeline.drafter_runner import DrafterCliRunner
 
 

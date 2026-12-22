@@ -8,10 +8,10 @@ from typing import Any
 import pytest
 
 from podcast_pipeline import workspace_store
-from podcast_pipeline.agent_runners import FakeCreatorRunner, FakeReviewerRunner
 from podcast_pipeline.domain.models import Candidate, EpisodeWorkspace, TextFormat
 from podcast_pipeline.entrypoints import draft_pipeline
 from podcast_pipeline.entrypoints.pick_web import _ServerContext
+from podcast_pipeline.fake_agent_runners import FakeCreatorRunner, FakeReviewerRunner
 from podcast_pipeline.review_loop_engine import ProtocolWrite
 from podcast_pipeline.review_loop_orchestrator import _write_protocol_files, run_review_loop_orchestrator
 from podcast_pipeline.transcript_chunker import ChunkerResourceError

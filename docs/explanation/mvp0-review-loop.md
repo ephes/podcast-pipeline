@@ -111,7 +111,7 @@ podcast review --fake-runner --asset-id description --max-iterations 2
 - Domain model: `src/podcast_pipeline/domain/models.py`
 - Workspace layout/store: `src/podcast_pipeline/workspace_store.py`
 - Review loop engine: `src/podcast_pipeline/review_loop_engine.py`
-- Fake runners: `src/podcast_pipeline/agent_runners.py`
+- Fake runners: `src/podcast_pipeline/fake_agent_runners.py`
 - CLI + demo entrypoint: `src/podcast_pipeline/entrypoints/cli.py`, `src/podcast_pipeline/entrypoints/draft_demo.py`
 - Tests: `tests/test_domain_models.py`, `tests/test_review_loop_engine.py`, `tests/test_fake_agent_runners.py`,
   `tests/test_cli_draft_fake_runner.py`, `tests/test_workspace_store.py`, `tests/test_e2e_description_converges.py`

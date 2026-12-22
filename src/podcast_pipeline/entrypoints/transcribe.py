@@ -22,7 +22,7 @@ from typing import Any
 
 import typer
 
-from podcast_pipeline.agent_runners import CLI_DIAGNOSTIC_LIMIT, AgentRunnerError, run_cli_process
+from podcast_pipeline.cli_process import CLI_DIAGNOSTIC_LIMIT, AgentRunnerError, run_cli_process
 from podcast_pipeline.workspace_store import (
     EpisodeWorkspaceStore,
     WorkspaceStoreError,

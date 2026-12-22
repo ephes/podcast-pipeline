@@ -1,23 +1,14 @@
 from __future__ import annotations
 
-import ctypes
-import json
-import math
-import os
-import signal
 import subprocess
-import sys
-import threading
-import time
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, BinaryIO
-from uuid import UUID, uuid5
+from typing import Any
 
 import typer
 
 from podcast_pipeline.agent_cli_config import AgentCliBundle, AgentCliConfig, resolve_agent_timeout
+from podcast_pipeline.cli_process import CLI_INPUT_LIMIT, AgentRunnerError, encode_cli_input, run_cli_process
 from podcast_pipeline.control_json import load_control_json
 from podcast_pipeline.domain.models import Candidate, ProvenanceRef, ReviewIteration
 from podcast_pipeline.file_inputs import read_regular_utf8
@@ -36,262 +27,8 @@ from podcast_pipeline.review_loop_engine import CreatorInput, CreatorOutput, Rev
 from podcast_pipeline.summary_inputs import EpisodeSummaryInputError, load_workspace_episode_summary
 from podcast_pipeline.workspace_store import EpisodeWorkspaceLayout, EpisodeWorkspaceStore
 
-_FAKE_UUID_NAMESPACE = UUID("00000000-0000-0000-0000-000000000000")
-_DEFAULT_CREATED_AT = "2000-01-01T00:00:00+00:00"
-
 GlossaryInput = Mapping[str, str] | Sequence[GlossaryEntry | Mapping[str, Any] | Sequence[str]] | None
 FewShotInput = Sequence[FewShotExample | Mapping[str, Any]] | None
-ScriptedReplyValue = Mapping[str, Any] | str
-ScriptedReplyInput = Sequence[ScriptedReplyValue] | Mapping[str, Sequence[ScriptedReplyValue]]
-
-
-class AgentRunnerError(RuntimeError):
-    pass
-
-
-CLI_STDOUT_LIMIT = 8 * 1024 * 1024
-CLI_STDERR_LIMIT = 1024 * 1024
-CLI_INPUT_LIMIT = 1024 * 1024
-CLI_DIAGNOSTIC_LIMIT = 4096
-CLI_CLEANUP_SECONDS = 1.0
-_WAITID_REQUIRED = "CLI supervision requires os.waitid with WNOWAIT (Python 3.13+ on macOS)"
-
-
-def _encode_cli_input(text: str) -> bytes:
-    try:
-        if len(text) > CLI_INPUT_LIMIT:
-            raise AgentRunnerError("CLI input exceeds the 1 MiB byte limit")
-        encoded = text.encode("utf-8")
-    except UnicodeError:
-        raise AgentRunnerError("CLI input must be UTF-8") from None
-    if len(encoded) > CLI_INPUT_LIMIT:
-        raise AgentRunnerError("CLI input exceeds the 1 MiB byte limit")
-    return encoded
-
-
-def run_cli_process(
-    command: list[str],
-    *,
-    input: str,
-    cwd: str | None,
-    timeout: float,
-    env: dict[str, str] | None = None,
-    strict_stdout: bool = True,
-) -> subprocess.CompletedProcess[str]:
-    """Admit stdin, drain bounded pipes, and retire the owned group on every outcome.
-
-    ``strict_stdout`` rejects malformed UTF-8 after a successful exit. Nonzero exits
-    and callers that pass ``strict_stdout=False`` use replacement decoding.
-    """
-    if not math.isfinite(timeout) or timeout <= 0:
-        raise ValueError("process timeout must be finite and positive")
-    encoded_input = _encode_cli_input(input)
-    if not callable(getattr(os, "waitid", None)):
-        raise AgentRunnerError(_WAITID_REQUIRED)
-    deadline = time.monotonic() + timeout
-    threads: list[threading.Thread] = []
-    primary: BaseException | None = None
-    process = subprocess.Popen(
-        command,
-        stdin=subprocess.PIPE,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        cwd=cwd,
-        env=env,
-        start_new_session=True,
-        bufsize=0,
-    )
-    try:
-        assert process.stdin is not None and process.stdout is not None and process.stderr is not None
-        buffers = [bytearray(), bytearray()]
-        failures: list[BaseException] = []
-        done = [threading.Event(), threading.Event(), threading.Event()]
-        threads.append(
-            threading.Thread(
-                target=_drain_cli_pipe,
-                args=(process.stdout, buffers[0], failures, done[0], CLI_STDOUT_LIMIT, "stdout"),
-                daemon=True,
-            )
-        )
-        threads.append(
-            threading.Thread(
-                target=_drain_cli_pipe,
-                args=(process.stderr, buffers[1], failures, done[1], CLI_STDERR_LIMIT, "stderr"),
-                daemon=True,
-            )
-        )
-        threads.append(
-            threading.Thread(
-                target=_feed_cli_pipe,
-                args=(process.stdin, encoded_input, failures, done[2]),
-                daemon=True,
-            )
-        )
-        for thread in threads:
-            thread.start()
-        _wait_for_cli(process, failures, done, command, timeout, deadline)
-    except BaseException as exc:
-        primary = exc
-        raise
-    finally:
-        try:
-            _cleanup_cli(process, threads)
-        except BaseException:
-            if primary is None:
-                raise AgentRunnerError("CLI cleanup uncertain; check owned processes before retrying") from None
-            primary.add_note("CLI cleanup uncertain; check owned processes before retrying")
-    if not strict_stdout or process.returncode != 0:
-        stdout = buffers[0].decode("utf-8", errors="replace")
-    else:
-        try:
-            stdout = buffers[0].decode("utf-8")
-        except UnicodeError:
-            raise AgentRunnerError("CLI stdout must be valid UTF-8") from None
-    return subprocess.CompletedProcess(command, process.returncode, stdout, buffers[1].decode(errors="replace"))
-
-
-def _cleanup_cli(process: subprocess.Popen[bytes], threads: list[threading.Thread]) -> None:
-    uncertain = False
-    try:
-        _kill_process_group(process)
-    except BaseException:
-        uncertain = True
-    for pipe in (process.stdin, process.stdout, process.stderr):
-        try:
-            if pipe is not None:
-                pipe.close()
-        except BaseException:
-            uncertain = True
-    for thread in threads:
-        if thread.ident is not None:
-            thread.join(timeout=0.05)
-    if uncertain:
-        raise AgentRunnerError("CLI cleanup uncertain")
-
-
-def _drain_cli_pipe(
-    pipe: BinaryIO,
-    buffer: bytearray,
-    failures: list[BaseException],
-    done: threading.Event,
-    limit: int,
-    label: str,
-) -> None:
-    try:
-        while chunk := pipe.read(65536):
-            if len(buffer) + len(chunk) > limit:
-                raise AgentRunnerError(f"CLI {label} exceeded {limit} byte limit")
-            buffer.extend(chunk)
-    except AgentRunnerError as exc:
-        failures.append(exc)
-    except BaseException:
-        failures.append(AgentRunnerError(f"CLI {label} read failed"))
-    finally:
-        done.set()
-
-
-def _feed_cli_pipe(pipe: BinaryIO, data: bytes, failures: list[BaseException], done: threading.Event) -> None:
-    try:
-        remaining = memoryview(data)
-        while remaining:
-            written = pipe.write(remaining)
-            if written is None or written <= 0:
-                raise OSError("stdin write made no progress")
-            remaining = remaining[written:]
-    except BaseException:
-        failures.append(AgentRunnerError("CLI stdin delivery failed"))
-    finally:
-        try:
-            pipe.close()
-        except BaseException:
-            failures.append(AgentRunnerError("CLI stdin close failed"))
-        done.set()
-
-
-def _observe_cli_exit(pid: int, *, block: bool = False) -> Any:
-    # Typeshed omits waitid on Darwin even where the interpreter provides it.
-    waitid = getattr(os, "waitid", None)
-    if waitid is None:
-        raise AgentRunnerError(_WAITID_REQUIRED)
-    flags = os.WEXITED | os.WNOWAIT
-    if not block:
-        flags |= os.WNOHANG
-    return waitid(os.P_PID, pid, flags)
-
-
-def _wait_for_cli(
-    process: subprocess.Popen[bytes],
-    failures: list[BaseException],
-    done: list[threading.Event],
-    command: list[str],
-    timeout: float,
-    deadline: float,
-) -> None:
-    while True:
-        if failures:
-            raise failures[0]
-        remaining = deadline - time.monotonic()
-        if remaining <= 0:
-            raise subprocess.TimeoutExpired(command, timeout)
-        # WNOWAIT reserves the leader identity until the entire group is retired.
-        exited = _observe_cli_exit(process.pid)
-        if exited is not None and all(event.is_set() for event in done):
-            if failures:
-                raise failures[0]
-            return
-        time.sleep(min(0.01, remaining))
-
-
-def _kill_process_group(process: subprocess.Popen[bytes]) -> None:
-    if process.returncode is not None:
-        raise AgentRunnerError("CLI process ownership lost before retirement")
-    try:
-        _observe_cli_exit(process.pid)
-    except ChildProcessError:
-        raise AgentRunnerError("CLI process ownership lost before retirement") from None
-    uncertain = False
-    try:
-        os.killpg(process.pid, signal.SIGKILL)
-    except ProcessLookupError:
-        pass
-    except PermissionError:
-        # Darwin can report EPERM when only the reserved zombie leader remains.
-        # Prove that exact membership through libproc; never ignore a live helper.
-        uncertain = not _darwin_leader_only(process.pid)
-        try:
-            process.kill()
-        except OSError:
-            pass
-    except OSError:
-        uncertain = True
-        try:
-            process.kill()
-        except OSError:
-            pass
-    try:
-        process.wait(timeout=CLI_CLEANUP_SECONDS)
-    except (OSError, subprocess.TimeoutExpired):
-        uncertain = True
-    if uncertain:
-        raise AgentRunnerError("CLI cleanup uncertain")
-
-
-def _darwin_leader_only(pid: int) -> bool:
-    if sys.platform != "darwin":
-        return False
-    try:
-        exited = _observe_cli_exit(pid)
-        if exited is None:
-            return False
-        libproc = ctypes.CDLL("/usr/lib/libproc.dylib", use_errno=True)
-        list_members = libproc.proc_listpgrppids
-        list_members.argtypes = [ctypes.c_int, ctypes.c_void_p, ctypes.c_int]
-        list_members.restype = ctypes.c_int
-        members = (ctypes.c_int * 2)()
-        count = list_members(pid, members, ctypes.sizeof(members))
-        return count == 1 and members[0] == pid
-    except (OSError, AttributeError):
-        return False
 
 
 def run_agent_cli(
@@ -326,78 +63,6 @@ def run_agent_cli(
     return result.stdout or ""
 
 
-@dataclass(frozen=True)
-class ScriptedJsonReply:
-    json_data: dict[str, Any]
-    mutate_files: dict[str, str]
-
-    @classmethod
-    def from_value(cls, value: Mapping[str, Any] | str) -> ScriptedJsonReply:
-        if isinstance(value, str):
-            parsed = json.loads(value)
-            if not isinstance(parsed, dict):
-                raise TypeError("Scripted JSON reply must decode to an object")
-            data: dict[str, Any] = parsed
-        else:
-            data = dict(value)
-
-        mutate_raw = data.pop("mutate_files", {})
-        if mutate_raw is None:
-            mutate_files: dict[str, str] = {}
-        elif isinstance(mutate_raw, dict) and all(
-            isinstance(key, str) and isinstance(file_value, str) for key, file_value in mutate_raw.items()
-        ):
-            mutate_files = dict(mutate_raw)
-        else:
-            raise TypeError("mutate_files must be a mapping of str->str")
-
-        return cls(json_data=data, mutate_files=mutate_files)
-
-
-def _write_mutations(*, root: Path, mutate_files: Mapping[str, str]) -> None:
-    if not mutate_files:
-        return
-
-    root_resolved = root.resolve()
-    for rel, content in sorted(mutate_files.items()):
-        rel_path = Path(rel)
-        if rel_path.is_absolute():
-            raise ValueError(f"mutate_files path must be relative, got: {rel}")
-
-        full = (root_resolved / rel_path).resolve()
-        if not full.is_relative_to(root_resolved):
-            raise ValueError(f"mutate_files path escapes root: {rel}")
-
-        full.parent.mkdir(parents=True, exist_ok=True)
-        full.write_text(
-            content if content.endswith("\n") else content + "\n",
-            encoding="utf-8",
-        )
-
-
-def _parse_scripted_replies(
-    replies: ScriptedReplyInput,
-    *,
-    label: str,
-) -> tuple[list[ScriptedJsonReply] | None, dict[str, list[ScriptedJsonReply]] | None]:
-    if isinstance(replies, Mapping):
-        reply_map: dict[str, list[ScriptedJsonReply]] = {}
-        for asset_id, asset_replies in replies.items():
-            if isinstance(asset_replies, str) or not isinstance(asset_replies, Sequence):
-                raise TypeError(f"{label} replies for asset '{asset_id}' must be a sequence")
-            reply_map[asset_id] = [ScriptedJsonReply.from_value(v) for v in asset_replies]
-        return None, reply_map
-
-    if isinstance(replies, str) or not isinstance(replies, Sequence):
-        raise TypeError(f"{label} replies must be a sequence of reply objects")
-    return [ScriptedJsonReply.from_value(v) for v in replies], None
-
-
-def _deterministic_uuid(*, prefix: str, parts: Sequence[str]) -> UUID:
-    name = ":".join([prefix, *parts])
-    return uuid5(_FAKE_UUID_NAMESPACE, name)
-
-
 def _append_provenance(items: Sequence[ProvenanceRef], extra: ProvenanceRef) -> list[ProvenanceRef]:
     for item in items:
         if item.kind == extra.kind and item.ref == extra.ref:
@@ -407,10 +72,6 @@ def _append_provenance(items: Sequence[ProvenanceRef], extra: ProvenanceRef) -> 
 
 def extract_json_payload(raw: str, *, label: str) -> dict[str, Any]:
     """Read exactly one JSON object, optionally in a complete json code fence."""
-    return _extract_json_payload(raw, label=label)
-
-
-def _extract_json_payload(raw: str, *, label: str) -> dict[str, Any]:
     stripped = raw.strip()
     if not stripped:
         raise AgentRunnerError(f"{label} CLI output was empty")
@@ -427,7 +88,7 @@ def _extract_json_payload(raw: str, *, label: str) -> dict[str, Any]:
 
 def _load_prompt_text(*, prompt_path: Path | None, prompt_text: str | None) -> str:
     if prompt_text is not None:
-        _encode_cli_input(prompt_text)
+        encode_cli_input(prompt_text)
         return prompt_text
     if prompt_path is None:
         raise ValueError("prompt_path or prompt_text is required")
@@ -448,7 +109,7 @@ def _extract_review_payload(payload: Mapping[str, Any]) -> dict[str, Any]:
     return dict(payload)
 
 
-def _extract_creator_payload(payload: Mapping[str, Any]) -> dict[str, Any]:
+def extract_creator_payload(payload: Mapping[str, Any]) -> dict[str, Any]:
     if "creator" in payload:
         creator_raw = payload["creator"]
         if not isinstance(creator_raw, Mapping):
@@ -483,177 +144,6 @@ def _parse_creator_candidate(payload: Mapping[str, Any], *, asset_id: str) -> Ca
     return Candidate.model_validate(candidate_data)
 
 
-class FakeCreatorRunner:
-    def __init__(
-        self,
-        *,
-        layout: EpisodeWorkspaceLayout,
-        replies: ScriptedReplyInput,
-        default_created_at: str = _DEFAULT_CREATED_AT,
-    ) -> None:
-        self._layout = layout
-        self._replies, self._replies_by_asset = _parse_scripted_replies(replies, label="FakeCreatorRunner")
-        self._default_created_at = default_created_at
-        self.calls: list[CreatorInput] = []
-        self._pos = 0
-        self._pos_by_asset = {asset_id: 0 for asset_id in self._replies_by_asset or {}}
-
-    def run_json(self, inp: CreatorInput) -> dict[str, Any]:
-        return self._consume(inp)
-
-    def __call__(self, inp: CreatorInput) -> CreatorOutput:
-        data = self._consume(inp)
-        creator_data = _extract_creator_payload(data)
-        if "done" not in creator_data:
-            raise ValueError("FakeCreatorRunner reply must include done")
-        done = bool(creator_data["done"])
-
-        if "candidate" in creator_data:
-            candidate_raw = creator_data["candidate"]
-            if not isinstance(candidate_raw, dict):
-                raise TypeError("FakeCreatorRunner reply candidate must be an object")
-            candidate_data: dict[str, Any] = dict(candidate_raw)
-        else:
-            candidate_data = {k: v for k, v in creator_data.items() if k not in {"done", "applied"}}
-
-        candidate_data.setdefault("asset_id", inp.asset_id)
-        if candidate_data.get("asset_id") != inp.asset_id:
-            raise ValueError("FakeCreatorRunner candidate asset_id must match requested asset_id")
-        if "content" not in candidate_data:
-            raise ValueError("FakeCreatorRunner candidate must include content")
-        candidate_data.setdefault(
-            "candidate_id",
-            str(
-                _deterministic_uuid(
-                    prefix="candidate",
-                    parts=[inp.asset_id, str(inp.iteration)],
-                ),
-            ),
-        )
-        candidate_data.setdefault("created_at", self._default_created_at)
-
-        candidate = Candidate.model_validate(candidate_data)
-        return CreatorOutput(candidate=candidate, done=done)
-
-    def _consume(self, inp: CreatorInput) -> dict[str, Any]:
-        self.calls.append(inp)
-        reply = self._next_reply(inp.asset_id)
-        _write_mutations(root=self._layout.root, mutate_files=reply.mutate_files)
-        return dict(reply.json_data)
-
-    def _next_reply(self, asset_id: str) -> ScriptedJsonReply:
-        if self._replies_by_asset is None:
-            if self._replies is None or self._pos >= len(self._replies):
-                total = 0 if self._replies is None else len(self._replies)
-                raise IndexError(f"FakeCreatorRunner exhausted: called {self._pos + 1} times, only {total}")
-            reply = self._replies[self._pos]
-            self._pos += 1
-            return reply
-
-        if asset_id not in self._replies_by_asset:
-            raise KeyError(f"FakeCreatorRunner has no scripted replies for asset_id '{asset_id}'")
-        replies = self._replies_by_asset[asset_id]
-        pos = self._pos_by_asset.get(asset_id, 0)
-        if pos >= len(replies):
-            raise IndexError(
-                f"FakeCreatorRunner exhausted for asset '{asset_id}': called {pos + 1} times, only {len(replies)}",
-            )
-        reply = replies[pos]
-        self._pos_by_asset[asset_id] = pos + 1
-        return reply
-
-
-class FakeReviewerRunner:
-    def __init__(
-        self,
-        *,
-        layout: EpisodeWorkspaceLayout,
-        replies: ScriptedReplyInput,
-        reviewer: str = "fake_reviewer",
-        default_created_at: str = _DEFAULT_CREATED_AT,
-    ) -> None:
-        self._layout = layout
-        self._replies, self._replies_by_asset = _parse_scripted_replies(replies, label="FakeReviewerRunner")
-        self._reviewer = reviewer
-        self._default_created_at = default_created_at
-        self.calls: list[ReviewerInput] = []
-        self._pos = 0
-        self._pos_by_asset = {asset_id: 0 for asset_id in self._replies_by_asset or {}}
-
-    def run_json(self, inp: ReviewerInput) -> dict[str, Any]:
-        return self._consume(inp)
-
-    def __call__(self, inp: ReviewerInput) -> ReviewIteration:
-        data = self._consume(inp)
-        if "review" in data:
-            review_raw = data["review"]
-            if not isinstance(review_raw, dict):
-                raise TypeError("FakeReviewerRunner reply review must be an object")
-            review_data: dict[str, Any] = dict(review_raw)
-        else:
-            review_data = data
-
-        if "verdict" not in review_data:
-            raise ValueError("FakeReviewerRunner reply must include verdict")
-
-        review_data.setdefault("iteration", inp.iteration)
-        review_data.setdefault("reviewer", self._reviewer)
-        review_data.setdefault("created_at", self._default_created_at)
-
-        issues = review_data.get("issues")
-        if isinstance(issues, list):
-            fixed_issues: list[dict[str, Any]] = []
-            for idx, issue in enumerate(issues):
-                if not isinstance(issue, dict):
-                    raise TypeError("FakeReviewerRunner issues must be objects")
-                issue_data = dict(issue)
-                issue_data.setdefault(
-                    "issue_id",
-                    str(
-                        _deterministic_uuid(
-                            prefix="review_issue",
-                            parts=[inp.asset_id, str(inp.iteration), str(idx)],
-                        ),
-                    ),
-                )
-                fixed_issues.append(issue_data)
-            review_data["issues"] = fixed_issues
-
-        review = ReviewIteration.model_validate(review_data)
-        if review.iteration != inp.iteration:
-            review = review.model_copy(update={"iteration": inp.iteration})
-        if review.reviewer is None:
-            review = review.model_copy(update={"reviewer": self._reviewer})
-        return review
-
-    def _consume(self, inp: ReviewerInput) -> dict[str, Any]:
-        self.calls.append(inp)
-        reply = self._next_reply(inp.asset_id)
-        _write_mutations(root=self._layout.root, mutate_files=reply.mutate_files)
-        return dict(reply.json_data)
-
-    def _next_reply(self, asset_id: str) -> ScriptedJsonReply:
-        if self._replies_by_asset is None:
-            if self._replies is None or self._pos >= len(self._replies):
-                total = 0 if self._replies is None else len(self._replies)
-                raise IndexError(f"FakeReviewerRunner exhausted: called {self._pos + 1} times, only {total}")
-            reply = self._replies[self._pos]
-            self._pos += 1
-            return reply
-
-        if asset_id not in self._replies_by_asset:
-            raise KeyError(f"FakeReviewerRunner has no scripted replies for asset_id '{asset_id}'")
-        replies = self._replies_by_asset[asset_id]
-        pos = self._pos_by_asset.get(asset_id, 0)
-        if pos >= len(replies):
-            raise IndexError(
-                f"FakeReviewerRunner exhausted for asset '{asset_id}': called {pos + 1} times, only {len(replies)}",
-            )
-        reply = replies[pos]
-        self._pos_by_asset[asset_id] = pos + 1
-        return reply
-
-
 class CodexCliCreatorRunner:
     def __init__(
         self,
@@ -679,8 +169,8 @@ class CodexCliCreatorRunner:
     ) -> CreatorOutput:
         prompt_text = _load_prompt_text(prompt_path=prompt_path, prompt_text=prompt_text)
         raw = self._run_cli(prompt_text)
-        payload = _extract_json_payload(raw, label="Creator")
-        creator_data = _extract_creator_payload(payload)
+        payload = extract_json_payload(raw, label="Creator")
+        creator_data = extract_creator_payload(payload)
         applied = _require_bool(creator_data, key="applied", label="Creator")
         done = _require_bool(creator_data, key="done", label="Creator")
         candidate = _parse_creator_candidate(creator_data, asset_id=asset_id)
@@ -748,7 +238,7 @@ class ClaudeCodeReviewerRunner:
     ) -> ReviewIteration:
         prompt_text = _load_prompt_text(prompt_path=prompt_path, prompt_text=prompt_text)
         raw = self._run_cli(prompt_text)
-        payload = _extract_json_payload(raw, label="Reviewer")
+        payload = extract_json_payload(raw, label="Reviewer")
         review_data = _extract_review_payload(payload)
         review_data.setdefault("iteration", iteration)
         review_data.setdefault("reviewer", self._reviewer)

@@ -9,7 +9,8 @@ import pytest
 
 from podcast_pipeline import agent_runners, workspace_store
 from podcast_pipeline.agent_cli_config import AgentCliConfig
-from podcast_pipeline.agent_runners import AgentRunnerError, CodexCliCreatorRunner
+from podcast_pipeline.agent_runners import CodexCliCreatorRunner
+from podcast_pipeline.cli_process import AgentRunnerError
 from podcast_pipeline.workspace_store import EpisodeWorkspaceLayout
 
 

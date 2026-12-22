@@ -10,6 +10,7 @@ from typing import Any
 import pytest
 
 from podcast_pipeline import agent_runners as runners
+from podcast_pipeline import cli_process
 from podcast_pipeline.agent_cli_config import AgentCliConfig
 
 
@@ -27,15 +28,15 @@ def test_prompt_file_fifo_rejected_without_wait(tmp_path: Path) -> None:
 def test_prompt_bytes_admitted_before_launch(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     path = tmp_path / "prompt"
     path.write_text("x" * (1024 * 1024 + 1))
-    with pytest.raises(runners.AgentRunnerError, match="prompt|input"):
+    with pytest.raises(cli_process.AgentRunnerError, match="prompt|input"):
         runners._load_prompt_text(prompt_path=path, prompt_text=None)
 
     def forbidden(*args: Any, **kwargs: Any) -> None:
         pytest.fail("excessive prompt must not launch")
 
-    monkeypatch.setattr(runners.subprocess, "Popen", forbidden)
-    with pytest.raises(runners.AgentRunnerError, match="input"):
-        runners.run_cli_process(["synthetic"], input=path.read_text(), cwd=None, timeout=1)
+    monkeypatch.setattr(cli_process.subprocess, "Popen", forbidden)
+    with pytest.raises(cli_process.AgentRunnerError, match="input"):
+        cli_process.run_cli_process(["synthetic"], input=path.read_text(), cwd=None, timeout=1)
 
 
 def test_prompt_generation_change_refused(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -52,7 +53,7 @@ def test_prompt_generation_change_refused(tmp_path: Path, monkeypatch: pytest.Mo
         return part
 
     monkeypatch.setattr(file_inputs.os, "read", mutate)
-    with pytest.raises(runners.AgentRunnerError):
+    with pytest.raises(cli_process.AgentRunnerError):
         runners._load_prompt_text(prompt_path=path, prompt_text=None)
 
 
@@ -71,7 +72,7 @@ def test_failed_stderr_stays_private(monkeypatch: pytest.MonkeyPatch) -> None:
         return subprocess.CompletedProcess(command, 7, "", secret)
 
     monkeypatch.setattr(runners, "run_cli_process", failed)
-    with pytest.raises(runners.AgentRunnerError, match="exit code 7") as caught:
+    with pytest.raises(cli_process.AgentRunnerError, match="exit code 7") as caught:
         runners.run_agent_cli(
             config=AgentCliConfig(role="creator", command="fake"),
             prompt_text="",
@@ -87,6 +88,6 @@ def test_failed_stderr_stays_private(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def test_malformed_json_stays_private() -> None:
     raw = '{"SYNTHETIC_PRIVATE_SENTINEL":}'
-    with pytest.raises(runners.AgentRunnerError) as caught:
+    with pytest.raises(cli_process.AgentRunnerError) as caught:
         runners.extract_json_payload(raw, label="Synthetic")
     assert "SYNTHETIC_PRIVATE_SENTINEL" not in "".join(traceback.format_exception(caught.value))

@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 from typer.testing import CliRunner
 
-from podcast_pipeline.agent_runners import AgentRunnerError
+from podcast_pipeline.cli_process import AgentRunnerError
 from podcast_pipeline.domain.models import AssetKind
 from podcast_pipeline.entrypoints.cli import app
 

@@ -23,7 +23,10 @@ The project is split into small modules that map to pipeline stages:
 - `src/podcast_pipeline/drafter_runner.py`: one-shot local CLI runner used by the text pipeline.
 - `src/podcast_pipeline/review_loop_engine.py`: core creator/reviewer loop, produces protocol JSON.
 - `src/podcast_pipeline/review_loop_orchestrator.py`: wiring around the loop, writes workspace artifacts.
-- `src/podcast_pipeline/agent_runners.py`: CLI agent runners, prompt rendering, and fake runners for tests.
+- `src/podcast_pipeline/agent_runners.py`: CLI agent runners and prompt rendering. `fake_agent_runners.py` replays
+  scripted replies for the demo loop and tests.
+- `src/podcast_pipeline/cli_process.py`: runs one agent or transcriber process with bounded pipes, a deadline and
+  cleanup of its process group.
 
 Typical production data flow:
 

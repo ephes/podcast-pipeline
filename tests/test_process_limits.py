@@ -9,16 +9,16 @@ from typing import Any
 import pytest
 import typer
 
-from podcast_pipeline import agent_runners as runners
+from podcast_pipeline import cli_process
 from podcast_pipeline.entrypoints import transcribe
 
 
 @pytest.mark.parametrize("pipe", ["stdout", "stderr"])
 def test_cli_output_limit(pipe: str, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(runners, "CLI_STDOUT_LIMIT", 4096, raising=False)
-    monkeypatch.setattr(runners, "CLI_STDERR_LIMIT", 4096, raising=False)
-    with pytest.raises(runners.AgentRunnerError, match=f"{pipe} exceeded"):
-        runners.run_cli_process(
+    monkeypatch.setattr(cli_process, "CLI_STDOUT_LIMIT", 4096, raising=False)
+    monkeypatch.setattr(cli_process, "CLI_STDERR_LIMIT", 4096, raising=False)
+    with pytest.raises(cli_process.AgentRunnerError, match=f"{pipe} exceeded"):
+        cli_process.run_cli_process(
             [sys.executable, "-c", f'import sys; sys.{pipe}.write("x" * 1000000); sys.{pipe}.flush()'],
             input="",
             cwd=None,
@@ -27,7 +27,7 @@ def test_cli_output_limit(pipe: str, monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_valid_protocol_output_unchanged() -> None:
-    result = runners.run_cli_process(
+    result = cli_process.run_cli_process(
         [sys.executable, "-c", "import sys; sys.stdout.write(sys.stdin.read())"],
         input='{"message": "Grüße"}\n',
         cwd=None,
@@ -76,11 +76,11 @@ def test_transcriber_deadline_kills_owned_group(
 ) -> None:
     process = StalledProcess(start_new_session=True)
     killed: list[int] = []
-    monkeypatch.setattr(runners.subprocess, "Popen", lambda *a, **kw: process)
-    monkeypatch.setattr(runners.os, "killpg", lambda pid, sig: killed.append(pid))
-    monkeypatch.setattr(runners.os, "waitid", lambda *args: None)
+    monkeypatch.setattr(cli_process.subprocess, "Popen", lambda *a, **kw: process)
+    monkeypatch.setattr(cli_process.os, "killpg", lambda pid, sig: killed.append(pid))
+    monkeypatch.setattr(cli_process.os, "waitid", lambda *args: None)
     clock = iter([0.0, 0.0, 10000.0])
-    monkeypatch.setattr(runners.time, "monotonic", lambda: next(clock, 10000.0))
+    monkeypatch.setattr(cli_process.time, "monotonic", lambda: next(clock, 10000.0))
     with pytest.raises(typer.BadParameter, match="timed out"):
         transcribe._run_transcriber(command="synthetic", args=[], cwd=tmp_path, timeout_seconds=timeout)
     assert killed == [process.pid]
@@ -145,12 +145,12 @@ def test_deadline_returns_when_helper_keeps_pipe_open(monkeypatch: pytest.Monkey
         process.kill()
         process.wait()
 
-    monkeypatch.setattr(runners, "_kill_process_group", kill_direct)
+    monkeypatch.setattr(cli_process, "_kill_process_group", kill_direct)
     helper = "import time; time.sleep(3)"
     script = f'import subprocess,sys,time; subprocess.Popen([sys.executable,"-c",{helper!r}]); time.sleep(30)'
     started = time.monotonic()
     with pytest.raises(subprocess.TimeoutExpired):
-        runners.run_cli_process([sys.executable, "-c", script], input="", cwd=None, timeout=0.5)
+        cli_process.run_cli_process([sys.executable, "-c", script], input="", cwd=None, timeout=0.5)
     assert time.monotonic() - started < 2
 
 

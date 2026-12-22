@@ -239,9 +239,9 @@ def test_empty_review_asset_is_rejected_before_admission(
 
 def test_dashboard_review_of_terminal_protocol_reports_no_agent_calls(tmp_path: Any, monkeypatch: Any) -> None:
     from podcast_pipeline import agent_cli_config, agent_runners
-    from podcast_pipeline.agent_runners import FakeCreatorRunner, FakeReviewerRunner
     from podcast_pipeline.dashboard_context import DashboardContext
     from podcast_pipeline.entrypoints import dashboard_jobs
+    from podcast_pipeline.fake_agent_runners import FakeCreatorRunner, FakeReviewerRunner
     from podcast_pipeline.workspace_store import EpisodeWorkspaceStore
 
     store = EpisodeWorkspaceStore(tmp_path)

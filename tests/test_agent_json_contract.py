@@ -4,7 +4,8 @@ import json
 
 import pytest
 
-from podcast_pipeline.agent_runners import AgentRunnerError, extract_json_payload
+from podcast_pipeline.agent_runners import extract_json_payload
+from podcast_pipeline.cli_process import AgentRunnerError
 
 
 @pytest.mark.parametrize(

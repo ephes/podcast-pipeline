@@ -8,7 +8,8 @@ import pytest
 
 from podcast_pipeline import agent_runners
 from podcast_pipeline.agent_cli_config import AgentCliConfig
-from podcast_pipeline.agent_runners import AgentRunnerError, ClaudeCodeReviewerRunner
+from podcast_pipeline.agent_runners import ClaudeCodeReviewerRunner
+from podcast_pipeline.cli_process import AgentRunnerError
 from podcast_pipeline.domain.models import ReviewVerdict
 from podcast_pipeline.workspace_store import EpisodeWorkspaceLayout
 

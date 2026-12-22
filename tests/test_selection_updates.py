@@ -236,7 +236,7 @@ def test_review_completion_preserves_concurrent_selection(
 ) -> None:
     import threading
 
-    from podcast_pipeline.agent_runners import FakeCreatorRunner, FakeReviewerRunner
+    from podcast_pipeline.fake_agent_runners import FakeCreatorRunner, FakeReviewerRunner
     from podcast_pipeline.review_loop_orchestrator import run_review_loop_orchestrator
 
     store = EpisodeWorkspaceStore(tmp_path)
@@ -317,7 +317,7 @@ def test_review_completion_preserves_concurrent_selection(
 
 
 def test_nonconverged_review_keeps_published_candidate(tmp_path: Path) -> None:
-    from podcast_pipeline.agent_runners import FakeCreatorRunner, FakeReviewerRunner
+    from podcast_pipeline.fake_agent_runners import FakeCreatorRunner, FakeReviewerRunner
     from podcast_pipeline.review_loop_orchestrator import run_review_loop_orchestrator
 
     store = EpisodeWorkspaceStore(tmp_path)

@@ -9,10 +9,10 @@ import pytest
 import yaml
 from typer.testing import CliRunner
 
-from podcast_pipeline.agent_runners import FakeCreatorRunner, FakeReviewerRunner
 from podcast_pipeline.auphonic_payload import build_auphonic_payload
 from podcast_pipeline.domain.models import Candidate, EpisodeWorkspace, ReviewVerdict, TextFormat
 from podcast_pipeline.entrypoints.cli import app
+from podcast_pipeline.fake_agent_runners import FakeCreatorRunner, FakeReviewerRunner
 from podcast_pipeline.pick_core import (
     MANUAL_SELECTION_PROVENANCE_KIND,
     build_asset,

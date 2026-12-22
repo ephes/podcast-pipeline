@@ -15,13 +15,7 @@ import pytest
 from podcast_pipeline import review_loop_engine
 from podcast_pipeline import review_loop_orchestrator as orchestrator
 from podcast_pipeline.agent_cli_config import AgentCliBundle, AgentCliConfig
-from podcast_pipeline.agent_runners import (
-    ClaudeCodeReviewerRunner,
-    CodexCliCreatorRunner,
-    FakeCreatorRunner,
-    FakeReviewerRunner,
-    build_local_cli_runners,
-)
+from podcast_pipeline.agent_runners import ClaudeCodeReviewerRunner, CodexCliCreatorRunner, build_local_cli_runners
 from podcast_pipeline.domain.models import (
     Candidate,
     EpisodeWorkspace,
@@ -30,6 +24,7 @@ from podcast_pipeline.domain.models import (
     ReviewVerdict,
     TextFormat,
 )
+from podcast_pipeline.fake_agent_runners import FakeCreatorRunner, FakeReviewerRunner
 from podcast_pipeline.review_loop_engine import (
     CreatorOutput,
     LoopOutcome,
