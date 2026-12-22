@@ -13,7 +13,6 @@ from uuid import UUID
 
 from podcast_pipeline.control_json import MAX_JSON_BYTES, reject_json_constant, unique_json_members
 from podcast_pipeline.domain.models import (
-    Asset,
     AssetKind,
     Candidate,
     EpisodeWorkspace,
@@ -24,12 +23,17 @@ from podcast_pipeline.domain.models import (
     TextFormat,
 )
 from podcast_pipeline.file_inputs import read_workspace_utf8
-from podcast_pipeline.pick_core import build_asset, clear_manual_selection_provenance
+from podcast_pipeline.pick_core import (
+    build_asset,
+    clear_manual_selection_provenance,
+    default_workspace,
+    manual_selection_refs,
+    update_workspace_assets,
+)
 from podcast_pipeline.protocol_schemas import parse_candidate_json
 from podcast_pipeline.review_loop_engine import (
     CreatorInput,
     CreatorOutput,
-    LoopDecision,
     LoopOutcome,
     LoopProtocolError,
     LoopProtocolState,
@@ -37,6 +41,7 @@ from podcast_pipeline.review_loop_engine import (
     ReviewerInput,
     load_loop_protocol_state_with_body,
     run_review_loop_engine,
+    terminal_decision,
 )
 from podcast_pipeline.workspace_store import (
     EpisodeWorkspaceLayout,
@@ -58,11 +63,7 @@ def _selection_generation(workspace: EpisodeWorkspace, asset_id: str, texts: dic
     asset = next((asset for asset in workspace.assets if asset.asset_id == asset_id), None)
     return {
         "selected_candidate_id": None if asset is None else asset.selected_candidate_id,
-        "manual_provenance": [
-            ref.model_dump(mode="json")
-            for ref in workspace.provenance
-            if ref.kind == "manual_selection" and ref.ref == asset_id
-        ],
+        "manual_provenance": [ref.model_dump(mode="json") for ref in manual_selection_refs(workspace, asset_id)],
         "texts": texts,
     }
 
@@ -266,8 +267,7 @@ def _run_review_loop(
     layout = store.layout
     protocol_path = layout.protocol_state_json_path(asset_id)
     existing, existing_body = _load_existing_checkpoint(protocol_path)
-    default = EpisodeWorkspace(episode_id=_episode_id_from_yaml(store), root_dir=".")
-    selected_workspace, selected_texts = store.read_selection_snapshot(asset_id, default=default)
+    selected_workspace, selected_texts = store.read_selection_snapshot(asset_id, default=default_workspace(store))
     selection_generation = _selection_generation(selected_workspace, asset_id, selected_texts)
     reviewer_runner = _wrap_reviewer_with_locked_decisions(store=store, reviewer=reviewer)
 
@@ -280,13 +280,9 @@ def _run_review_loop(
     if seed_candidate is None:
         seed_candidate = _select_seed_candidate(saved_candidates)
 
-    creator_runner: Callable[[CreatorInput], CreatorOutput]
-    if seed_candidate is None:
-        creator_runner = creator
-    else:
-        creator_runner = _SeededCreator(seed_candidate=seed_candidate, creator=creator)
-
-    seeded_creator = creator_runner
+    seeded_creator = creator
+    if seed_candidate is not None:
+        seeded_creator = _SeededCreator(seed_candidate=seed_candidate, creator=creator)
     known = {candidate.candidate_id: candidate for candidate in saved_candidates}
     creator_applied: bool | None = None
 
@@ -315,11 +311,10 @@ def _run_review_loop(
         except ReviewSelectionConflict:
             conflicted = replace(
                 state,
-                decision=LoopDecision(
+                decision=terminal_decision(
                     outcome=LoopOutcome.needs_human,
-                    final_iteration=state.iterations[-1].iteration,
+                    iteration=state.iterations[-1].iteration,
                     reason="selection_conflict",
-                    locked_fields=frozenset({"outcome", "final_iteration", "reason"}),
                 ),
             )
             # The conflict replaces the convergence decision with a shorter one.
@@ -565,36 +560,11 @@ def _write_workspace_state(
             final_candidate = protocol_state.iterations[-1].candidate
             store.write_selected_text(asset_id, final_candidate.format, final_candidate.content)
             workspace = clear_manual_selection_provenance(workspace, asset_id)
-        assets = _upsert_asset(list(workspace.assets), asset)
-        return workspace.model_copy(update={"assets": assets})
+        return update_workspace_assets(workspace, {asset_id: asset})
 
-    default = EpisodeWorkspace(episode_id=_episode_id_from_yaml(store), root_dir=".")
     paths = [store.layout.selected_text_path(asset_id, fmt) for fmt in TextFormat]
-    store.update_state(update, default=default, artifact_paths=paths)
+    store.update_state(update, default=default_workspace(store), artifact_paths=paths)
     if conflict:
         raise ReviewSelectionConflict(
             "Reviewed selection changed; candidates retained. Check the producer selection before a fresh run."
         )
-
-
-def _episode_id_from_yaml(store: EpisodeWorkspaceStore) -> str:
-    if store.layout.episode_yaml.exists():
-        data = store.read_episode_yaml()
-        episode_id = data.get("episode_id")
-        if isinstance(episode_id, str) and episode_id.strip():
-            return episode_id
-    return store.layout.root.name
-
-
-def _upsert_asset(assets: list[Asset], updated: Asset) -> list[Asset]:
-    replaced = False
-    out: list[Asset] = []
-    for asset in assets:
-        if asset.asset_id == updated.asset_id:
-            out.append(updated)
-            replaced = True
-        else:
-            out.append(asset)
-    if not replaced:
-        out.append(updated)
-    return out

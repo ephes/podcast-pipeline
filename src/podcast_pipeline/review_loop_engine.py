@@ -284,7 +284,8 @@ def run_review_loop_engine(
     if state.max_iterations != max_iterations:
         raise LoopProtocolError("Review protocol state max_iterations must match max_iterations")
 
-    if state.decision is not None and state.decision.is_terminal() and state.decision.is_locked("outcome"):
+    # A validated state holds either a locked terminal decision or none, so every later round decides anew.
+    if state.decision is not None:
         return state, ()
 
     writes: list[ProtocolWrite] = []
@@ -294,7 +295,6 @@ def run_review_loop_engine(
     prev_review: ReviewIteration | None = iterations[-1].review if iterations else None
     start_iteration = (iterations[-1].iteration + 1) if iterations else 1
 
-    decision: LoopDecision | None = state.decision
     known: dict[object, Candidate] = {it.candidate.candidate_id: it.candidate for it in iterations}
 
     for iteration in range(start_iteration, max_iterations + 1):
@@ -339,28 +339,22 @@ def run_review_loop_engine(
             iteration=iteration,
             max_iterations=max_iterations,
         )
-        completed = LoopProtocolState(
+        state = LoopProtocolState(
             asset_id=asset_id,
             max_iterations=max_iterations,
             iterations=tuple(iterations),
-            decision=_merge_decision(state.decision, decision),
+            decision=decision,
         )
         if checkpoint is not None:
             checkpoint(
-                completed,
-                (writes[-1], ProtocolWrite(layout.protocol_state_json_path(asset_id), completed.to_json_dict())),
+                state,
+                (iteration_write, ProtocolWrite(layout.protocol_state_json_path(asset_id), state.to_json_dict())),
             )
         if decision is not None:
             break
 
-    state2 = LoopProtocolState(
-        asset_id=asset_id,
-        max_iterations=max_iterations,
-        iterations=tuple(iterations),
-        decision=_merge_decision(state.decision, decision),
-    )
-    writes.append(ProtocolWrite(path=layout.protocol_state_json_path(asset_id), json_data=state2.to_json_dict()))
-    return state2, tuple(writes)
+    writes.append(ProtocolWrite(path=layout.protocol_state_json_path(asset_id), json_data=state.to_json_dict()))
+    return state, tuple(writes)
 
 
 def _validate_new_iteration(
@@ -417,7 +411,7 @@ def _whole_minute_offset(value: datetime) -> datetime:
         ) from None
 
 
-def _terminal_decision(*, outcome: LoopOutcome, iteration: int, reason: str) -> LoopDecision:
+def terminal_decision(*, outcome: LoopOutcome, iteration: int, reason: str) -> LoopDecision:
     return LoopDecision(
         outcome=outcome,
         final_iteration=iteration,
@@ -434,17 +428,17 @@ def _decide_outcome(
     max_iterations: int,
 ) -> LoopDecision | None:
     if review.verdict == ReviewVerdict.needs_human:
-        return _terminal_decision(
+        return terminal_decision(
             outcome=LoopOutcome.needs_human, iteration=iteration, reason="reviewer_requested_human"
         )
     if review.verdict == ReviewVerdict.ok and creator_done:
-        return _terminal_decision(
+        return terminal_decision(
             outcome=LoopOutcome.converged,
             iteration=iteration,
             reason="reviewer_ok_and_creator_done",
         )
     if iteration >= max_iterations:
-        return _terminal_decision(outcome=LoopOutcome.needs_human, iteration=iteration, reason="iteration_limit")
+        return terminal_decision(outcome=LoopOutcome.needs_human, iteration=iteration, reason="iteration_limit")
     return None
 
 
@@ -455,21 +449,3 @@ def _decision_to_json(decision: LoopDecision) -> dict[str, Any]:
         "reason": decision.reason,
         "locked_fields": sorted(decision.locked_fields),
     }
-
-
-def _merge_decision(existing: LoopDecision | None, proposed: LoopDecision | None) -> LoopDecision | None:
-    if proposed is None:
-        return existing
-    if existing is None:
-        return proposed
-
-    locked = existing.locked_fields
-    outcome = existing.outcome if "outcome" in locked else proposed.outcome
-    final_iteration = existing.final_iteration if "final_iteration" in locked else proposed.final_iteration
-    reason = existing.reason if "reason" in locked else proposed.reason
-    return LoopDecision(
-        outcome=outcome,
-        final_iteration=final_iteration,
-        reason=reason,
-        locked_fields=locked | proposed.locked_fields,
-    )

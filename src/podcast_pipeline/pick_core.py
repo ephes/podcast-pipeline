@@ -174,8 +174,12 @@ def load_workspace(store: EpisodeWorkspaceStore) -> EpisodeWorkspace:
     """Load workspace state, creating a default if state.json doesn't exist."""
     if store.layout.state_json.exists():
         return store.read_state()
-    episode_id = _episode_id_from_yaml(store)
-    return EpisodeWorkspace(episode_id=episode_id, root_dir=".")
+    return default_workspace(store)
+
+
+def default_workspace(store: EpisodeWorkspaceStore) -> EpisodeWorkspace:
+    """Return the state of a workspace that has no state.json yet."""
+    return EpisodeWorkspace(episode_id=_episode_id_from_yaml(store), root_dir=".")
 
 
 def _episode_id_from_yaml(store: EpisodeWorkspaceStore) -> str:
@@ -428,7 +432,11 @@ def clear_manual_selection_provenance(workspace: EpisodeWorkspace, asset_id: str
 
 
 def has_manual_selection_provenance(workspace: EpisodeWorkspace, asset_id: str) -> bool:
-    return any(_is_manual_selection_ref(ref, asset_id) for ref in workspace.provenance)
+    return bool(manual_selection_refs(workspace, asset_id))
+
+
+def manual_selection_refs(workspace: EpisodeWorkspace, asset_id: str) -> list[ProvenanceRef]:
+    return [ref for ref in workspace.provenance if _is_manual_selection_ref(ref, asset_id)]
 
 
 def _is_manual_selection_ref(ref: ProvenanceRef, asset_id: str) -> bool:
@@ -441,7 +449,7 @@ class CustomSelectionChanged(RuntimeError):
 
 def selection_version(workspace: EpisodeWorkspace, asset_id: str, selection: tuple[TextFormat, str] | None) -> str:
     selected_id = next((a.selected_candidate_id for a in workspace.assets if a.asset_id == asset_id), None)
-    manual = [ref.model_dump(mode="json") for ref in workspace.provenance if _is_manual_selection_ref(ref, asset_id)]
+    manual = [ref.model_dump(mode="json") for ref in manual_selection_refs(workspace, asset_id)]
     snapshot = [asset_id, str(selected_id) if selected_id else None, manual, selection]
     return hashlib.sha256(json.dumps(snapshot, ensure_ascii=False, sort_keys=True).encode()).hexdigest()
 
@@ -583,7 +591,7 @@ def selection_complete(layout: EpisodeWorkspaceLayout, state: EpisodeWorkspace, 
         if asset and asset.selected_candidate_id
         else None
     )
-    references = [ref for ref in state.provenance if _is_manual_selection_ref(ref, asset_id)]
+    references = manual_selection_refs(state, asset_id)
     formats = {fmt for fmt in TextFormat if os.path.lexists(layout.selected_text_path(asset_id, fmt))}
     if not (picked or references or formats):
         return False
