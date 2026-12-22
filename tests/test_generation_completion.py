@@ -5,11 +5,10 @@ from typing import Any
 import pytest
 
 from podcast_pipeline.domain.intermediate_formats import EpisodeSummary
-from podcast_pipeline.entrypoints.draft_pipeline import _discover_chunk_ids
 from podcast_pipeline.prompting import PromptRenderer, default_prompt_registry
 from podcast_pipeline.summarization_llm import run_llm_summarization
 from podcast_pipeline.summarization_stub import write_episode_summary_artifacts
-from podcast_pipeline.transcript_chunker import ChunkerConfig, write_transcript_chunks
+from podcast_pipeline.transcript_chunker import ChunkerConfig, discover_complete_chunk_ids, write_transcript_chunks
 from podcast_pipeline.workspace_store import EpisodeWorkspaceStore
 from tests.test_summarization_llm import FakeDrafterRunner
 
@@ -95,27 +94,27 @@ def test_chunk_publication_failure_and_retry(
         with pytest.raises(OSError):
             _chunk(store)
     assert injected
-    assert _discover_chunk_ids(store) == ([1, 2, 3] if previous else [])
+    assert discover_complete_chunk_ids(store.layout) == ([1, 2, 3] if previous else [])
     if previous:
         assert _snapshot(store.layout.transcript_chunks_dir) == before
     _chunk(store)
-    assert _discover_chunk_ids(store) == [1, 2, 3]
+    assert discover_complete_chunk_ids(store.layout) == [1, 2, 3]
 
 
 def test_chunk_set_rejects_legacy_missing_or_changed_files_and_source(tmp_path: Path) -> None:
     store = _store(tmp_path)
     store.layout.transcript_chunks_dir.mkdir()
     store.layout.transcript_chunk_text_path(1).write_text("legacy prefix")
-    assert _discover_chunk_ids(store) == []
+    assert discover_complete_chunk_ids(store.layout) == []
     _chunk(store)
     store.layout.transcript_chunk_meta_json_path(2).unlink()
-    assert _discover_chunk_ids(store) == []
+    assert discover_complete_chunk_ids(store.layout) == []
     _chunk(store)
     store.layout.transcript_chunk_text_path(1).write_text("corrupt")
-    assert _discover_chunk_ids(store) == []
+    assert discover_complete_chunk_ids(store.layout) == []
     _chunk(store)
     (store.layout.transcript_dir / "transcript.txt").write_text("other source")
-    assert _discover_chunk_ids(store) == []
+    assert discover_complete_chunk_ids(store.layout) == []
 
 
 @pytest.mark.parametrize(
@@ -230,7 +229,7 @@ def test_chunk_directory_replace_failure_restores_previous(tmp_path: Path, monke
             _chunk(store)
     assert injected
     assert _snapshot(store.layout.transcript_chunks_dir) == before
-    assert _discover_chunk_ids(store) == [1, 2, 3]
+    assert discover_complete_chunk_ids(store.layout) == [1, 2, 3]
 
 
 def test_artifact_rollback_keeps_modes_and_failed_recovery_backups(

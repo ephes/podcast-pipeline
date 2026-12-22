@@ -16,7 +16,9 @@ import uvicorn
 from podcast_pipeline.dashboard_api_models import AssetOut, StatusOut
 from podcast_pipeline.dashboard_context import BackgroundJob, DashboardContext
 from podcast_pipeline.domain.models import Candidate, TextFormat
-from podcast_pipeline.entrypoints.dashboard_web import _ProgressCapture, create_dashboard_app
+from podcast_pipeline.entrypoints import dashboard_jobs
+from podcast_pipeline.entrypoints.dashboard_jobs import ProgressCapture
+from podcast_pipeline.entrypoints.dashboard_web import create_dashboard_app
 from podcast_pipeline.pick_core import has_manual_selection_provenance
 from podcast_pipeline.workspace_store import EpisodeWorkspaceStore
 from tests.session_support import SESSION_TOKEN, launch_target
@@ -378,7 +380,6 @@ def test_publication_over_catalog_budget_keeps_job_result(
 ) -> None:
     from podcast_pipeline import pick_core
     from podcast_pipeline.asset_refine_llm import RefineRequest
-    from podcast_pipeline.entrypoints import dashboard_web
 
     _server, base_url, ctx = dashboard_server
     refined = Candidate(asset_id="description", content="# Refined\n\nSynthetic refinement.")
@@ -391,7 +392,7 @@ def test_publication_over_catalog_budget_keeps_job_result(
     job = BackgroundJob(job_id="refine-over-budget", stage="refine")
     ctx.jobs[job.job_id] = job
 
-    dashboard_web._run_refine_job(ctx, job, cast(RefineRequest, None))
+    dashboard_jobs.run_refine_job(ctx, job, cast(RefineRequest, None))
 
     assert job.status == "completed", job.error
     assert job.result == {"candidate_id": str(refined.candidate_id)}
@@ -768,7 +769,7 @@ def test_job_endpoints_serialize_bytes_progress(dashboard_server: _DashboardServ
 
     with ctx.lock:
         job = ctx.create_job("draft")
-    _ProgressCapture(ctx, job).write(b"binary-progress-line")
+    ProgressCapture(ctx, job).write(b"binary-progress-line")
     with ctx.lock:
         ctx.finish_job(job, "completed")
 
@@ -815,7 +816,6 @@ def test_post_api_draft_creates_job(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """POST /api/draft returns a job_id and registers a job in context."""
-    from podcast_pipeline.entrypoints import dashboard_web
 
     _server, base_url, ctx = dashboard_server
 
@@ -826,7 +826,7 @@ def test_post_api_draft_creates_job(
             context.finish_job(job, "completed")
         completed.set()
 
-    monkeypatch.setattr(dashboard_web, "_run_draft_job", fake_draft)
+    monkeypatch.setattr(dashboard_jobs, "run_draft_job", fake_draft)
 
     payload = json.dumps({"candidates": 3}).encode("utf-8")
     req = urllib.request.Request(

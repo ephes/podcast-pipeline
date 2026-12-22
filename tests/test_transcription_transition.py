@@ -9,7 +9,7 @@ import podcast_pipeline.entrypoints.transcribe as module
 from podcast_pipeline import workspace_store
 from podcast_pipeline.domain.intermediate_formats import EpisodeSummary
 from podcast_pipeline.entrypoints.cli import app
-from podcast_pipeline.entrypoints.draft_pipeline import _run_llm_pipeline
+from podcast_pipeline.entrypoints.draft_pipeline import run_llm_pipeline
 from podcast_pipeline.summarization_stub import write_episode_summary_artifacts
 from podcast_pipeline.transcript_chunker import ChunkerConfig, write_transcript_chunks
 from podcast_pipeline.workspace_store import EpisodeWorkspaceStore, WorkspaceStoreError
@@ -193,7 +193,7 @@ def test_transcription_content_identity_controls_draft_cache(
     _run(store)
     fake = _FakeRunner()
     monkeypatch.setattr(runner_module, "DrafterCliRunner", lambda **kwargs: fake)
-    _run_llm_pipeline(store=store, candidates_per_asset=1, chunker_config=ChunkerConfig(), timeout_seconds=None)
+    run_llm_pipeline(store=store, candidates_per_asset=1, chunker_config=ChunkerConfig(), timeout_seconds=None)
     summary = store.layout.episode_summary_json_path().read_text()
     assert ("summary A" not in summary) if changed else ("summary A" in summary)
     prompts = "\n".join(fake.prompts)

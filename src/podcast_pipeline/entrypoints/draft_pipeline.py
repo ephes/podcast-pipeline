@@ -50,10 +50,6 @@ def _publish_chapters(store: EpisodeWorkspaceStore, text: str) -> None:
         episode_yaml["inputs"] = inputs
 
 
-def _discover_chunk_ids(store: EpisodeWorkspaceStore, config: ChunkerConfig | None = None) -> list[int]:
-    return discover_complete_chunk_ids(store.layout, config=config)
-
-
 def _clear_stale_artifacts(store: EpisodeWorkspaceStore) -> None:
     """Remove existing chunks and summaries so they are rebuilt from a new transcript."""
     with store.publication_lock():
@@ -126,7 +122,7 @@ def _ingest_transcript(*, store: EpisodeWorkspaceStore, transcript: Path, config
         episode_yaml["inputs"] = inputs
 
 
-def _run_llm_pipeline(
+def run_llm_pipeline(
     *,
     store: EpisodeWorkspaceStore,
     candidates_per_asset: int,
@@ -178,7 +174,7 @@ def _run_llm_pipeline(
             checkpoint.start_fresh()
 
         # Discover or create chunks
-        chunk_ids = _discover_chunk_ids(store, chunker_config)
+        chunk_ids = discover_complete_chunk_ids(store.layout, config=chunker_config)
         if not chunk_ids:
             transcript_path = store.layout.transcript_dir / "transcript.txt"
             if not transcript_path.exists():
@@ -291,7 +287,7 @@ def run_draft_pipeline(
     else:
         typer.echo(f"Using existing workspace: {workspace}", err=True)
 
-    _run_llm_pipeline(
+    run_llm_pipeline(
         store=EpisodeWorkspaceStore(workspace),
         transcript=transcript,
         imported_chapters=imported,

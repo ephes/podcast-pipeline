@@ -18,7 +18,9 @@ import httpx
 import pytest
 from starlette.requests import Request
 
+from podcast_pipeline import dashboard_context
 from podcast_pipeline.dashboard_context import DashboardContext
+from podcast_pipeline.entrypoints import dashboard_jobs
 from podcast_pipeline.entrypoints import dashboard_web as web
 from tests.session_support import SESSION_HEADERS, SESSION_TOKEN
 
@@ -88,7 +90,7 @@ def test_job_stderr_capture_ends_when_dashboard_exits(tmp_path: Path, monkeypatc
 
     def run_job(ctx: DashboardContext, job: Any) -> None:
         try:
-            web._run_transcribe_job(ctx, job, "draft")
+            dashboard_jobs.run_transcribe_job(ctx, job, "draft")
         finally:
             finished.set()
 
@@ -259,7 +261,7 @@ def test_sse_poll_waits_for_lock_off_event_loop(tmp_path: Path) -> None:
 
     ctx = DashboardContext(workspace=tmp_path)
     job = ctx.create_job("synthetic")
-    web._ProgressCapture(ctx, job).write("first")
+    dashboard_jobs.ProgressCapture(ctx, job).write("first")
     api = web._DashboardApi(ctx=ctx, on_done=None)
 
     async def exercise() -> None:
@@ -275,7 +277,7 @@ def test_sse_poll_waits_for_lock_off_event_loop(tmp_path: Path) -> None:
         entered, release = threading.Event(), threading.Event()
 
         def finish() -> None:
-            last = web.ProgressEntry.from_text("last")
+            last = dashboard_context.ProgressEntry.from_text("last")
             assert last is not None
             with ctx.lock:
                 entered.set()

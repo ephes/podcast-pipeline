@@ -8,6 +8,11 @@ and how to run the quality gates.
 The project is split into small modules that map to pipeline stages:
 
 - `src/podcast_pipeline/entrypoints/`: CLI commands (`podcast ...`) that call the pipeline runners.
+- `src/podcast_pipeline/pick_core.py`: picking rules shared by the terminal picker, `pick --web` and the dashboard:
+  resolving candidates, tag limits, custom text, publishing a selection.
+- `src/podcast_pipeline/dashboard_context.py`, `entrypoints/dashboard_web.py` and `entrypoints/dashboard_jobs.py`:
+  dashboard state, HTTP API and background jobs. A new job needs a `run_*_job` function and a route.
+- `src/podcast_pipeline/static/`: the pages of the dashboard (`dashboard.html`) and of `pick --web` (`pick.html`).
 - `src/podcast_pipeline/workspace_store.py`: workspace layout and read/write helpers for `episode.yaml`,
   `state.json`, `copy/`, `transcript/`, and `summaries/`.
 - `src/podcast_pipeline/domain/`: Pydantic models for `episode.yaml`, candidates, reviews, and workspace state.

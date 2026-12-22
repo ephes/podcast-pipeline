@@ -10,7 +10,7 @@ from podcast_pipeline.asset_candidates_llm import generate_single_asset_candidat
 from podcast_pipeline.dashboard_context import BackgroundJob, DashboardContext
 from podcast_pipeline.domain.intermediate_formats import EpisodeSummary
 from podcast_pipeline.domain.models import Asset, Candidate, EpisodeWorkspace, ReviewIteration, ReviewVerdict
-from podcast_pipeline.entrypoints.dashboard_web import _run_regenerate_job
+from podcast_pipeline.entrypoints.dashboard_jobs import run_regenerate_job
 from podcast_pipeline.prompting import PromptRenderResult
 from podcast_pipeline.workspace_store import EpisodeWorkspaceStore
 
@@ -156,7 +156,7 @@ def test_regeneration_preserves_existing_identity(
     monkeypatch.setattr("podcast_pipeline.drafter_runner.DrafterCliRunner", runner)
     ctx = DashboardContext(workspace=tmp_path)
     job = BackgroundJob(job_id="test", stage="regenerate")
-    _run_regenerate_job(ctx, job, "description", 2)
+    run_regenerate_job(ctx, job, "description", 2)
     assert job.status == ("failed" if invalid_second else "completed")
     for path, content in original_bytes.items():
         assert path.read_bytes() == content
@@ -223,7 +223,7 @@ def test_regeneration_semantics_reject_entire_response_before_publication(
     monkeypatch.setattr("podcast_pipeline.drafter_runner.DrafterCliRunner", runner)
     ctx = DashboardContext(workspace=tmp_path)
     job = BackgroundJob(job_id="test", stage="regenerate")
-    _run_regenerate_job(ctx, job, asset_id, 2)
+    run_regenerate_job(ctx, job, asset_id, 2)
     assert job.status == "failed"
     assert job.error == f"Drafter candidate 1 for {asset_id} has unusable text"
     assert "PRIVATE_SENTINEL" not in job.error

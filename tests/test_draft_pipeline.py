@@ -13,12 +13,16 @@ from podcast_pipeline.domain.models import AssetKind
 from podcast_pipeline.entrypoints.cli import app
 from podcast_pipeline.entrypoints.draft_pipeline import (
     _clear_stale_artifacts,
-    _discover_chunk_ids,
     _ingest_transcript,
     run_draft_pipeline,
 )
 from podcast_pipeline.summarization_stub import StubSummarizerConfig, write_episode_summary_artifacts
-from podcast_pipeline.transcript_chunker import DEFAULT_LIMITS, ChunkerConfig, write_transcript_chunks
+from podcast_pipeline.transcript_chunker import (
+    DEFAULT_LIMITS,
+    ChunkerConfig,
+    discover_complete_chunk_ids,
+    write_transcript_chunks,
+)
 from podcast_pipeline.workspace_store import EpisodeWorkspaceStore
 
 
@@ -30,7 +34,7 @@ def _make_workspace(tmp_path: Path) -> EpisodeWorkspaceStore:
 
 def test_discover_chunk_ids_empty(tmp_path: Path) -> None:
     store = _make_workspace(tmp_path)
-    assert _discover_chunk_ids(store) == []
+    assert discover_complete_chunk_ids(store.layout) == []
 
 
 def test_discover_chunk_ids_finds_existing(tmp_path: Path) -> None:
@@ -39,7 +43,7 @@ def test_discover_chunk_ids_finds_existing(tmp_path: Path) -> None:
     chunks_dir.mkdir(parents=True)
     (chunks_dir / "chunk_0001.txt").write_text("hello\n")
     (chunks_dir / "chunk_0002.txt").write_text("world\n")
-    assert _discover_chunk_ids(store) == []  # a legacy prefix has no completion manifest
+    assert discover_complete_chunk_ids(store.layout) == []  # a legacy prefix has no completion manifest
 
 
 def test_clear_stale_artifacts_removes_chunks_and_summaries(tmp_path: Path) -> None:
@@ -162,7 +166,7 @@ def test_invalid_candidate_count_preserves_workspace(
     def unexpected(**kwargs: object) -> None:
         pytest.fail("draft started before validating count")
 
-    monkeypatch.setattr(draft_pipeline, "_run_llm_pipeline", unexpected)
+    monkeypatch.setattr(draft_pipeline, "run_llm_pipeline", unexpected)
     monkeypatch.setattr(draft_pipeline, "run_summarize_demo", unexpected)
     workspace = tmp_path / "workspace"
     if existing:
@@ -198,7 +202,7 @@ def test_run_draft_pipeline_non_dry_run_new_workspace(
     transcript = _write_transcript_file(tmp_path)
     fake_runner = _FakeRunner(count)
 
-    # Patch DrafterCliRunner on the source module; _run_llm_pipeline
+    # Patch DrafterCliRunner on the source module; run_llm_pipeline
     # imports it locally so patching the origin is sufficient.
     import podcast_pipeline.drafter_runner as dr_mod
 
@@ -553,7 +557,7 @@ def test_dashboard_summary_uses_same_host_context_as_cli(
 ) -> None:
     from podcast_pipeline import drafter_runner
     from podcast_pipeline.dashboard_context import DashboardContext
-    from podcast_pipeline.entrypoints.dashboard_web import _run_summarize_job
+    from podcast_pipeline.entrypoints.dashboard_jobs import run_summarize_job
 
     transcript = _write_transcript_file(tmp_path)
     workspace = tmp_path / "episode"
@@ -587,14 +591,14 @@ def test_dashboard_summary_uses_same_host_context_as_cli(
     runner.prompts.clear()
     ctx = DashboardContext(workspace=workspace)
     job = ctx.create_job("summarize")
-    _run_summarize_job(ctx, job)
+    run_summarize_job(ctx, job)
     assert job.status == "completed", job.error
     assert runner.prompts == cli_prompts
     if hosts is None:
         ctx.layout.episode_yaml.unlink()
         runner.prompts.clear()
         job = ctx.create_job("summarize")
-        _run_summarize_job(ctx, job)
+        run_summarize_job(ctx, job)
         assert job.status == "completed", job.error
         assert runner.prompts == cli_prompts
 

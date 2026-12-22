@@ -11,6 +11,7 @@ developer-guide
 text-pipeline
 mvp0-review-loop
 mvp1-review-loop
+refactoring-plan
 ```
 
 - Placeholder: System overview (TBD)

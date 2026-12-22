@@ -12,7 +12,7 @@ from starlette.testclient import TestClient
 from podcast_pipeline import dashboard_context
 from podcast_pipeline.dashboard_context import BackgroundJob, DashboardContext
 from podcast_pipeline.domain.models import Candidate
-from podcast_pipeline.entrypoints import dashboard_web
+from podcast_pipeline.entrypoints import dashboard_jobs, dashboard_web
 from podcast_pipeline.workspace_store import EpisodeWorkspaceStore
 from tests.session_support import SESSION_HEADERS, SESSION_TOKEN
 
@@ -241,7 +241,7 @@ def test_dashboard_review_of_terminal_protocol_reports_no_agent_calls(tmp_path: 
     from podcast_pipeline import agent_cli_config, agent_runners
     from podcast_pipeline.agent_runners import FakeCreatorRunner, FakeReviewerRunner
     from podcast_pipeline.dashboard_context import DashboardContext
-    from podcast_pipeline.entrypoints import dashboard_web
+    from podcast_pipeline.entrypoints import dashboard_jobs
     from podcast_pipeline.workspace_store import EpisodeWorkspaceStore
 
     store = EpisodeWorkspaceStore(tmp_path)
@@ -259,11 +259,11 @@ def test_dashboard_review_of_terminal_protocol_reports_no_agent_calls(tmp_path: 
     monkeypatch.setattr(agent_runners, "build_local_cli_runners", runners)
     ctx = DashboardContext(workspace=tmp_path)
     first = ctx.create_job("review")
-    dashboard_web._run_review_job(ctx, first, "description", 1)
+    dashboard_jobs.run_review_job(ctx, first, "description", 1)
     assert first.status == "completed" and "note" not in (first.result or {})
 
     second = ctx.create_job("review")
-    dashboard_web._run_review_job(ctx, second, "description", 1)
+    dashboard_jobs.run_review_job(ctx, second, "description", 1)
     assert second.status == "completed", second.error
     assert second.result is not None
     assert second.result["agent_calls"] is False
@@ -304,7 +304,7 @@ def test_dashboard_review_prompts_include_the_episode_context(tmp_path: Path, mo
     ctx = DashboardContext(workspace=root)
     job = ctx.create_job("review")
 
-    dashboard_web._run_review_job(ctx, job, "description", 1)
+    dashboard_jobs.run_review_job(ctx, job, "description", 1)
 
     assert job.status == "completed", job.error
     for role in replies:

@@ -21,17 +21,22 @@ from podcast_pipeline.dashboard_api_models import (
     TagPoolEntryOut,
 )
 from podcast_pipeline.domain.models import Candidate, EpisodeWorkspace, TextFormat
-from podcast_pipeline.file_inputs import read_workspace_utf8
 from podcast_pipeline.markdown_html import markdown_to_deterministic_html
 from podcast_pipeline.pick_core import (
     MANUAL_SELECTION_PROVENANCE_KIND,
     CandidateCatalogTooLarge,
+    PickRequestError,
+    SelectedTextUnreadable,
+    candidate_selection,
     custom_selection_format,
     find_candidate_by_id,
     load_candidates,
     load_workspace,
+    read_current_selection,
+    requested_asset_candidates,
+    requested_candidate,
     save_candidate_selection,
-    save_custom_selection,
+    save_requested_custom_text,
     tag_pool_json,
     update_workspace_assets,
     validate_asset_id,
@@ -40,8 +45,6 @@ from podcast_pipeline.pick_core import (
 from podcast_pipeline.tag_assets import (
     TAG_ASSET_IDS,
     load_episode_tag_settings,
-    render_selected_tags_markdown,
-    tag_cap_error,
 )
 from podcast_pipeline.tag_parsing import parse_tag_list
 from podcast_pipeline.transcript_chunker import DEFAULT_LIMITS, read_published_chunk_count
@@ -51,7 +54,6 @@ MAX_PROGRESS_BYTES = 128 * 1024
 MAX_PROGRESS_ENTRIES = 1024
 MAX_COMPLETED_JOBS = 64
 MAX_EPISODE_METADATA_BYTES = 1024 * 1024
-MAX_SELECTED_ARTIFACT_BYTES = 8 * 1024 * 1024
 MAX_CHUNK_INVENTORY_ENTRIES = 2 * DEFAULT_LIMITS.chunks
 PROGRESS_TRUNCATED = "[Earlier progress truncated]"
 
@@ -176,6 +178,10 @@ class DashboardContext:
         turn a completed job into a failure.
         """
         self._candidates_by_asset = None
+
+    def reload_workspace_state(self) -> None:
+        """Forget the cached ``state.json``; the next request reads it again."""
+        self._workspace_state = None
 
     def get_status_json(self) -> dict[str, Any]:
         # A publisher can report progress through the dashboard while holding the workspace lock.
@@ -360,40 +366,19 @@ class DashboardContext:
 
     def select_candidate(self, asset_id: str, candidate_id_str: str) -> str | None:
         """Select a candidate. Returns error message on failure, None on success."""
+        candidates_by_asset = self._ensure_candidates()
+        tag_settings, _hosts = load_episode_tag_settings(self.workspace)
         try:
-            validate_asset_id(asset_id)
-        except ValueError as exc:
+            candidates = requested_asset_candidates(candidates_by_asset, asset_id)
+            match = requested_candidate(candidates, asset_id, candidate_id_str)
+            selected_format, selected_text = candidate_selection(match, max_tags=tag_settings.max_tags)
+        except PickRequestError as exc:
             return str(exc)
-
-        candidates = self._ensure_candidates()
-        if asset_id not in candidates:
-            return f"Unknown asset_id: {asset_id}"
-
-        try:
-            candidate_uuid = UUID(candidate_id_str)
-        except ValueError:
-            return f"Invalid candidate_id: {candidate_id_str}"
-
-        asset_candidates = candidates[asset_id]
-        match = find_candidate_by_id(asset_candidates, candidate_uuid)
-        if match is None:
-            return f"candidate_id {candidate_id_str} not found for asset {asset_id}"
-
-        ws = self._ensure_workspace_state()
-        selected_format, selected_text = match.format, match.content
-        if _is_tag_asset(asset_id):
-            selected_tags = parse_tag_list(match.content)
-            tag_settings, _hosts = load_episode_tag_settings(self.workspace)
-            error = tag_cap_error(asset_id, len(selected_tags), tag_settings.max_tags)
-            if error is not None:
-                return error
-            selected_format = TextFormat.markdown
-            selected_text = render_selected_tags_markdown(asset_id, selected_tags)
         self._workspace_state = save_candidate_selection(
             store=self.store,
-            workspace=ws,
+            workspace=self._ensure_workspace_state(),
             candidate=match,
-            candidates=asset_candidates,
+            candidates=candidates,
             selected_format=selected_format,
             selected_text=selected_text,
         )
@@ -401,34 +386,16 @@ class DashboardContext:
 
     def select_custom_text(self, asset_id: str, text: str, based_on_candidate_id: str | None) -> str | None:
         """Use producer-written text as the selection. Returns error message on failure, None on success."""
+        workspace = self._ensure_workspace_state()
+        candidates_by_asset = self._pickable_assets(self._ensure_candidates(), workspace)
         try:
-            validate_asset_id(asset_id)
-        except ValueError as exc:
-            return str(exc)
-
-        candidates = self._pickable_assets(self._ensure_candidates(), self._ensure_workspace_state())
-        if asset_id not in candidates:
-            return f"Unknown asset_id: {asset_id}"
-        asset_candidates = candidates[asset_id]
-
-        based_on: Candidate | None = None
-        if based_on_candidate_id is not None:
-            try:
-                based_on_uuid = UUID(based_on_candidate_id)
-            except ValueError:
-                return f"Invalid based_on_candidate_id: {based_on_candidate_id}"
-            based_on = find_candidate_by_id(asset_candidates, based_on_uuid)
-            if based_on is None:
-                return f"candidate_id {based_on_candidate_id} not found for asset {asset_id}"
-
-        try:
-            self._workspace_state = save_custom_selection(
+            self._workspace_state = save_requested_custom_text(
                 store=self.store,
-                workspace=self._ensure_workspace_state(),
+                workspace=workspace,
+                candidates_by_asset=candidates_by_asset,
                 asset_id=asset_id,
-                candidates=asset_candidates,
                 text=text,
-                based_on=based_on,
+                based_on_candidate_id=based_on_candidate_id,
             )
         except ValueError as exc:
             return str(exc)
@@ -442,19 +409,17 @@ class DashboardContext:
         text: str | None,
     ) -> RefineRequest | str:
         """Validate a refine request. Returns the request, or an error message."""
+        candidates_by_asset = self._pickable_assets(self._ensure_candidates(), self._ensure_workspace_state())
         try:
-            validate_asset_id(asset_id)
-        except ValueError as exc:
+            candidates = requested_asset_candidates(candidates_by_asset, asset_id)
+        except PickRequestError as exc:
             return str(exc)
-        candidates = self._pickable_assets(self._ensure_candidates(), self._ensure_workspace_state())
-        if asset_id not in candidates:
-            return f"Unknown asset_id: {asset_id}"
         current = self._read_selected_text(asset_id)
         try:
             return build_refine_request(
                 asset_id=asset_id,
                 instruction=instruction,
-                candidates=candidates[asset_id],
+                candidates=candidates,
                 candidate_id=candidate_id,
                 text=text,
                 current_selection_text=current,
@@ -469,24 +434,12 @@ class DashboardContext:
         self.reload_candidates()
 
     def delete_candidate(self, asset_id: str, candidate_id_str: str) -> str | None:
+        candidates_by_asset = self._ensure_candidates()
         try:
-            validate_asset_id(asset_id)
-        except ValueError as exc:
+            candidates = requested_asset_candidates(candidates_by_asset, asset_id)
+            candidate_uuid = requested_candidate(candidates, asset_id, candidate_id_str).candidate_id
+        except PickRequestError as exc:
             return str(exc)
-
-        try:
-            candidate_uuid = UUID(candidate_id_str)
-        except ValueError:
-            return f"Invalid candidate_id: {candidate_id_str}"
-
-        candidates = self._ensure_candidates()
-        if asset_id not in candidates:
-            return f"Unknown asset_id: {asset_id}"
-
-        asset_candidates = candidates[asset_id]
-        match = find_candidate_by_id(asset_candidates, candidate_uuid)
-        if match is None:
-            return f"candidate_id {candidate_id_str} not found for asset {asset_id}"
 
         def update(current: EpisodeWorkspace) -> EpisodeWorkspace:
             self.store.delete_candidate_files(asset_id, candidate_uuid)
@@ -512,11 +465,11 @@ class DashboardContext:
         self._workspace_state = self.store.update_state(
             update, default=self._ensure_workspace_state(), artifact_paths=paths
         )
-        remaining_candidates = [c for c in asset_candidates if c.candidate_id != candidate_uuid]
+        remaining_candidates = [c for c in candidates if c.candidate_id != candidate_uuid]
         if remaining_candidates:
-            candidates[asset_id] = remaining_candidates
+            candidates_by_asset[asset_id] = remaining_candidates
         else:
-            candidates.pop(asset_id, None)
+            candidates_by_asset.pop(asset_id, None)
 
         return None
 
@@ -630,18 +583,11 @@ class DashboardContext:
             ) from None
 
     def _read_selected_text(self, asset_id: str) -> str | None:
-        for fmt in (TextFormat.markdown, TextFormat.plain, TextFormat.html):
-            path = self.layout.selected_text_path(asset_id, fmt)
-            try:
-                text = read_workspace_utf8(
-                    self.layout.root, path.relative_to(self.layout.root), max_bytes=MAX_SELECTED_ARTIFACT_BYTES
-                )
-            except FileNotFoundError:
-                continue
-            except (OSError, ValueError):
-                raise SelectedArtifactError(f"Selected artifact {path.name} is unreadable or invalid.") from None
-            return text.replace("\r\n", "\n").replace("\r", "\n")
-        return None
+        try:
+            current = read_current_selection(self.layout, asset_id)
+        except SelectedTextUnreadable as exc:
+            raise SelectedArtifactError(f"Selected artifact {exc.name} is unreadable or invalid.") from None
+        return None if current is None else current[1]
 
     def _is_asset_selected(
         self, asset_id: str, selected_candidate_id: UUID | None, candidates: list[Candidate]

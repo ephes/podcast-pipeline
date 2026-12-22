@@ -1,14 +1,13 @@
 from __future__ import annotations
 
 import asyncio
-import io
 import json
 import math
 import socket
 import sys
 import threading
-from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from collections.abc import Awaitable, Callable, Coroutine
+from functools import wraps
 from pathlib import Path
 from typing import Any, TypeVar
 
@@ -22,15 +21,14 @@ from starlette.responses import HTMLResponse, JSONResponse, PlainTextResponse, R
 from starlette.routing import Route
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
-from podcast_pipeline.asset_refine_llm import RefineRequest
 from podcast_pipeline.dashboard_context import (
     PROGRESS_TRUNCATED,
     BackgroundJob,
     DashboardContext,
     EpisodeMetadataError,
-    ProgressEntry,
     SelectedArtifactError,
 )
+from podcast_pipeline.entrypoints import dashboard_jobs
 from podcast_pipeline.local_web_guard import (
     RESPONSE_SECURITY_HEADERS,
     SESSION_BOOTSTRAP_PAGE,
@@ -162,15 +160,61 @@ class _LocalRequestGuardMiddleware:
             raise
 
 
-def _to_text(value: Any) -> str:
-    if isinstance(value, bytes):
-        return value.decode("utf-8", errors="replace")
-    return str(value)
-
-
 def _start_daemon_thread(target: Callable[..., Any], *args: Any) -> None:
     thread = threading.Thread(target=target, args=args, daemon=True)
     thread.start()
+
+
+class _RequestRejected(Exception):
+    def __init__(self, message: str, status_code: int) -> None:
+        super().__init__(message)
+        self.status_code = status_code
+
+
+async def _read_json_object(request: Request) -> dict[str, Any]:
+    """Read one bounded JSON object from the request body, or raise _RequestRejected."""
+    raw = bytearray()
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + REQUEST_BODY_TIMEOUT_SECONDS
+    try:
+        async with asyncio.timeout_at(deadline):
+            async for chunk in request.stream():
+                # A ready receive may not yield control to the timeout callback.
+                if loop.time() >= deadline:
+                    raise TimeoutError
+                if len(raw) + len(chunk) > MAX_JSON_BODY_BYTES:
+                    raise _RequestRejected("JSON body exceeds 64 KiB limit", 413)
+                raw.extend(chunk)
+    except TimeoutError:
+        raise _RequestRejected("Request body timed out", 408) from None
+    except ClientDisconnect:
+        raise _RequestRejected("Client disconnected", 400) from None
+    try:
+        payload = json.loads(raw.decode("utf-8"), object_pairs_hook=_unique_members, parse_constant=_invalid_constant)
+        depth_allowed = _json_depth_allowed(payload)
+    except (ValueError, UnicodeError, RecursionError):
+        raise _RequestRejected("Invalid JSON", 400) from None
+    if not isinstance(payload, dict):
+        raise _RequestRejected("Expected JSON object", 400)
+    if not depth_allowed:
+        raise _RequestRejected("JSON nesting exceeds 64 levels", 400)
+    return payload
+
+
+def _with_json_object(
+    handler: Callable[[_DashboardApi, Request, dict[str, Any]], Awaitable[Response]],
+) -> Callable[[_DashboardApi, Request], Coroutine[Any, Any, Response]]:
+    """Pass the request's JSON object to ``handler``, or answer why the body was refused."""
+
+    @wraps(handler)
+    async def handle(self: _DashboardApi, request: Request) -> Response:
+        try:
+            payload = await _read_json_object(request)
+        except _RequestRejected as exc:
+            return JSONResponse({"error": str(exc)}, status_code=exc.status_code)
+        return await handler(self, request, payload)
+
+    return handle
 
 
 class _DashboardApi:
@@ -183,36 +227,6 @@ class _DashboardApi:
         self.ctx = ctx
         self.on_done = on_done
         self._shutdown_requested = False
-
-    async def _parse_json_object(self, request: Request) -> tuple[dict[str, Any] | None, Response | None]:
-        raw = bytearray()
-        loop = asyncio.get_running_loop()
-        deadline = loop.time() + REQUEST_BODY_TIMEOUT_SECONDS
-        try:
-            async with asyncio.timeout_at(deadline):
-                async for chunk in request.stream():
-                    # A ready receive may not yield control to the timeout callback.
-                    if loop.time() >= deadline:
-                        raise TimeoutError
-                    if len(raw) + len(chunk) > MAX_JSON_BODY_BYTES:
-                        return None, JSONResponse({"error": "JSON body exceeds 64 KiB limit"}, status_code=413)
-                    raw.extend(chunk)
-        except TimeoutError:
-            return None, JSONResponse({"error": "Request body timed out"}, status_code=408)
-        except ClientDisconnect:
-            return None, JSONResponse({"error": "Client disconnected"}, status_code=400)
-        try:
-            payload = json.loads(
-                raw.decode("utf-8"), object_pairs_hook=_unique_members, parse_constant=_invalid_constant
-            )
-            depth_allowed = _json_depth_allowed(payload)
-        except (ValueError, UnicodeError, RecursionError):
-            return None, JSONResponse({"error": "Invalid JSON"}, status_code=400)
-        if not isinstance(payload, dict):
-            return None, JSONResponse({"error": "Expected JSON object"}, status_code=400)
-        if not depth_allowed:
-            return None, JSONResponse({"error": "JSON nesting exceeds 64 levels"}, status_code=400)
-        return payload, None
 
     def _locked_call(self, operation: Callable[..., _T], *args: Any, **kwargs: Any) -> _T:
         """Run one cohesive storage operation under the context lock, in a worker thread."""
@@ -234,22 +248,8 @@ class _DashboardApi:
                     status_code=409,
                 )
             job = self.ctx.create_job(stage)
-            stderr = sys.stderr
-            capture_owner = stderr.capture_owner if isinstance(stderr, _StderrMultiplexer) else None
-
-            def run_job(ctx: DashboardContext, job: BackgroundJob, *args: Any) -> None:
-                _thread_local.capture_owner = capture_owner
-                try:
-                    target(ctx, job, *args)
-                finally:
-                    del _thread_local.capture_owner
-                    with ctx.lock:
-                        if job.status == "running":
-                            job.error = "Background worker exited unexpectedly"
-                            ctx.finish_job(job, "failed")
-
             try:
-                _start_daemon_thread(run_job, self.ctx, job, *args)
+                _start_daemon_thread(dashboard_jobs.job_worker(target), self.ctx, job, *args)
             except Exception:
                 job.error = "Could not start background worker"
                 self.ctx.finish_job(job, "failed")
@@ -276,12 +276,8 @@ class _DashboardApi:
             data = self.ctx.get_episode_json()
             return JSONResponse(data)
 
-    async def handle_update_episode(self, request: Request) -> Response:
-        payload, error_response = await self._parse_json_object(request)
-        if error_response is not None:
-            return error_response
-        assert payload is not None
-
+    @_with_json_object
+    async def handle_update_episode(self, _request: Request, payload: dict[str, Any]) -> Response:
         try:
             error = await run_in_threadpool(self._locked_call, self.ctx.update_episode, payload)
             if error:
@@ -295,12 +291,8 @@ class _DashboardApi:
             data = self.ctx.get_assets_json()
             return JSONResponse(data)
 
-    async def handle_select(self, request: Request) -> Response:
-        payload, error_response = await self._parse_json_object(request)
-        if error_response is not None:
-            return error_response
-        assert payload is not None
-
+    @_with_json_object
+    async def handle_select(self, _request: Request, payload: dict[str, Any]) -> Response:
         asset_id = payload.get("asset_id")
         candidate_id = payload.get("candidate_id")
         if not isinstance(asset_id, str) or not isinstance(candidate_id, str):
@@ -337,13 +329,9 @@ class _DashboardApi:
             data = self.ctx.get_asset_tags_json(asset_id)
             return JSONResponse(data)
 
-    async def handle_put_notes(self, request: Request) -> Response:
+    @_with_json_object
+    async def handle_put_notes(self, request: Request, payload: dict[str, Any]) -> Response:
         asset_id = request.path_params["asset_id"]
-        payload, error_response = await self._parse_json_object(request)
-        if error_response is not None:
-            return error_response
-        assert payload is not None
-
         notes = payload.get("notes", "")
         if not isinstance(notes, str):
             return JSONResponse({"error": "notes must be a string"}, status_code=400)
@@ -363,13 +351,9 @@ class _DashboardApi:
             return JSONResponse({"error": str(exc)}, status_code=400)
         return JSONResponse({"ok": True})
 
-    async def handle_put_tags(self, request: Request) -> Response:
+    @_with_json_object
+    async def handle_put_tags(self, request: Request, payload: dict[str, Any]) -> Response:
         asset_id = request.path_params["asset_id"]
-        payload, error_response = await self._parse_json_object(request)
-        if error_response is not None:
-            return error_response
-        assert payload is not None
-
         tags_raw = payload.get("tags")
         if not isinstance(tags_raw, list) or not all(isinstance(tag, str) for tag in tags_raw):
             return JSONResponse({"error": "tags must be a list of strings"}, status_code=400)
@@ -379,13 +363,9 @@ class _DashboardApi:
             return JSONResponse({"error": error}, status_code=400)
         return JSONResponse({"ok": True})
 
-    async def handle_put_selection(self, request: Request) -> Response:
+    @_with_json_object
+    async def handle_put_selection(self, request: Request, payload: dict[str, Any]) -> Response:
         asset_id = request.path_params["asset_id"]
-        payload, error_response = await self._parse_json_object(request)
-        if error_response is not None:
-            return error_response
-        assert payload is not None
-
         text = payload.get("text")
         based_on = payload.get("based_on_candidate_id")
         if not isinstance(text, str):
@@ -398,13 +378,9 @@ class _DashboardApi:
             return JSONResponse({"error": error}, status_code=400)
         return JSONResponse({"ok": True})
 
-    async def handle_refine(self, request: Request) -> Response:
+    @_with_json_object
+    async def handle_refine(self, request: Request, payload: dict[str, Any]) -> Response:
         asset_id = request.path_params["asset_id"]
-        payload, error_response = await self._parse_json_object(request)
-        if error_response is not None:
-            return error_response
-        assert payload is not None
-
         instruction = payload.get("instruction")
         candidate_id = payload.get("candidate_id")
         text = payload.get("text")
@@ -420,55 +396,40 @@ class _DashboardApi:
         )
         if isinstance(prepared, str):
             return JSONResponse({"error": prepared}, status_code=400)
-        return await run_in_threadpool(self._start_job, f"refine:{asset_id}", _run_refine_job, prepared)
+        return await run_in_threadpool(self._start_job, f"refine:{asset_id}", dashboard_jobs.run_refine_job, prepared)
 
-    async def handle_regenerate(self, request: Request) -> Response:
+    @_with_json_object
+    async def handle_regenerate(self, request: Request, payload: dict[str, Any]) -> Response:
         asset_id = request.path_params["asset_id"]
-        payload, error_response = await self._parse_json_object(request)
-        if error_response is not None:
-            return error_response
-        assert payload is not None
-
         candidates_count = _bounded_int(payload.get("candidates"), default=_DEFAULT_CANDIDATES, maximum=MAX_CANDIDATES)
         return await run_in_threadpool(
-            self._start_job, f"regenerate:{asset_id}", _run_regenerate_job, asset_id, candidates_count
+            self._start_job, f"regenerate:{asset_id}", dashboard_jobs.run_regenerate_job, asset_id, candidates_count
         )
 
-    async def handle_draft(self, request: Request) -> Response:
-        payload, error_response = await self._parse_json_object(request)
-        if error_response is not None:
-            return error_response
-        assert payload is not None
-
+    @_with_json_object
+    async def handle_draft(self, _request: Request, payload: dict[str, Any]) -> Response:
         candidates_count = _bounded_int(payload.get("candidates"), default=_DEFAULT_CANDIDATES, maximum=MAX_CANDIDATES)
         timeout = payload.get("timeout")
         if isinstance(timeout, bool) or not isinstance(timeout, int | float) or timeout <= 0:
             timeout = None
 
-        return await run_in_threadpool(self._start_job, "draft", _run_draft_job, candidates_count, timeout)
+        return await run_in_threadpool(
+            self._start_job, "draft", dashboard_jobs.run_draft_job, candidates_count, timeout
+        )
 
-    async def handle_draft_summarize(self, request: Request) -> Response:
-        _payload, error_response = await self._parse_json_object(request)
-        if error_response is not None:
-            return error_response
+    @_with_json_object
+    async def handle_draft_summarize(self, _request: Request, _payload: dict[str, Any]) -> Response:
+        return await run_in_threadpool(self._start_job, "summarize", dashboard_jobs.run_summarize_job)
 
-        return await run_in_threadpool(self._start_job, "summarize", _run_summarize_job)
-
-    async def handle_draft_candidates(self, request: Request) -> Response:
-        payload, error_response = await self._parse_json_object(request)
-        if error_response is not None:
-            return error_response
-        assert payload is not None
-
+    @_with_json_object
+    async def handle_draft_candidates(self, _request: Request, payload: dict[str, Any]) -> Response:
         candidates_count = _bounded_int(payload.get("candidates"), default=_DEFAULT_CANDIDATES, maximum=MAX_CANDIDATES)
-        return await run_in_threadpool(self._start_job, "candidates", _run_candidates_job, candidates_count)
+        return await run_in_threadpool(
+            self._start_job, "candidates", dashboard_jobs.run_candidates_job, candidates_count
+        )
 
-    async def handle_review(self, request: Request) -> Response:
-        payload, error_response = await self._parse_json_object(request)
-        if error_response is not None:
-            return error_response
-        assert payload is not None
-
+    @_with_json_object
+    async def handle_review(self, _request: Request, payload: dict[str, Any]) -> Response:
         asset_id = payload.get("asset_id")
         if not isinstance(asset_id, str) or not asset_id.strip():
             return JSONResponse({"error": "Missing asset_id"}, status_code=400)
@@ -476,7 +437,7 @@ class _DashboardApi:
             payload.get("max_iterations"), default=_DEFAULT_REVIEW_ITERATIONS, maximum=MAX_REVIEW_ITERATIONS
         )
         return await run_in_threadpool(
-            self._start_job, f"review:{asset_id}", _run_review_job, asset_id, max_iterations
+            self._start_job, f"review:{asset_id}", dashboard_jobs.run_review_job, asset_id, max_iterations
         )
 
     def handle_produce_preview(self, _request: Request) -> Response:
@@ -493,21 +454,14 @@ class _DashboardApi:
         except Exception as exc:
             return JSONResponse({"error": str(exc)}, status_code=400)
 
-    async def handle_produce(self, request: Request) -> Response:
-        _payload, error_response = await self._parse_json_object(request)
-        if error_response is not None:
-            return error_response
-
+    @_with_json_object
+    async def handle_produce(self, _request: Request, _payload: dict[str, Any]) -> Response:
         # Single flight: a second click while a production job runs gets 409
         # instead of starting (and paying for) a second Auphonic production.
-        return await run_in_threadpool(self._start_job, "produce", _run_produce_job)
+        return await run_in_threadpool(self._start_job, "produce", dashboard_jobs.run_produce_job)
 
-    async def handle_init(self, request: Request) -> Response:
-        payload, error_response = await self._parse_json_object(request)
-        if error_response is not None:
-            return error_response
-        assert payload is not None
-
+    @_with_json_object
+    async def handle_init(self, _request: Request, payload: dict[str, Any]) -> Response:
         episode_id = payload.get("episode_id")
         if not isinstance(episode_id, str) or not episode_id.strip():
             return JSONResponse({"error": "Missing episode_id"}, status_code=400)
@@ -526,12 +480,8 @@ class _DashboardApi:
         except Exception as exc:
             return JSONResponse({"error": str(exc)}, status_code=400)
 
-    async def handle_ingest(self, request: Request) -> Response:
-        payload, error_response = await self._parse_json_object(request)
-        if error_response is not None:
-            return error_response
-        assert payload is not None
-
+    @_with_json_object
+    async def handle_ingest(self, _request: Request, payload: dict[str, Any]) -> Response:
         reaper_dir = payload.get("reaper_media_dir")
         tracks_glob = payload.get("tracks_glob", "*.flac")
         if not isinstance(reaper_dir, str):
@@ -551,17 +501,13 @@ class _DashboardApi:
         except Exception as exc:
             return JSONResponse({"error": str(exc)}, status_code=400)
 
-    async def handle_transcribe(self, request: Request) -> Response:
-        payload, error_response = await self._parse_json_object(request)
-        if error_response is not None:
-            return error_response
-        assert payload is not None
-
+    @_with_json_object
+    async def handle_transcribe(self, _request: Request, payload: dict[str, Any]) -> Response:
         mode = payload.get("mode", "draft")
         if not isinstance(mode, str):
             return JSONResponse({"error": "mode must be a string"}, status_code=400)
 
-        return await run_in_threadpool(self._start_job, "transcribe", _run_transcribe_job, mode)
+        return await run_in_threadpool(self._start_job, "transcribe", dashboard_jobs.run_transcribe_job, mode)
 
     def serve_jobs(self, _request: Request) -> Response:
         with self.ctx.lock:
@@ -631,7 +577,7 @@ class _DashboardApi:
                     yield f"id: {first_idx}\ndata: {json.dumps(payload)}\n\n"
                     last_idx = first_idx
                 for entry_id, line in current_progress:
-                    payload = {"type": "progress", "message": _to_text(line)}
+                    payload = {"type": "progress", "message": line}
                     yield f"id: {entry_id}\ndata: {json.dumps(payload)}\n\n"
                     last_idx = entry_id
 
@@ -763,7 +709,7 @@ def run_dashboard(*, workspace: Path) -> None:
         raise SystemExit(1)
 
     ctx = DashboardContext(workspace=workspace)
-    with _serve_stderr(), socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+    with dashboard_jobs.serve_stderr(), socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
         sock.bind(("127.0.0.1", 0))
         sock.listen(128)
         host = str(sock.getsockname()[0])
@@ -801,345 +747,3 @@ def run_dashboard(*, workspace: Path) -> None:
             shutdown_timer.cancel()
 
     print("Dashboard closed.", file=sys.stderr)
-
-
-# --- Background job runners ---
-
-_thread_local = threading.local()
-_stderr_lock = threading.Lock()
-
-
-class _StderrMultiplexer(io.TextIOBase):
-    """Thread-aware stderr wrapper that routes writes to per-job captures.
-
-    Job captures are tied to the installation that admitted the job.
-    Other writes go to the original stderr.
-    """
-
-    def __init__(self, real_stderr: Any) -> None:
-        self._real = real_stderr
-        self.capture_owner = object()
-        self.serve_count = 0
-
-    # TextIOBase API
-    def write(self, s: Any) -> int:
-        text = _to_text(s)
-        target = getattr(_thread_local, "capture", None)
-        if target is not None and getattr(_thread_local, "capture_owner", None) is self.capture_owner:
-            return int(target.write(text))
-        return int(self._real.write(text))
-
-    def flush(self) -> None:
-        self._real.flush()
-
-    def fileno(self) -> int:
-        return int(self._real.fileno())
-
-    def isatty(self) -> bool:
-        return bool(self._real.isatty())
-
-
-@contextmanager
-def _serve_stderr() -> Iterator[None]:
-    """Share an installation across overlapping serves and restore it on final exit."""
-    with _stderr_lock:
-        wrapper = sys.stderr
-        if not isinstance(wrapper, _StderrMultiplexer):
-            wrapper = _StderrMultiplexer(wrapper)
-            sys.stderr = wrapper
-        wrapper.serve_count += 1
-    try:
-        yield
-    finally:
-        with _stderr_lock:
-            wrapper.serve_count -= 1
-            if wrapper.serve_count == 0 and sys.stderr is wrapper:
-                sys.stderr = wrapper._real
-
-
-class _ProgressCapture(io.StringIO):
-    """Captures typer.echo output and stores it as job progress."""
-
-    def __init__(self, ctx: DashboardContext, job: BackgroundJob) -> None:
-        super().__init__()
-        self._ctx = ctx
-        self._job = job
-
-    def write(self, s: Any) -> int:
-        text = _to_text(s)
-        entry = ProgressEntry.from_text(text)
-        if entry is not None:
-            with self._ctx.lock:
-                self._job.append_progress(entry)
-        return len(text)
-
-
-def _run_regenerate_job(
-    ctx: DashboardContext,
-    job: BackgroundJob,
-    asset_id: str,
-    candidates_count: int,
-) -> None:
-    try:
-        from podcast_pipeline.asset_candidates_llm import generate_single_asset_candidates_llm
-
-        capture = _ProgressCapture(ctx, job)
-        _thread_local.capture = capture
-        try:
-            notes = ctx.get_editorial_notes(asset_id)
-            new_candidates = generate_single_asset_candidates_llm(
-                workspace=ctx.workspace,
-                asset_id=asset_id,
-                candidates_per_asset=candidates_count,
-                editorial_notes=notes or None,
-            )
-            for c in new_candidates:
-                ctx.store.write_candidate(c)
-        finally:
-            _thread_local.capture = None
-
-        with ctx.lock:
-            ctx.reload_candidates()
-            ctx.finish_job(job, "completed")
-            job.result = {"candidates": len(new_candidates)}
-    except Exception as exc:
-        with ctx.lock:
-            ctx.finish_job(job, "failed")
-            job.error = str(exc)
-
-
-def _run_refine_job(
-    ctx: DashboardContext,
-    job: BackgroundJob,
-    request: RefineRequest,
-) -> None:
-    try:
-        from podcast_pipeline.asset_refine_llm import refine_asset_text
-
-        capture = _ProgressCapture(ctx, job)
-        _thread_local.capture = capture
-        try:
-            candidate = refine_asset_text(workspace=ctx.workspace, request=request)
-        finally:
-            _thread_local.capture = None
-
-        with ctx.lock:
-            ctx.add_candidate(candidate)
-            ctx.finish_job(job, "completed")
-            job.result = {"candidate_id": str(candidate.candidate_id)}
-    except Exception as exc:
-        with ctx.lock:
-            ctx.finish_job(job, "failed")
-            job.error = str(exc)
-
-
-def _run_draft_job(
-    ctx: DashboardContext,
-    job: BackgroundJob,
-    candidates_count: int,
-    timeout: float | None,
-) -> None:
-    try:
-        from podcast_pipeline.entrypoints.draft_pipeline import _run_llm_pipeline
-        from podcast_pipeline.transcript_chunker import ChunkerConfig
-
-        capture = _ProgressCapture(ctx, job)
-        _thread_local.capture = capture
-        try:
-            _run_llm_pipeline(
-                store=ctx.store,
-                candidates_per_asset=candidates_count,
-                chunker_config=ChunkerConfig(),
-                timeout_seconds=timeout,
-            )
-        finally:
-            _thread_local.capture = None
-
-        with ctx.lock:
-            ctx.reload_candidates()
-            ctx.finish_job(job, "completed")
-    except Exception as exc:
-        with ctx.lock:
-            ctx.finish_job(job, "failed")
-            job.error = str(exc)
-
-
-def _run_summarize_job(
-    ctx: DashboardContext,
-    job: BackgroundJob,
-) -> None:
-    try:
-        from podcast_pipeline.agent_cli_config import load_agent_cli_bundle
-        from podcast_pipeline.drafter_runner import DrafterCliRunner
-        from podcast_pipeline.entrypoints.draft_pipeline import _discover_chunk_ids
-        from podcast_pipeline.prompting import PromptRenderer, default_prompt_registry
-        from podcast_pipeline.summarization_llm import run_llm_summarization
-
-        capture = _ProgressCapture(ctx, job)
-        _thread_local.capture = capture
-        try:
-            bundle = load_agent_cli_bundle(workspace=ctx.workspace)
-            renderer = PromptRenderer(default_prompt_registry())
-            # timeout_seconds=None resolves to the default agent CLI timeout, so a hung
-            # CLI fails the job instead of pinning the stage to "running".
-            runner = DrafterCliRunner(
-                config=bundle.drafter,
-                timeout_seconds=None,
-                cwd=str(ctx.workspace),
-            )
-            chunk_ids = _discover_chunk_ids(ctx.store)
-            if not chunk_ids:
-                raise RuntimeError("No chunks found. Run draft or chunking first.")
-            run_llm_summarization(
-                layout=ctx.layout,
-                chunk_ids=chunk_ids,
-                runner=runner,
-                renderer=renderer,
-                hosts=ctx.store.read_episode_hosts(),
-            )
-        finally:
-            _thread_local.capture = None
-
-        with ctx.lock:
-            ctx.finish_job(job, "completed")
-    except Exception as exc:
-        with ctx.lock:
-            ctx.finish_job(job, "failed")
-            job.error = str(exc)
-
-
-def _run_candidates_job(
-    ctx: DashboardContext,
-    job: BackgroundJob,
-    candidates_count: int,
-) -> None:
-    try:
-        from podcast_pipeline.entrypoints.draft_candidates import run_draft_candidates
-
-        capture = _ProgressCapture(ctx, job)
-        _thread_local.capture = capture
-        try:
-            run_draft_candidates(
-                workspace=ctx.workspace,
-                chapters=None,
-                candidates_per_asset=candidates_count,
-            )
-        finally:
-            _thread_local.capture = None
-
-        with ctx.lock:
-            ctx.reload_candidates()
-            ctx.finish_job(job, "completed")
-    except Exception as exc:
-        with ctx.lock:
-            ctx.finish_job(job, "failed")
-            job.error = str(exc)
-
-
-def _run_review_job(
-    ctx: DashboardContext,
-    job: BackgroundJob,
-    asset_id: str,
-    max_iterations: int,
-) -> None:
-    try:
-        from podcast_pipeline.agent_cli_config import load_agent_cli_bundle
-        from podcast_pipeline.agent_runners import build_local_cli_runners, load_episode_context_from_workspace
-        from podcast_pipeline.prompting import PromptRenderer, default_prompt_registry
-        from podcast_pipeline.review_loop_orchestrator import run_review_loop_orchestrator_with_previous
-        from podcast_pipeline.workspace_store import EpisodeWorkspaceLayout
-
-        capture = _ProgressCapture(ctx, job)
-        _thread_local.capture = capture
-        try:
-            bundle = load_agent_cli_bundle(workspace=ctx.workspace)
-            layout = EpisodeWorkspaceLayout(root=ctx.workspace)
-            creator, reviewer = build_local_cli_runners(
-                layout=layout,
-                bundle=bundle,
-                renderer=PromptRenderer(default_prompt_registry()),
-                episode_context=load_episode_context_from_workspace(layout),
-            )
-            # The resumed checkpoint is read under the review lock, so a concurrent run cannot skew it.
-            protocol_state, previous = run_review_loop_orchestrator_with_previous(
-                workspace=ctx.workspace,
-                asset_id=asset_id,
-                max_iterations=max_iterations,
-                creator=creator,
-                reviewer=reviewer,
-            )
-        finally:
-            _thread_local.capture = None
-
-        with ctx.lock:
-            ctx.reload_candidates()
-            ctx._workspace_state = None  # Force reload
-            outcome = protocol_state.decision.outcome if protocol_state.decision else "in_progress"
-            ctx.finish_job(job, "completed")
-            job.result = {"outcome": outcome}
-            if (
-                previous is not None
-                and previous.decision is not None
-                and len(protocol_state.iterations) == len(previous.iterations)
-            ):
-                # A persisted terminal decision is resumed, never re-reviewed.
-                job.result["agent_calls"] = False
-                job.result["note"] = (
-                    f"Review already finished ({outcome}); no agent calls were made. "
-                    f"Archive copy/protocol/{asset_id}/ to start a fresh review."
-                )
-    except Exception as exc:
-        with ctx.lock:
-            ctx.finish_job(job, "failed")
-            job.error = "\n".join((str(exc), *getattr(exc, "__notes__", ())))
-
-
-def _run_produce_job(
-    ctx: DashboardContext,
-    job: BackgroundJob,
-) -> None:
-    try:
-        from podcast_pipeline.entrypoints.produce import run_produce
-
-        capture = _ProgressCapture(ctx, job)
-        _thread_local.capture = capture
-        try:
-            run_produce(workspace=ctx.workspace, dry_run=False)
-        finally:
-            _thread_local.capture = None
-
-        with ctx.lock:
-            ctx.finish_job(job, "completed")
-    except Exception as exc:
-        with ctx.lock:
-            ctx.finish_job(job, "failed")
-            job.error = str(exc)
-
-
-def _run_transcribe_job(
-    ctx: DashboardContext,
-    job: BackgroundJob,
-    mode: str,
-) -> None:
-    try:
-        from podcast_pipeline.entrypoints.transcribe import TranscribeConfig, TranscriptionMode, run_transcribe
-
-        capture = _ProgressCapture(ctx, job)
-        _thread_local.capture = capture
-        try:
-            resolved_mode = TranscriptionMode(mode.strip().lower())
-            config = TranscribeConfig()
-            run_transcribe(
-                workspace=ctx.workspace,
-                mode=resolved_mode,
-                config=config,
-            )
-        finally:
-            _thread_local.capture = None
-
-        with ctx.lock:
-            ctx.finish_job(job, "completed")
-    except Exception as exc:
-        with ctx.lock:
-            ctx.finish_job(job, "failed")
-            job.error = str(exc)

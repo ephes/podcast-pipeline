@@ -16,7 +16,9 @@ from starlette.responses import StreamingResponse
 from starlette.testclient import TestClient
 
 from podcast_pipeline import dashboard_context as context
+from podcast_pipeline import pick_core
 from podcast_pipeline.domain.models import Candidate, TextFormat
+from podcast_pipeline.entrypoints import dashboard_jobs
 from podcast_pipeline.entrypoints import dashboard_web as web
 from podcast_pipeline.transcript_chunker import ChunkerConfig, write_transcript_chunks
 from tests.session_support import SESSION_HEADERS, SESSION_TOKEN
@@ -195,7 +197,7 @@ def test_progress_byte_and_entry_caps(ctx: context.DashboardContext, monkeypatch
     monkeypatch.setattr(context, "MAX_PROGRESS_BYTES", 64, raising=False)
     monkeypatch.setattr(context, "MAX_PROGRESS_ENTRIES", 3, raising=False)
     job = ctx.create_job("test")
-    capture = web._ProgressCapture(ctx, job)
+    capture = dashboard_jobs.ProgressCapture(ctx, job)
     for i in range(20):
         capture.write(str(i))
     assert [entry.text for entry in job.progress] == ["17", "18", "19"]
@@ -218,7 +220,7 @@ def test_progress_only_encodes_bounded_tail_before_lock(
 ) -> None:
     monkeypatch.setattr(context, "MAX_PROGRESS_BYTES", 65)
     job = ctx.create_job("test")
-    capture = web._ProgressCapture(ctx, job)
+    capture = dashboard_jobs.ProgressCapture(ctx, job)
     capture.write("first")
     text = " " + "é" * 200_000 + " \n"
     encodes: list[tuple[int, bool]] = []
@@ -254,7 +256,7 @@ def test_completed_job_retention_keeps_running(
     for _ in range(20):
         with ctx.lock:
             job = ctx.create_job("transcribe")
-        web._run_transcribe_job(ctx, job, "draft")
+        dashboard_jobs.run_transcribe_job(ctx, job, "draft")
     assert len(ctx.jobs) == 4
     assert ctx.jobs[running.job_id] is running
     with ctx.lock:
@@ -270,7 +272,7 @@ def test_sse_live_and_reconnect_after_eviction(
 ) -> None:
     monkeypatch.setattr(context, "MAX_PROGRESS_ENTRIES", 2, raising=False)
     job = ctx.create_job("test")
-    capture = web._ProgressCapture(ctx, job)
+    capture = dashboard_jobs.ProgressCapture(ctx, job)
     capture.write("first")
 
     async def receive() -> dict[str, Any]:
@@ -305,7 +307,7 @@ def test_sse_live_and_reconnect_after_eviction(
 
 def test_sse_replays_and_follows_progress_when_reconnect_cursor_is_ahead(ctx: context.DashboardContext) -> None:
     job = ctx.create_job("test")
-    capture = web._ProgressCapture(ctx, job)
+    capture = dashboard_jobs.ProgressCapture(ctx, job)
     capture.write("first")
 
     async def receive() -> dict[str, Any]:
@@ -619,13 +621,13 @@ def test_status_admits_each_manual_selection_once(
             text="Synthetic selection",
         )
     reads: Counter[str] = Counter()
-    read = context.read_workspace_utf8
+    read = pick_core.read_workspace_utf8
 
     def observe(root: Path, reference: Path, *, max_bytes: int) -> str:
         reads[reference.name] += 1
         return read(root, reference, max_bytes=max_bytes)
 
-    monkeypatch.setattr(context, "read_workspace_utf8", observe)
+    monkeypatch.setattr(pick_core, "read_workspace_utf8", observe)
     with TestClient(
         web.create_dashboard_app(ctx=ctx, port=8765, session_token=SESSION_TOKEN),
         base_url="http://127.0.0.1:8765",

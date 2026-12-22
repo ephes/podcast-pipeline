@@ -73,6 +73,16 @@ class CandidateCatalogTooLarge(ValueError):
 class SelectedTextUnreadable(ValueError):
     """A published selection artifact exists but is not a bounded regular UTF-8 file."""
 
+    def __init__(self, name: str) -> None:
+        super().__init__(
+            f"Selected artifact {name} is unreadable or invalid: expected a regular UTF-8 file within 8 MiB."
+        )
+        self.name = name
+
+
+class PickRequestError(ValueError):
+    """A picking request names something unknown or breaks a selection rule; the message is for the producer."""
+
 
 def load_candidates(
     *,
@@ -305,9 +315,46 @@ def find_candidate_by_id(candidates: list[Candidate], candidate_id: UUID) -> Can
 
 
 def validate_asset_id(asset_id: str) -> None:
-    """Raise ValueError if asset_id contains path separators."""
+    """Raise PickRequestError if asset_id contains path separators."""
     if "/" in asset_id or "\\" in asset_id:
-        raise ValueError("asset_id must not contain path separators")
+        raise PickRequestError("asset_id must not contain path separators")
+
+
+def requested_asset_candidates(candidates_by_asset: dict[str, list[Candidate]], asset_id: str) -> list[Candidate]:
+    """Return the candidates of the requested asset, or raise PickRequestError."""
+    validate_asset_id(asset_id)
+    if asset_id not in candidates_by_asset:
+        raise PickRequestError(f"Unknown asset_id: {asset_id}")
+    return candidates_by_asset[asset_id]
+
+
+def requested_candidate(
+    candidates: list[Candidate], asset_id: str, candidate_id: str, *, field: str = "candidate_id"
+) -> Candidate:
+    """Resolve a client-supplied candidate ID, or raise PickRequestError. ``field`` names it in the message."""
+    try:
+        candidate_uuid = UUID(candidate_id)
+    except ValueError:
+        raise PickRequestError(f"Invalid {field}: {candidate_id}") from None
+    match = find_candidate_by_id(candidates, candidate_uuid)
+    if match is None:
+        raise PickRequestError(f"candidate_id {candidate_id} not found for asset {asset_id}")
+    return match
+
+
+def candidate_selection(candidate: Candidate, *, max_tags: int) -> tuple[TextFormat, str]:
+    """Return the format and text the web pickers publish for ``candidate``.
+
+    Tag assets become normalized Markdown; more than ``max_tags`` tags raise PickRequestError.
+    """
+    asset_id = candidate.asset_id
+    if asset_id not in TAG_ASSET_IDS:
+        return candidate.format, candidate.content
+    tags = parse_tag_list(candidate.content)
+    error = tag_cap_error(asset_id, len(tags), max_tags)
+    if error is not None:
+        raise PickRequestError(error)
+    return TextFormat.markdown, render_selected_tags_markdown(asset_id, tags)
 
 
 def _asset_kind(asset_id: str) -> AssetKind | None:
@@ -367,9 +414,7 @@ def read_current_selection(layout: EpisodeWorkspaceLayout, asset_id: str) -> tup
         except FileNotFoundError:
             continue
         except (OSError, ValueError):
-            raise SelectedTextUnreadable(
-                f"Selected artifact {path.name} is unreadable or invalid: expected a regular UTF-8 file within 8 MiB."
-            ) from None
+            raise SelectedTextUnreadable(path.name) from None
         return fmt, text.replace("\r\n", "\n").replace("\r", "\n")
     return None
 
@@ -464,6 +509,34 @@ def save_custom_selection(
     paths.append(store.layout.provenance_json_path(provenance.kind, provenance.ref))
     return store.update_state(
         update, default=workspace, artifact_paths=paths, check=check_version if expected_version is not None else None
+    )
+
+
+def save_requested_custom_text(
+    *,
+    store: EpisodeWorkspaceStore,
+    workspace: EpisodeWorkspace,
+    candidates_by_asset: dict[str, list[Candidate]],
+    asset_id: str,
+    text: str,
+    based_on_candidate_id: str | None,
+    expected_version: str | None = None,
+) -> EpisodeWorkspace:
+    """Resolve a client's custom-text request and publish it; raise ValueError when it is invalid."""
+    candidates = requested_asset_candidates(candidates_by_asset, asset_id)
+    based_on = (
+        None
+        if based_on_candidate_id is None
+        else requested_candidate(candidates, asset_id, based_on_candidate_id, field="based_on_candidate_id")
+    )
+    return save_custom_selection(
+        store=store,
+        workspace=workspace,
+        asset_id=asset_id,
+        candidates=candidates,
+        text=text,
+        based_on=based_on,
+        expected_version=expected_version,
     )
 
 
