@@ -1,4 +1,4 @@
-"""Private per-asset checkpoints for an interrupted candidate generation."""
+"""Private checkpoints of an interrupted draft: finished summaries and asset candidates."""
 
 from __future__ import annotations
 
@@ -10,13 +10,21 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
+from typing import TypeVar
 
 from pydantic import BaseModel
 
+from podcast_pipeline.domain.intermediate_formats import ChunkSummary, EpisodeSummary
 from podcast_pipeline.domain.models import AssetKind, Candidate
 from podcast_pipeline.file_inputs import read_regular_utf8
 from podcast_pipeline.tag_assets import TAG_ASSET_IDS
 from podcast_pipeline.workspace_store import atomic_write_text
+
+# One runner response fits 8 MiB; allow room for generated metadata.
+_MAX_CHECKPOINT_BYTES = 16 * 1024 * 1024
+_DIRECTORY = ".draft-candidates"
+_MARKER = "pending"
+_START_FRESH = "Run podcast draft without --resume to start over."
 
 
 class DraftCheckpointError(RuntimeError):
@@ -28,17 +36,44 @@ class _AssetSet(BaseModel):
     candidates: list[Candidate]
 
 
+class _SavedChunkSummary(BaseModel):
+    key: str
+    summary: ChunkSummary
+
+
+class _SavedEpisodeSummary(BaseModel):
+    key: str
+    summary: EpisodeSummary
+
+
+_SavedT = TypeVar("_SavedT", bound=BaseModel)
+
+
+def _read_saved(path: Path, model: type[_SavedT]) -> _SavedT | None:
+    try:
+        return model.model_validate_json(read_regular_utf8(path, max_bytes=_MAX_CHECKPOINT_BYTES))
+    except FileNotFoundError:
+        return None
+    except ValueError:
+        raise DraftCheckpointError(f"Invalid draft checkpoint at {path}. {_START_FRESH}") from None
+
+
 @dataclass(frozen=True)
 class DraftCheckpoint:
     directory: Path
     config: str
 
     def start_fresh(self) -> None:
-        marker = self.directory / "pending"
+        marker = self.directory / _MARKER
         marker.unlink(missing_ok=True)
+        self.clear()
+        atomic_write_text(marker, "pending\n")
+
+    def clear(self) -> None:
         for asset in AssetKind:
             (self.directory / f"{asset.value}.json").unlink(missing_ok=True)
-        atomic_write_text(marker, "pending\n")
+        for path in [self._episode_path, *self.directory.glob("chunk_*.json")]:
+            path.unlink(missing_ok=True)
 
     def key(self, *inputs: object) -> str:
         data = json.dumps([1, self.config, *inputs], ensure_ascii=False)
@@ -46,14 +81,8 @@ class DraftCheckpoint:
 
     def load(self, asset: AssetKind, key: str, count: int) -> list[Candidate] | None:
         path = self.directory / f"{asset.value}.json"
-        try:
-            # One runner response fits 8 MiB; allow room for generated metadata.
-            saved = _AssetSet.model_validate_json(read_regular_utf8(path, max_bytes=16 * 1024 * 1024))
-        except FileNotFoundError:
-            return None
-        except ValueError:
-            raise DraftCheckpointError(f"Invalid draft checkpoint at {path}. Start a fresh draft.") from None
-        if saved.key != key:
+        saved = _read_saved(path, _AssetSet)
+        if saved is None or saved.key != key:
             return None
         candidates = saved.candidates
         if asset.value in TAG_ASSET_IDS:
@@ -69,17 +98,49 @@ class DraftCheckpoint:
             or len({c.candidate_id for c in candidates}) != len(candidates)
             or any(c.asset_id != asset for c in candidates)
         ):
-            raise DraftCheckpointError(f"Incomplete draft checkpoint at {path}. Start a fresh draft.")
+            raise DraftCheckpointError(f"Incomplete draft checkpoint at {path}. {_START_FRESH}")
         return candidates
 
     def save(self, asset: AssetKind, key: str, candidates: list[Candidate]) -> None:
         saved = _AssetSet(key=key, candidates=candidates)
         atomic_write_text(self.directory / f"{asset.value}.json", saved.model_dump_json())
 
+    def _chunk_path(self, chunk_id: int) -> Path:
+        return self.directory / f"chunk_{chunk_id:04d}.json"
+
+    def load_chunk_summary(self, chunk_id: int, key: str) -> ChunkSummary | None:
+        saved = _read_saved(self._chunk_path(chunk_id), _SavedChunkSummary)
+        if saved is None or saved.key != key or saved.summary.chunk_id != chunk_id:
+            return None
+        return saved.summary
+
+    def save_chunk_summary(self, key: str, summary: ChunkSummary) -> None:
+        saved = _SavedChunkSummary(key=key, summary=summary)
+        atomic_write_text(self._chunk_path(summary.chunk_id), saved.model_dump_json())
+
+    @property
+    def _episode_path(self) -> Path:
+        return self.directory / "episode_summary.json"
+
+    def load_episode_summary(self, key: str) -> EpisodeSummary | None:
+        saved = _read_saved(self._episode_path, _SavedEpisodeSummary)
+        return saved.summary if saved is not None and saved.key == key else None
+
+    def save_episode_summary(self, key: str, summary: EpisodeSummary) -> None:
+        saved = _SavedEpisodeSummary(key=key, summary=summary)
+        atomic_write_text(self._episode_path, saved.model_dump_json())
+
+    def discard_episode_summary(self) -> None:
+        self._episode_path.unlink(missing_ok=True)
+
+
+def has_interrupted_draft(workspace: Path) -> bool:
+    return (workspace / _DIRECTORY / _MARKER).is_file()
+
 
 @contextmanager
 def draft_checkpoint(workspace: Path, *, config: str, resume: bool) -> Iterator[DraftCheckpoint]:
-    directory = workspace / ".draft-candidates"
+    directory = workspace / _DIRECTORY
     if resume and not directory.exists():
         raise DraftCheckpointError("No interrupted candidate generation. Run draft without --resume.")
     directory.mkdir(mode=0o700, exist_ok=True)
@@ -89,12 +150,12 @@ def draft_checkpoint(workspace: Path, *, config: str, resume: bool) -> Iterator[
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             raise DraftCheckpointError("Candidate generation is already running for this workspace.") from None
-        marker = directory / "pending"
+        marker = directory / _MARKER
         if resume and not marker.is_file():
             raise DraftCheckpointError("No interrupted candidate generation. Run draft without --resume.")
-        yield DraftCheckpoint(directory, config)
+        checkpoint = DraftCheckpoint(directory, config)
+        yield checkpoint
         marker.unlink()
-        for asset in AssetKind:
-            (directory / f"{asset.value}.json").unlink(missing_ok=True)
+        checkpoint.clear()
     finally:
         os.close(fd)

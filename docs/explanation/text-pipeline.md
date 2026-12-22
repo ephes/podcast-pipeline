@@ -270,6 +270,10 @@ then written to a unique sibling temporary file, flushed/synced and atomically r
 flush, sync, replacement and catchable interruption failures before replacement keep the previous
 chunk cache bytes intact and remove the temporary file. Retry can regenerate that chunk; a surviving
 chunk alone still does not certify a complete episode summary generation.
+While `podcast draft` runs, `.draft-candidates/` holds each finished chunk summary and the episode summary with a digest of
+its prompt and the drafter command. `podcast draft --resume` reuses only entries with a matching digest, so a changed
+chunk, host list, prompt or drafter command is summarized again. A complete published episode summary is reused without
+this check; `--resume --transcript FILE` clears it first, so that the digests decide.
 
 These are local recovery boundaries, not multi-file atomic transactions or cross-process draft scheduling.
 If process death between directory renames leaves `transcript/chunks` absent, discovery and writers

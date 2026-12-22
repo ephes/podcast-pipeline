@@ -197,6 +197,7 @@ def run_llm_pipeline(
                 runner=runner,
                 renderer=renderer,
                 hosts=hosts,
+                checkpoint=checkpoint,
             )
 
         # Generate candidates

@@ -195,7 +195,7 @@ def draft(
         typer.Option(help="Run draft without any external LLM calls (stub backend)."),
     ] = False,
     resume: Annotated[
-        bool, typer.Option("--resume", help="Reuse completed asset sets from an interrupted LLM draft.")
+        bool, typer.Option("--resume", help="Reuse the finished parts of an interrupted LLM draft.")
     ] = False,
     episode_id: Annotated[
         str,

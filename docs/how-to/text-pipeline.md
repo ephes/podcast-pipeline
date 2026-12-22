@@ -33,6 +33,7 @@ Notes:
 - A replacement transcript is copied completely before anything is removed, so an unreadable source or a failed copy
   leaves the current transcript, chunks and summaries untouched. Passing the workspace's own
   `transcript/transcript.txt` is a no-op. See the episode workflow tutorial for the exact ordering.
+- If the draft stops, repeat the command with `--resume` added. It keeps finished summaries and asset sets.
 
 For a deterministic local smoke test, add `--dry-run`. The dry-run workspace must not already exist.
 

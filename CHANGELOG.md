@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- `podcast draft --resume` keeps the finished chunk summaries of a draft that stopped during summarization. It asked
+  the model for all of them again.
+
+- Repeating an interrupted `podcast draft --transcript` command with `--resume` added keeps the finished summaries if
+  their text, prompt, hosts and drafter command are unchanged. It deleted them and started all model calls over.
+  Without `--resume`, `--transcript` still summarizes the transcript again.
+
+- "Run Full Draft" in the dashboard continues a draft that stopped early instead of starting all texts over. To start
+  over on purpose, run `podcast draft` without `--resume`.
+
 - An agent or transcriber that is stopped early (time limit, output limit, Ctrl-C) gets SIGTERM and up to five seconds
   to clean up before SIGKILL. Before, `transcribe` could not stop its Whisper process, which kept running unnoticed.
   This needs a podcast-transcript version that handles SIGTERM.

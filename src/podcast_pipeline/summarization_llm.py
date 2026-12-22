@@ -9,6 +9,7 @@ import typer
 
 from podcast_pipeline.domain.intermediate_formats import ChunkSummary, EpisodeSummary
 from podcast_pipeline.domain.models import ProvenanceRef
+from podcast_pipeline.draft_checkpoint import DraftCheckpoint
 from podcast_pipeline.drafter_runner import DrafterRunner
 from podcast_pipeline.file_inputs import FileGenerationChanged, read_regular_utf8, sha256_regular_file
 from podcast_pipeline.prompting import (
@@ -107,6 +108,7 @@ def _summarize_chunks(
     hosts: Sequence[str] | None,
     files: dict[str, str],
     source_changed: Callable[[], bool],
+    checkpoint: DraftCheckpoint | None,
 ) -> Iterator[ChunkSummary]:
     _admit_hosts(hosts)
 
@@ -133,6 +135,13 @@ def _summarize_chunks(
             hosts=hosts,
         )
         _text_bytes(prompt.text)
+        if checkpoint is not None:
+            key = checkpoint.key("chunk_summary", chunk_id, prompt.text)
+            saved = checkpoint.load_chunk_summary(chunk_id, key)
+            if saved is not None:
+                _echo_progress(f"  Reusing the saved summary of chunk {chunk_id}")
+                yield saved
+                continue
         _echo_progress(f"  Summarizing chunk {chunk_id}...")
         payload = runner.run(prompt.text)
 
@@ -147,6 +156,8 @@ def _summarize_chunks(
         if summary.chunk_id != chunk_id:
             raise SummarizerAnswerError(f"Chunk summary identity does not match requested chunk {chunk_id}")
 
+        if checkpoint is not None:
+            checkpoint.save_chunk_summary(key, summary)
         yield summary
 
 
@@ -156,6 +167,7 @@ def reduce_chunk_summaries_to_episode_summary_llm(
     runner: DrafterRunner,
     renderer: PromptRenderer,
     hosts: Sequence[str] | None = None,
+    checkpoint: DraftCheckpoint | None = None,
 ) -> EpisodeSummary:
     """Reduce all chunk summaries into a single episode summary via LLM."""
     _admit_hosts(hosts)
@@ -167,6 +179,12 @@ def reduce_chunk_summaries_to_episode_summary_llm(
         hosts=hosts,
     )
     _text_bytes(prompt.text)
+    if checkpoint is not None:
+        key = checkpoint.key("episode_summary", prompt.text)
+        saved = checkpoint.load_episode_summary(key)
+        if saved is not None:
+            _echo_progress("  Reusing the saved episode summary")
+            return saved
     _echo_progress("  Generating episode summary...")
     payload = runner.run(prompt.text)
 
@@ -176,7 +194,10 @@ def reduce_chunk_summaries_to_episode_summary_llm(
         [ProvenanceRef(kind="llm_summarizer", ref="episode_v1").model_dump(mode="json")],
     )
 
-    return EpisodeSummary.model_validate(payload)
+    summary = EpisodeSummary.model_validate(payload)
+    if checkpoint is not None:
+        checkpoint.save_episode_summary(key, summary)
+    return summary
 
 
 def run_llm_summarization(
@@ -186,10 +207,12 @@ def run_llm_summarization(
     runner: DrafterRunner,
     renderer: PromptRenderer,
     hosts: Sequence[str] | None = None,
+    checkpoint: DraftCheckpoint | None = None,
 ) -> EpisodeSummary:
     """Run the full LLM summarization pipeline: chunk summaries → episode summary.
 
-    Writes all artifacts to the workspace and returns the episode summary.
+    Writes all artifacts to the workspace and returns the episode summary. With a *checkpoint*, each
+    finished summary is kept there, so that a resumed draft does not ask the model for it again.
     """
     _check_unique_ids(chunk_ids)
     store = EpisodeWorkspaceStore(layout.root)
@@ -209,13 +232,16 @@ def run_llm_summarization(
         except (OSError, ValueError):
             return True
 
-    chunk_summaries = list(_summarize_chunks(layout, chunk_ids, runner, renderer, hosts, files, source_changed))
+    chunk_summaries = list(
+        _summarize_chunks(layout, chunk_ids, runner, renderer, hosts, files, source_changed, checkpoint)
+    )
 
     episode_summary = reduce_chunk_summaries_to_episode_summary_llm(
         chunk_summaries=chunk_summaries,
         runner=runner,
         renderer=renderer,
         hosts=hosts,
+        checkpoint=checkpoint,
     )
 
     try:
@@ -223,6 +249,8 @@ def run_llm_summarization(
             layout=layout, episode_summary=episode_summary, chunks_sha256=digest
         )
     except ValueError as exc:
+        if checkpoint is not None:
+            checkpoint.discard_episode_summary()  # A retry must be able to get a usable answer.
         raise SummarizerAnswerError(str(exc)) from exc
     chunk_paths = [layout.chunk_summary_json_path(item.chunk_id) for item in chunk_summaries]
     with store.publication_lock():

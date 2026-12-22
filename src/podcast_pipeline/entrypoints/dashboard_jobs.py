@@ -179,11 +179,18 @@ def run_refine_job(ctx: DashboardContext, job: BackgroundJob, request: RefineReq
 
 def run_draft_job(ctx: DashboardContext, job: BackgroundJob, candidates_count: int, timeout: float | None) -> None:
     with _reports_failure(ctx, job):
+        from podcast_pipeline.draft_checkpoint import has_interrupted_draft
         from podcast_pipeline.entrypoints.draft_pipeline import run_llm_pipeline
         from podcast_pipeline.transcript_chunker import ChunkerConfig
 
         with _captured_progress(ctx, job):
+            resume = has_interrupted_draft(ctx.workspace)
+            if resume:
+                typer.echo(
+                    "Continuing the interrupted draft. To start over, run podcast draft without --resume.", err=True
+                )
             run_llm_pipeline(
+                resume=resume,
                 store=ctx.store,
                 candidates_per_asset=candidates_count,
                 chunker_config=ChunkerConfig(),

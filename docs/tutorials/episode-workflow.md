@@ -102,11 +102,18 @@ If an LLM draft stops, retry with the same candidate count, for example:
 podcast draft --workspace ./workspaces/ep_068 --candidates 3 --resume
 ```
 
-The workspace keeps validated sets in `.draft-candidates/` until publication finishes. The picker receives
-candidates after all asset types have returned complete sets. A retry reuses each matching rendered prompt,
-count and drafter command (command, arguments and kind). A different `--timeout` keeps completed sets. Changes to tag filters also regenerate the
+The workspace keeps finished summaries and validated sets in `.draft-candidates/` until publication finishes.
+The summaries appear in `summaries/` once the episode summary is complete. The picker receives
+candidates after all asset types have returned complete sets. A retry reuses each summary and set whose rendered prompt,
+count and drafter command (command, arguments and kind) match. A different `--timeout` keeps completed work. The retry may repeat
+`--transcript`; parts whose text is unchanged are reused. Changes to tag filters also regenerate the
 affected tag sets. Retrying interrupted publication preserves candidate IDs and existing manual selections.
-Omit `--resume` to discard pending work and generate a fresh set for every asset.
+Omit `--resume` to discard pending work and generate a fresh set for every asset. A complete episode summary is still
+reused; to summarize the same transcript again, add `--transcript` without `--resume`, delete `summaries/`, or use
+**Summarize Only** in the dashboard.
+
+**Run Full Draft** in the dashboard continues a draft that stopped early, like `--resume`. After a finished draft it
+generates a fresh set. To discard pending work, run `podcast draft` without `--resume`.
 
 The `--host` flag is repeatable and persists host names to `episode.yaml`. On subsequent runs without `--host`, the
 stored names are reused automatically. Host names are injected into all LLM prompts (summarization and candidate

@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import json
 from pathlib import Path
+from typing import Any
 
 import pytest
 from typer.testing import CliRunner
@@ -76,8 +78,6 @@ def test_cli_draft_dry_run_writes_pipeline_artifacts(tmp_path: Path, count: int)
 def test_dry_draft_uses_chapters_validated_before_summarization(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from typing import Any
-
     from podcast_pipeline.entrypoints import draft_pipeline
 
     workspace = tmp_path / "workspace"
@@ -349,8 +349,6 @@ def test_cli_review_reports_oversized_context_without_traceback(
 
 @pytest.mark.parametrize("change", ["none", "timeout", "prompt", "drafter", "count", "fresh"])
 def test_resume_interrupted_asset_draft(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, change: str) -> None:
-    from typing import Any
-
     from podcast_pipeline import asset_candidates_llm, drafter_runner
     from podcast_pipeline.domain.models import Candidate, EpisodeWorkspace
     from podcast_pipeline.pick_core import save_custom_selection
@@ -457,3 +455,219 @@ def test_resume_without_pending_draft_leaves_inputs_intact(tmp_path: Path, exist
         assert (workspace / "episode.yaml").read_text() == yaml_text
     else:
         assert not workspace.exists()
+
+
+class _CountingDrafter:
+    """Answers every prompt, records which step asked, and fails at one of them."""
+
+    def __init__(self) -> None:
+        from tests.test_draft_pipeline import _FakeRunner
+
+        self.fake = _FakeRunner()
+        self.steps: list[str] = []
+        self.fail_at = ""
+
+    def run(self, prompt: str) -> dict[str, Any]:
+        response = self.fake.run(prompt)
+        if "candidates" in response:
+            step = str(response["candidates"][0]["asset_id"])
+        elif "bullets" in response:
+            step = "chunk " + prompt.split("Chunk id: ", 1)[1].split("\n", 1)[0]
+        else:
+            step = "episode"
+        self.steps.append(step)
+        if step == self.fail_at:
+            raise AgentRunnerError("late failure")
+        # Like a real model, never word an answer the same way twice.
+        if "summary_markdown" in response:
+            response["summary_markdown"] += f"Answer {self.fake.call_count}"
+        return response
+
+    def take_steps(self) -> list[str]:
+        steps, self.steps = self.steps, []
+        return steps
+
+
+_ASSETS = [kind.value for kind in AssetKind]
+
+
+@pytest.fixture
+def drafter(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> _CountingDrafter:
+    from podcast_pipeline import drafter_runner
+
+    config = tmp_path / "config.yaml"
+    config.write_text("agents: {drafter: {command: fake}}")
+    monkeypatch.setenv("PODCAST_PIPELINE_CONFIG", str(config))
+    fake = _CountingDrafter()
+    monkeypatch.setattr(drafter_runner.DrafterCliRunner, "run", lambda self, prompt: fake.run(prompt))
+    return fake
+
+
+def _draft(workspace: Path, *args: str) -> tuple[int, str]:
+    result = CliRunner().invoke(app, ["draft", "--workspace", str(workspace), "-n", "1", *args])
+    assert result.exception is None or isinstance(result.exception, SystemExit), result.exception
+    return result.exit_code, result.output
+
+
+def _write_long_transcript(path: Path, *, last: str = "Ende.") -> Path:
+    path.write_text(" ".join(f"wort{i}." for i in range(3000)) + f" {last}\n")  # three chunks
+    return path
+
+
+@pytest.mark.parametrize("change", ["none", "transcript", "drafter", "prompt", "fresh"])
+def test_resume_keeps_finished_chunk_summaries(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, drafter: _CountingDrafter, change: str
+) -> None:
+    from dataclasses import replace
+
+    from podcast_pipeline import summarization_llm
+
+    workspace = tmp_path / "workspace"
+    transcript = _write_long_transcript(tmp_path / "transcript.txt")
+    chunks = ["chunk 1", "chunk 2", "chunk 3"]
+    drafter.fail_at = "episode"
+    code, output = _draft(workspace, "--transcript", str(transcript))
+    assert code == 1 and "late failure" in output
+    assert drafter.take_steps() == [*chunks, "episode"]
+    # Nothing is published before the episode summary is complete.
+    assert not (workspace / "summaries").exists()
+
+    drafter.fail_at = ""
+    retry = ["--resume"]
+    expected: list[str] = []
+    if change == "transcript":
+        _write_long_transcript(transcript, last="Ein anderes Ende.")
+        retry += ["--transcript", str(transcript)]
+        expected = ["chunk 3"]
+    elif change == "drafter":
+        (tmp_path / "config.yaml").write_text("agents: {drafter: {command: fake, args: [--model, other]}}")
+        expected = chunks
+    elif change == "prompt":
+        render = summarization_llm.render_chunk_summary_prompt
+
+        def changed(**kwargs: Any) -> Any:
+            prompt = render(**kwargs)
+            return replace(prompt, text=prompt.text + "\nChanged instructions")
+
+        monkeypatch.setattr(summarization_llm, "render_chunk_summary_prompt", changed)
+        expected = chunks
+    elif change == "fresh":
+        retry = []
+        expected = chunks
+    code, output = _draft(workspace, *retry)
+    assert code == 0, output
+    assert drafter.take_steps() == [*expected, "episode", *_ASSETS]
+    assert len(list((workspace / "summaries" / "chunks").glob("*.json"))) == 3
+    assert not list((workspace / ".draft-candidates").iterdir())
+
+
+@pytest.mark.parametrize("damage", ["invalid", "other-key", "other-id"])
+def test_unusable_saved_chunk_summary_is_never_published(
+    tmp_path: Path, drafter: _CountingDrafter, damage: str
+) -> None:
+    workspace = tmp_path / "workspace"
+    drafter.fail_at = "episode"
+    _draft(workspace, "--transcript", str(_write_long_transcript(tmp_path / "transcript.txt")))
+    drafter.take_steps()
+    drafter.fail_at = ""
+    saved = workspace / ".draft-candidates" / "chunk_0002.json"
+    if damage == "invalid":
+        saved.write_text("{")
+        code, output = _draft(workspace, "--resume")
+        assert code == 1 and "without --resume" in " ".join(output.split())
+        assert not drafter.take_steps()
+        code, output = _draft(workspace)
+        assert drafter.take_steps()[:3] == ["chunk 1", "chunk 2", "chunk 3"]
+    else:
+        data = json.loads((workspace / ".draft-candidates" / "chunk_0001.json").read_text())
+        if damage == "other-id":
+            data["key"] = json.loads(saved.read_text())["key"]
+        saved.write_text(json.dumps(data))
+        code, output = _draft(workspace, "--resume")
+        assert drafter.take_steps()[:2] == ["chunk 2", "episode"]
+    assert code == 0, output
+
+
+@pytest.mark.parametrize("change", ["none", "copy", "text", "hosts", "drafter", "restart"])
+def test_resume_with_the_same_transcript_keeps_the_summary(
+    tmp_path: Path, drafter: _CountingDrafter, change: str
+) -> None:
+    workspace = tmp_path / "workspace"
+    transcript = _write_long_transcript(tmp_path / "transcript.txt")
+    drafter.fail_at = _ASSETS[-1]
+    assert _draft(workspace, "--transcript", str(transcript))[0] == 1
+    drafter.take_steps()
+    drafter.fail_at = ""
+
+    summary = workspace / "summaries" / "episode" / "episode_summary.json"
+    before = summary.read_bytes()
+    everything = ["chunk 1", "chunk 2", "chunk 3", "episode", *_ASSETS]
+    expected = [_ASSETS[-1]]
+    if change == "copy":
+        transcript = transcript.rename(tmp_path / "other-name.txt")
+    elif change == "text":
+        _write_long_transcript(transcript, last="Ein anderes Ende.")
+        expected = ["chunk 3", "episode", *_ASSETS]
+    elif change == "drafter":
+        (tmp_path / "config.yaml").write_text("agents: {drafter: {command: fake, args: [--model, other]}}")
+        expected = everything
+    elif change != "none":
+        expected = everything
+    args = {"restart": [], "hosts": ["--resume", "--host", "New Host"]}.get(change, ["--resume"])
+    code, output = _draft(workspace, "--transcript", str(transcript), *args)
+    assert code == 0, output
+    assert drafter.take_steps() == expected
+    assert (summary.read_bytes() == before) == (change in ("none", "copy"))
+    assert (workspace / "transcript" / "transcript.txt").read_text() == transcript.read_text()
+
+
+def test_dashboard_draft_continues_after_a_failure(tmp_path: Path, drafter: _CountingDrafter) -> None:
+    from podcast_pipeline.dashboard_context import BackgroundJob, DashboardContext
+    from podcast_pipeline.entrypoints import dashboard_jobs
+
+    workspace = tmp_path / "workspace"
+    (workspace / "transcript").mkdir(parents=True)
+    (workspace / "episode.yaml").write_text("episode_id: ep\n")
+    _write_long_transcript(workspace / "transcript" / "transcript.txt")
+    ctx = DashboardContext(workspace=workspace)
+
+    def click() -> BackgroundJob:
+        job = ctx.create_job("draft")
+        with dashboard_jobs.serve_stderr():
+            dashboard_jobs.job_worker(dashboard_jobs.run_draft_job)(ctx, job, 1, None)
+        return job
+
+    drafter.fail_at = _ASSETS[-1]
+    assert click().error == "late failure"
+    assert drafter.take_steps() == ["chunk 1", "chunk 2", "chunk 3", "episode", *_ASSETS]
+
+    drafter.fail_at = ""
+    job = click()
+    assert job.status == "completed", job.error
+    assert "without --resume" in job.progress[0].text
+    assert drafter.take_steps() == [_ASSETS[-1]]
+
+    # After a finished draft, the button asks for a new set of candidates.
+    job = click()
+    assert job.status == "completed", job.error
+    assert "without --resume" not in job.progress[0].text
+    assert drafter.take_steps() == _ASSETS
+
+
+def test_unusable_episode_summary_is_asked_for_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, drafter: _CountingDrafter
+) -> None:
+    from podcast_pipeline import summarization_llm
+
+    def too_large(**_kwargs: Any) -> None:
+        raise ValueError("summary too large")
+
+    workspace = tmp_path / "workspace"
+    with monkeypatch.context() as patch:
+        patch.setattr(summarization_llm, "episode_summary_artifact_files", too_large)
+        code, output = _draft(workspace, "--transcript", str(_write_long_transcript(tmp_path / "transcript.txt")))
+    assert code == 1 and "summary too large" in output
+    drafter.take_steps()
+    code, output = _draft(workspace, "--resume")
+    assert code == 0, output
+    assert drafter.take_steps() == ["episode", *_ASSETS]
