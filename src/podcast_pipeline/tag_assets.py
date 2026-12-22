@@ -251,14 +251,15 @@ def tag_few_shots(
             usable.append((record, tags))
     if not usable:
         return ()
-    tags_by_id = {record.example_id: tags for record, tags in usable}
+    # Records can share an example ID; the selection keeps one of them, so match by the whole record.
+    tags_by_record = dict(usable)
     selected = select_few_shot_records(
         examples=[record for record, _ in usable],
         topics=topics,
         limit=settings.examples_limit,
     )
     return tuple(
-        FewShotExample(input_text=record.input_text, output_text=render_tags(asset_id, tags_by_id[record.example_id]))
+        FewShotExample(input_text=record.input_text, output_text=render_tags(asset_id, tags_by_record[record]))
         for record in selected
     )
 

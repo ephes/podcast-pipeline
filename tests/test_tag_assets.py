@@ -178,6 +178,15 @@ def test_tag_few_shots_selects_by_topic_and_renders_filtered_tags() -> None:
     assert shots[0].output_text == "- data science\n- pandas\n- polars"
 
 
+def test_tag_few_shot_keeps_its_own_tags_when_ids_repeat() -> None:
+    records = tuple(
+        FewShotExampleRecord(example_id="ep_1", input_text=f"Title: {name}", output_text="", tags=(name,))
+        for name in ("django", "polars")
+    )
+    shots = tag_few_shots("cms_tags", settings=TagSettings(examples=records), topics=[])
+    assert [(shot.input_text, shot.output_text) for shot in shots] == [("Title: django", "- django")]
+
+
 def test_tag_few_shots_skips_non_tag_assets_and_missing_examples() -> None:
     assert tag_few_shots("description", settings=TagSettings(examples=_records()), topics=[]) == ()
     assert tag_few_shots("cms_tags", settings=TagSettings(), topics=[]) == ()

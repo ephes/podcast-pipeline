@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- A tag example keeps its own tags when another record in the corpus has the same ID. The prompt paired the first
+  record's text with the last record's tags.
+
 - `podcast ingest` keeps longer numbers in track names together. `Interview 2024.wav` became `interview_2_24` with the
   label "Interview 2 24"; it is now `interview_2024`. Tracks already in `episode.yaml` keep their ID and label.
 
