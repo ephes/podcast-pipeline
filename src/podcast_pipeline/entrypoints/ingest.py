@@ -15,7 +15,7 @@ from podcast_pipeline.workspace_store import EpisodeWorkspaceStore, WorkspaceSto
 
 _TRACK_ID_RE = re.compile(r"^[a-z][a-z0-9_]*$")
 _TRACK_ID_CLEAN_RE = re.compile(r"[^a-z0-9]+")
-_TRACK_PERSON_NUMBER_RE = re.compile(r"^(?P<name>.+?)[\s._-]*[\[(]?(?P<number>\d{1,3})[\])]?$")
+_TRACK_PERSON_NUMBER_RE = re.compile(r"^(?P<name>.+?)[\s._-]*[\[(]?(?<!\d)(?P<number>\d{1,3})[\])]?$")
 _TRACK_LABEL_CLEAN_RE = re.compile(r"[\s._-]+")
 
 

@@ -16,6 +16,8 @@ from podcast_pipeline.entrypoints import ingest
         ("Ada(4)", "ada_04", "Ada 4"),
         ("Ada [5]", "ada_05", "Ada 5"),
         ("Ada.Babbage-6", "ada_babbage_06", "Ada Babbage 6"),
+        ("Interview 2024", "interview_2024", "Interview 2024"),
+        ("02-Ada-241222_1900", "track_02_ada_241222_1900", "02 Ada 241222 1900"),
     ],
 )
 def test_track_name_heuristics_person_number(

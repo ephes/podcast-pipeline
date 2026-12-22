@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `podcast ingest` keeps longer numbers in track names together. `Interview 2024.wav` became `interview_2_24` with the
+  label "Interview 2 24"; it is now `interview_2024`. Tracks already in `episode.yaml` keep their ID and label.
+
 - `podcast review` and `podcast draft` name the reason when an agent fails or answers in the wrong format.
   They printed a long traceback, for example when an agent CLI was not logged in or returned too few candidates.
 
