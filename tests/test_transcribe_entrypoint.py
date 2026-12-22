@@ -1152,6 +1152,28 @@ def test_podcast_transcript_candidates_skip_dot_segment_legacy_stem(tmp_path: Pa
     assert transcribe._podcast_transcript_plaintext_candidates(cache_dir, audio) == ([], [])
 
 
+@pytest.mark.parametrize(
+    ("stdout", "stderr", "reason"),
+    [
+        ("Error during transcription: model missing", "", "Error during transcription: model missing"),
+        ("Error during transcription: model missing", " \n", "Error during transcription: model missing"),
+        ("progress", "wrong option", "wrong option"),
+        ("x" * 5000 + "END\n", "", "x" * 4093 + "END"),
+        ("", "", ""),
+    ],
+    ids=["stdout", "blank-stderr", "stderr", "long-stdout", "silent"],
+)
+def test_failed_transcriber_names_the_reason(tmp_path: Path, stdout: str, stderr: str, reason: str) -> None:
+    import sys
+
+    script = "import sys; sys.stdout.write(sys.argv[1]); sys.stderr.write(sys.argv[2]); sys.exit(1)"
+    with pytest.raises(typer.BadParameter) as caught:
+        transcribe._run_transcriber(
+            command=sys.executable, args=["-c", script, stdout, stderr], cwd=tmp_path, timeout_seconds=10
+        )
+    assert str(caught.value) == f"Transcribe command failed with exit code 1. {reason}".rstrip()
+
+
 def test_run_transcriber_tolerates_non_utf8_progress_output(tmp_path: Path) -> None:
     import sys
 

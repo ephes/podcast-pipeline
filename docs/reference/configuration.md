@@ -554,6 +554,8 @@ On Darwin, an EPERM group signal is accepted only when waitid confirms exit and 
 the reserved leader is the sole member.
 Successful agent stdout must be exact UTF-8. On nonzero exit the agent error reports the code without raw stdout or stderr.
 Transcriber stdout is not protocol output: it is still byte-bounded but decoded with replacement and ignored.
+If the transcriber fails without writing to stderr, the error shows the end of its stdout, because podcast-transcript
+reports errors there.
 
 Agent protocol stdout must contain exactly one JSON object, optionally wrapped in a complete
 ```` ```json ```` code block with no surrounding prose. Multiple results, duplicate members at any depth,

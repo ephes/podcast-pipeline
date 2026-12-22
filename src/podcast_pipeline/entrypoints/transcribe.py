@@ -416,7 +416,9 @@ def _run_transcriber(
         ) from exc
 
     if result.returncode != 0:
-        detail = (result.stderr or "")[-CLI_DIAGNOSTIC_LIMIT:].strip()
+        # podcast-transcript reports its errors on stdout.
+        output = (result.stderr or "").strip() or (result.stdout or "").strip()
+        detail = output[-CLI_DIAGNOSTIC_LIMIT:].strip()
         if detail:
             detail = f" {detail}"
         raise typer.BadParameter(f"Transcribe command failed with exit code {result.returncode}.{detail}")

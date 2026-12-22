@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- When `transcribe` fails, `podcast transcribe` and the dashboard name the reason, for example a missing model or a
+  locked episode. podcast-transcript reports it on stdout, which was dropped.
+
 - `podcast draft --resume` keeps the finished chunk summaries of a draft that stopped during summarization. It asked
   the model for all of them again.
 
