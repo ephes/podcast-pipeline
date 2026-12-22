@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import signal
 import subprocess
 import sys
 import time
@@ -295,3 +296,92 @@ def test_feeder_close_failure_is_reported_and_settled() -> None:
     cli_process._feed_cli_pipe(cast(BinaryIO, BrokenClose()), b"", failures, done)
     assert done.is_set()
     assert len(failures) == 1 and "stdin close" in str(failures[0])
+
+
+_CLEANUP_ON_SIGTERM = """
+import pathlib, signal, sys, time
+def stop(*_):
+    time.sleep(0.2)
+    pathlib.Path(sys.argv[1]).touch()
+    sys.exit(143)
+signal.signal(signal.SIGTERM, stop)
+pathlib.Path(sys.argv[2]).touch()
+time.sleep(30)
+"""
+
+
+@pytest.mark.parametrize("wrapped", [False, True])
+@pytest.mark.parametrize("reason", ["timeout", "interrupt"])
+def test_stopped_cli_may_clean_up_before_it_is_killed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, wrapped: bool, reason: str
+) -> None:
+    """Whisper runs in a session of its own, so only the transcriber can stop it."""
+    cleaned, ready = tmp_path / "cleaned", tmp_path / "ready"
+    command = [sys.executable, "-c", _CLEANUP_ON_SIGTERM, str(cleaned), str(ready)]
+    if wrapped:
+        # The wrapper dies at once; the tool behind it still gets its time.
+        command = [sys.executable, "-c", "import subprocess, sys; subprocess.run(sys.argv[1:])", *command]
+
+    def stop_once_ready(*args: Any) -> None:
+        deadline = time.monotonic() + 10
+        while not ready.exists():
+            assert time.monotonic() < deadline
+            time.sleep(0.01)
+        raise KeyboardInterrupt if reason == "interrupt" else subprocess.TimeoutExpired(command, 1)
+
+    monkeypatch.setattr(cli_process, "_wait_for_cli", stop_once_ready)
+    with pytest.raises((KeyboardInterrupt, subprocess.TimeoutExpired)) as caught:
+        cli_process.run_cli_process(command, input="", cwd=None, timeout=1)
+    assert cleaned.exists()
+    assert not getattr(caught.value, "__notes__", [])
+
+
+@pytest.mark.parametrize("second_interrupt", [False, True])
+def test_cli_ignoring_sigterm_is_killed_after_the_grace_period(
+    monkeypatch: pytest.MonkeyPatch, second_interrupt: bool
+) -> None:
+    monkeypatch.setattr(cli_process, "CLI_TERMINATE_SECONDS", 30.0 if second_interrupt else 0.3)
+    signals: list[int] = []
+    real_killpg = os.killpg
+
+    def record(pid: int, sig: int) -> None:
+        signals.append(sig)
+        real_killpg(pid, sig)
+        if second_interrupt and sig == signal.SIGTERM:
+            raise KeyboardInterrupt
+
+    monkeypatch.setattr(cli_process.os, "killpg", record)
+    script = "import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); time.sleep(30)"
+    started = time.monotonic()
+    with pytest.raises(subprocess.TimeoutExpired) as caught:
+        cli_process.run_cli_process([sys.executable, "-c", script], input="", cwd=None, timeout=1)
+    assert signals == [signal.SIGTERM, signal.SIGKILL]
+    assert time.monotonic() - started < 10
+    assert not getattr(caught.value, "__notes__", [])
+
+
+def test_finished_cli_is_not_asked_to_terminate(monkeypatch: pytest.MonkeyPatch) -> None:
+    signals: list[int] = []
+    real_killpg = os.killpg
+
+    def record(pid: int, sig: int) -> None:
+        signals.append(sig)
+        real_killpg(pid, sig)
+
+    monkeypatch.setattr(cli_process.os, "killpg", record)
+    assert run("print('{}')").returncode == 0
+    assert signals == [signal.SIGKILL]
+
+
+def test_tool_behind_a_wrapper_may_clean_up_after_too_much_output(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The reader hits the limit while the pipe is still open; that must not count as the end of the tool."""
+    monkeypatch.setattr(cli_process, "CLI_STDOUT_LIMIT", 4096)
+    cleaned = tmp_path / "cleaned"
+    tool = _CLEANUP_ON_SIGTERM.replace("time.sleep(30)", "print('x' * 1_000_000, flush=True); time.sleep(30)")
+    wrapper = "import subprocess, sys; subprocess.run(sys.argv[1:], stderr=subprocess.DEVNULL)"
+    command = [sys.executable, "-c", wrapper, sys.executable, "-c", tool, str(cleaned), str(tmp_path / "ready")]
+    with pytest.raises(cli_process.AgentRunnerError, match="stdout exceeded 4096 byte limit"):
+        cli_process.run_cli_process(command, input="", cwd=None, timeout=10)
+    assert cleaned.exists()

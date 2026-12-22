@@ -34,7 +34,7 @@ The project is split into small modules that map to pipeline stages:
 - `src/podcast_pipeline/agent_runners.py`: CLI agent runners and prompt rendering. `fake_agent_runners.py` replays
   scripted replies for the demo loop and tests.
 - `src/podcast_pipeline/cli_process.py`: runs one agent or transcriber process with bounded pipes, a deadline and
-  cleanup of its process group.
+  cleanup of its process group (SIGTERM first when it is stopped early, then SIGKILL).
 
 Typical production data flow:
 

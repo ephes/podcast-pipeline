@@ -22,6 +22,7 @@ CLI_STDERR_LIMIT = 1024 * 1024
 CLI_INPUT_LIMIT = 1024 * 1024
 CLI_DIAGNOSTIC_LIMIT = 4096
 CLI_CLEANUP_SECONDS = 1.0
+CLI_TERMINATE_SECONDS = 5.0
 _WAITID_REQUIRED = "CLI supervision requires os.waitid with WNOWAIT (Python 3.13+ on macOS)"
 
 
@@ -47,6 +48,9 @@ def run_cli_process(
     strict_stdout: bool = True,
 ) -> subprocess.CompletedProcess[str]:
     """Admit stdin, drain bounded pipes, and retire the owned group on every outcome.
+
+    A command stopped early (deadline, output limit, interrupt) gets SIGTERM and a few
+    seconds to clean up before SIGKILL.
 
     ``strict_stdout`` rejects malformed UTF-8 after a successful exit. Nonzero exits
     and callers that pass ``strict_stdout=False`` use replacement decoding.
@@ -103,7 +107,7 @@ def run_cli_process(
         raise
     finally:
         try:
-            _cleanup_cli(process, threads)
+            _cleanup_cli(process, threads, terminate=primary is not None)
         except BaseException:
             if primary is None:
                 raise AgentRunnerError("CLI cleanup uncertain; check owned processes before retrying") from None
@@ -118,8 +122,13 @@ def run_cli_process(
     return subprocess.CompletedProcess(command, process.returncode, stdout, buffers[1].decode(errors="replace"))
 
 
-def _cleanup_cli(process: subprocess.Popen[bytes], threads: list[threading.Thread]) -> None:
+def _cleanup_cli(process: subprocess.Popen[bytes], threads: list[threading.Thread], *, terminate: bool) -> None:
     uncertain = False
+    if terminate:
+        try:
+            _terminate_process_group(process, threads)
+        except BaseException:
+            pass  # A second Ctrl-C only shortens the wait: the caller already raises, and SIGKILL follows.
     try:
         _kill_process_group(process)
     except BaseException:
@@ -147,11 +156,13 @@ def _drain_cli_pipe(
 ) -> None:
     try:
         while chunk := pipe.read(65536):
+            if done.is_set():
+                continue
             if len(buffer) + len(chunk) > limit:
-                raise AgentRunnerError(f"CLI {label} exceeded {limit} byte limit")
+                failures.append(AgentRunnerError(f"CLI {label} exceeded {limit} byte limit"))
+                done.set()  # Discard the rest: the command must not block on it while it cleans up.
+                continue
             buffer.extend(chunk)
-    except AgentRunnerError as exc:
-        failures.append(exc)
     except BaseException:
         failures.append(AgentRunnerError(f"CLI {label} read failed"))
     finally:
@@ -210,13 +221,34 @@ def _wait_for_cli(
         time.sleep(min(0.01, remaining))
 
 
-def _kill_process_group(process: subprocess.Popen[bytes]) -> None:
+def _require_process_ownership(process: subprocess.Popen[bytes]) -> None:
     if process.returncode is not None:
         raise AgentRunnerError("CLI process ownership lost before retirement")
     try:
         _observe_cli_exit(process.pid)
     except ChildProcessError:
         raise AgentRunnerError("CLI process ownership lost before retirement") from None
+
+
+def _terminate_process_group(process: subprocess.Popen[bytes], threads: list[threading.Thread]) -> None:
+    """Send SIGTERM and wait briefly, so that a tool can stop children in process groups of their own.
+
+    The leader can be a wrapper that exits first. Open pipes show that a tool behind it is still busy.
+    """
+    _require_process_ownership(process)
+    try:
+        os.killpg(process.pid, signal.SIGTERM)
+    except OSError:
+        return
+    deadline = time.monotonic() + CLI_TERMINATE_SECONDS
+    while time.monotonic() < deadline:
+        if _observe_cli_exit(process.pid) is not None and not any(thread.is_alive() for thread in threads):
+            return
+        time.sleep(0.01)
+
+
+def _kill_process_group(process: subprocess.Popen[bytes]) -> None:
+    _require_process_ownership(process)
     uncertain = False
     try:
         os.killpg(process.pid, signal.SIGKILL)

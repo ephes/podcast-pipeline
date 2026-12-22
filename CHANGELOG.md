@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- An agent or transcriber that is stopped early (time limit, output limit, Ctrl-C) gets SIGTERM and up to five seconds
+  to clean up before SIGKILL. Before, `transcribe` could not stop its Whisper process, which kept running unnoticed.
+  This needs a podcast-transcript version that handles SIGTERM.
+
 - `podcast produce`, `cms-draft`, `cms-publish` and `review` report a broken `episode.yaml` with its place, for example
   a duplicate key. They printed a traceback.
 

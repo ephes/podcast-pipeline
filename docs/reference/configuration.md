@@ -50,7 +50,7 @@ Notes:
 ### Agent CLI timeout
 
 Each agent CLI call (drafter, creator and reviewer) runs with a per-call timeout. When the call exceeds it, the CLI
-and any processes it started (its process group) are killed and the step fails with
+and any processes it started (its process group) get SIGTERM, up to five seconds later SIGKILL, and the step fails with
 `<Role> CLI timed out after N s`; a dashboard job then ends as `failed` and the stage accepts a new request. The
 timeout is resolved in this order:
 
@@ -367,8 +367,9 @@ Cleanup failures log the retained path without masking the publication result or
 ### Subprocess output and transcription limits
 
 Agent and transcription commands have independent 8 MiB stdout and 1 MiB stderr byte ceilings.
-Overflow fails the step and kills/reaps the owned process group, as do timeout and interruption.
-Successful agent and transcription commands are retired the same way, so helpers left in their
+Overflow fails the step and stops the owned process group, as do timeout and interruption: the group gets SIGTERM and
+up to five seconds to clean up, then SIGKILL.
+After a command has finished, the rest of its group gets SIGKILL at once, so helpers left in their
 session/process group do not survive, and uncertain cleanup fails the step;
 transcription nonzero-exit diagnostics retain only the final 4096 characters. Agent errors omit raw stderr.
 Agent stdin must be completely delivered and fit 1 MiB of UTF-8. Successful agent stdout must be valid UTF-8.
@@ -541,7 +542,8 @@ with a line/category diagnostic before the agent starts. See `few-shot-dataset-j
 Agent calls require complete UTF-8 stdin delivery and retire the owned process group before reaping the leader, including successful calls.
 A wrapper must keep all helpers in its session/process group; detached sessions are outside this ownership boundary.
 
-Agent cleanup adds at most a one-second leader reap allowance and three 50 ms thread joins.
+Agent cleanup adds at most a one-second leader reap allowance and three 50 ms thread joins. A call that is stopped
+early (timeout, output limit, interrupt) first gets SIGTERM and up to five seconds to clean up.
 If pipe-thread setup fails after launch, cleanup still retires the child and closes its pipes.
 All pipe closes are attempted even after a signal/wait failure. If cleanup is uncertain, the original error retains
 priority and carries a fixed cleanup note. A call can only succeed if cleanup succeeds. Check owned processes before retrying.

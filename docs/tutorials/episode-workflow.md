@@ -807,8 +807,10 @@ backslash stays as written.
 ### Subprocess output and transcription limits
 
 Agent and transcription commands have independent 8 MiB stdout and 1 MiB stderr byte ceilings.
-Overflow fails the step and kills/reaps the owned process group, as do timeout and interruption.
-Successful agent and transcription commands are retired the same way, so helpers left in their
+Overflow fails the step and stops the owned process group, as do timeout and interruption: the group gets SIGTERM and
+up to five seconds to clean up, then SIGKILL. `transcribe` needs that time to stop its Whisper process, which runs in a
+process group of its own (with a podcast-transcript version that handles SIGTERM).
+After a command has finished, the rest of its group gets SIGKILL at once, so helpers left in their
 session/process group do not survive, and uncertain cleanup fails the step;
 transcription nonzero-exit diagnostics retain only the final 4096 characters. Agent errors omit raw stderr.
 Agent stdin must be completely delivered and fit 1 MiB of UTF-8. Successful agent stdout must be valid UTF-8.

@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import io
+import itertools
+import signal
 import subprocess
 import sys
 from pathlib import Path
@@ -75,15 +77,15 @@ def test_transcriber_deadline_kills_owned_group(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     process = StalledProcess(start_new_session=True)
-    killed: list[int] = []
+    signals: list[tuple[int, int]] = []
     monkeypatch.setattr(cli_process.subprocess, "Popen", lambda *a, **kw: process)
-    monkeypatch.setattr(cli_process.os, "killpg", lambda pid, sig: killed.append(pid))
+    monkeypatch.setattr(cli_process.os, "killpg", lambda pid, sig: signals.append((pid, sig)))
     monkeypatch.setattr(cli_process.os, "waitid", lambda *args: None)
-    clock = iter([0.0, 0.0, 10000.0])
-    monkeypatch.setattr(cli_process.time, "monotonic", lambda: next(clock, 10000.0))
+    clock = itertools.count(0.0, 10000.0)
+    monkeypatch.setattr(cli_process.time, "monotonic", lambda: next(clock))
     with pytest.raises(typer.BadParameter, match="timed out"):
         transcribe._run_transcriber(command="synthetic", args=[], cwd=tmp_path, timeout_seconds=timeout)
-    assert killed == [process.pid]
+    assert signals == [(process.pid, signal.SIGTERM), (process.pid, signal.SIGKILL)]
     assert process.reaped
 
 
@@ -138,7 +140,7 @@ def test_custom_requires_fresh_output(
 
 
 def test_deadline_returns_when_helper_keeps_pipe_open(monkeypatch: pytest.MonkeyPatch) -> None:
-    # Simulate a helper outside our kill boundary without any platform-specific signals.
+    # Simulate a helper outside our kill boundary: it ignores the group's SIGTERM, and only the leader is killed.
     import time
 
     def kill_direct(process: subprocess.Popen[bytes]) -> None:
@@ -146,12 +148,16 @@ def test_deadline_returns_when_helper_keeps_pipe_open(monkeypatch: pytest.Monkey
         process.wait()
 
     monkeypatch.setattr(cli_process, "_kill_process_group", kill_direct)
-    helper = "import time; time.sleep(3)"
-    script = f'import subprocess,sys,time; subprocess.Popen([sys.executable,"-c",{helper!r}]); time.sleep(30)'
+    monkeypatch.setattr(cli_process, "CLI_TERMINATE_SECONDS", 0.5)
+    helper = "import time; time.sleep(4)"
+    script = (
+        "import signal,subprocess,sys,time; signal.signal(signal.SIGTERM, signal.SIG_IGN); "
+        f'subprocess.Popen([sys.executable,"-c",{helper!r}]); time.sleep(30)'
+    )
     started = time.monotonic()
     with pytest.raises(subprocess.TimeoutExpired):
         cli_process.run_cli_process([sys.executable, "-c", script], input="", cwd=None, timeout=0.5)
-    assert time.monotonic() - started < 2
+    assert 1 <= time.monotonic() - started < 3
 
 
 def test_custom_staging_preserves_unrelated_args(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
