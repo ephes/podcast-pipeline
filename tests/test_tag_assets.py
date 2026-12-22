@@ -8,9 +8,15 @@ from unittest.mock import Mock
 import pytest
 import yaml
 
-from podcast_pipeline.asset_candidates_llm import generate_draft_candidates_llm, generate_single_asset_candidates_llm
+from podcast_pipeline.asset_candidates_llm import (
+    DrafterAnswerError,
+    _parse_raw_candidates,
+    generate_draft_candidates_llm,
+    generate_single_asset_candidates_llm,
+)
 from podcast_pipeline.domain.intermediate_formats import EpisodeSummary
 from podcast_pipeline.domain.models import Asset, AssetKind, Candidate, EpisodeWorkspace, TextFormat
+from podcast_pipeline.draft_checkpoint import draft_checkpoint
 from podcast_pipeline.few_shot_selector import FewShotExampleRecord
 from podcast_pipeline.pick_core import write_selected_tags
 from podcast_pipeline.prompting import PromptRenderer, default_prompt_registry
@@ -418,3 +424,76 @@ def test_itunes_few_shot_preserves_keyword_boundaries_before_cap() -> None:
     settings = TagSettings(examples=(record,), max_tags=2)
     (shot,) = tag_few_shots("itunes_keywords", settings=settings, topics=[])
     assert shot.output_text == "C++, Compilers"
+
+
+@pytest.mark.parametrize("content", ["#pypy, #jit", "#pypy #jit", "#pypy\n#jit\n", "# Tags\n\n#pypy #jit #Podcast"])
+def test_hashtag_answers_keep_their_tags(content: str) -> None:
+    assert postprocess_tag_content("cms_tags", content, settings=TagSettings()) == "- pypy\n- jit"
+    assert postprocess_tag_content("itunes_keywords", content, settings=TagSettings()) == "pypy, jit"
+    assert [entry.tag for entry in build_tag_pool([content], settings=TagSettings())] == ["pypy", "jit"]
+
+
+def _parse(contents: list[str], asset_id: str = "cms_tags") -> list[Candidate]:
+    return _parse_raw_candidates(
+        {"candidates": [{"content": content} for content in contents]},
+        asset_id=asset_id,
+        candidates_per_asset=len(contents),
+        provenance_prefix="asset_v1",
+        tag_settings=TagSettings(),
+        hosts=_HOSTS,
+    )
+
+
+def test_tag_candidates_without_usable_tags_are_left_out() -> None:
+    candidates = _parse(["- Podcast\n- Jochen", "- jit", "# Tags\n"])
+    assert [(c.content, c.provenance[0].ref) for c in candidates] == [("- jit", "asset_v1:02")]
+
+
+@pytest.mark.parametrize("content", ["- Podcast\n- Jochen", "", "# Tags\n"])
+def test_answer_without_any_usable_tag_is_reported(content: str) -> None:
+    with pytest.raises(DrafterAnswerError, match="no usable tags for cms_tags"):
+        _parse([content, content])
+
+
+def test_resume_reuses_a_tag_set_with_fewer_candidates(tmp_path: Path) -> None:
+    def generate(contents: list[str] | None, resume: bool) -> list[Candidate]:
+        runner = Mock()
+        runner.run.side_effect = lambda prompt: {
+            "candidates": [
+                {"content": text if "Asset type: cms_tags\n" in prompt else f"text-{idx}"}
+                for idx, text in enumerate(contents or [])
+            ]
+        }
+        with draft_checkpoint(tmp_path, config="synthetic", resume=resume) as checkpoint:
+            if not resume:
+                checkpoint.start_fresh()
+            assets = generate_draft_candidates_llm(
+                episode_summary=EpisodeSummary(summary_markdown="S", key_points=[], topics=[]),
+                chapters=[],
+                candidates_per_asset=2,
+                runner=runner,
+                renderer=PromptRenderer(default_prompt_registry()),
+                checkpoint=checkpoint,
+            )
+            if not resume:
+                raise OSError("publication interrupted")
+        assert not runner.run.called
+        return assets["cms_tags"]
+
+    with pytest.raises(OSError, match="publication interrupted"):
+        generate(["- Podcast", "- jit"], resume=False)
+    assert [c.content for c in generate(None, resume=True)] == ["- jit"]
+
+
+@pytest.mark.parametrize(("saved", "expected"), [(["", "- jit"], ["- jit"]), (["", ""], None)])
+def test_checkpoint_from_an_older_version_loses_its_empty_tag_candidates(
+    tmp_path: Path, saved: list[str], expected: list[str] | None
+) -> None:
+    with draft_checkpoint(tmp_path, config="synthetic", resume=False) as checkpoint:
+        checkpoint.start_fresh()
+        checkpoint.save(
+            AssetKind.cms_tags, "key", [Candidate(asset_id="cms_tags", content=content) for content in saved]
+        )
+        loaded = checkpoint.load(AssetKind.cms_tags, "key", 2)
+    # None means that the set is generated again.
+    assert (None if loaded is None else [candidate.content for candidate in loaded]) == expected

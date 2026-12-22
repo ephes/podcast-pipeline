@@ -178,7 +178,9 @@ names and no generic summary phrases. The drafter prompt states these rules, and
 - keeps at most `tags.max` tags (default 12).
 
 Candidates are rewritten in their canonical format (`- tag` bullets for `cms_tags`/`audio_tags`, one comma-separated
-line for `itunes_keywords`). Tags you add by hand while picking are not filtered.
+line for `itunes_keywords`). An answer written only in hashtags (`#python #django`) counts as tags. A candidate without
+any tag left is dropped, so fewer candidates than requested can appear; if none has a tag left, the step fails.
+Tags you add by hand while picking are not filtered.
 Selected tag files are read as bullet lists when any line starts with `-`, `*` or `+` (other lines are then ignored).
 Items are kept in source order, so mixed `+ Python` / `- Audio` lists keep both tags. A `+` bullet needs whitespace
 after a single `+`, so `+ C++` yields `C++` while a line such as `+1` is not a bullet. `+` bullets need at least

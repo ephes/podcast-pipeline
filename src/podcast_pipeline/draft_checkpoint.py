@@ -15,6 +15,7 @@ from pydantic import BaseModel
 
 from podcast_pipeline.domain.models import AssetKind, Candidate
 from podcast_pipeline.file_inputs import read_regular_utf8
+from podcast_pipeline.tag_assets import TAG_ASSET_IDS
 from podcast_pipeline.workspace_store import atomic_write_text
 
 
@@ -55,9 +56,17 @@ class DraftCheckpoint:
         if saved.key != key:
             return None
         candidates = saved.candidates
+        if asset.value in TAG_ASSET_IDS:
+            # Drafting leaves out tag candidates that the tag filter emptied; older versions saved them.
+            candidates = [c for c in candidates if c.content]
+            if not candidates:
+                return None
+            complete = len(candidates) <= count
+        else:
+            complete = len(candidates) == count
         if (
-            len(candidates) != count
-            or len({c.candidate_id for c in candidates}) != count
+            not complete
+            or len({c.candidate_id for c in candidates}) != len(candidates)
             or any(c.asset_id != asset for c in candidates)
         ):
             raise DraftCheckpointError(f"Incomplete draft checkpoint at {path}. Start a fresh draft.")

@@ -127,7 +127,8 @@ def _parse_raw_candidates(
 ) -> list[Candidate]:
     """Validate and parse raw candidate dicts from a drafter response.
 
-    Tag-like assets are passed through the deterministic tag post-filter.
+    Tag-like assets are passed through the deterministic tag post-filter. Their candidates
+    without any remaining tag are left out; it is an error if none is left.
     """
     raw_candidates = payload.get("candidates")
     if not isinstance(raw_candidates, list):
@@ -171,7 +172,16 @@ def _parse_raw_candidates(
             )
         ]
         candidates.append(candidate)
-    return candidates
+    return _drop_empty_tag_candidates(asset_id, candidates)
+
+
+def _drop_empty_tag_candidates(asset_id: str, candidates: list[Candidate]) -> list[Candidate]:
+    if asset_id not in TAG_ASSET_IDS:
+        return candidates
+    usable = [candidate for candidate in candidates if candidate.content]
+    if not usable:
+        raise DrafterAnswerError(f"Drafter returned no usable tags for {asset_id} (after the tag filter)")
+    return usable
 
 
 def _load_workspace_context(

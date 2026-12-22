@@ -19,6 +19,7 @@ from typing import Any
 import yaml
 
 from podcast_pipeline.agent_cli_config import global_config_path
+from podcast_pipeline.copy_text import is_heading
 from podcast_pipeline.domain.models import AssetKind
 from podcast_pipeline.few_shot_selector import FewShotExampleRecord, load_few_shot_records, select_few_shot_records
 from podcast_pipeline.prompting import FewShotExample
@@ -46,6 +47,7 @@ DEFAULT_EXCLUDED_TAGS: tuple[str, ...] = (
 """Show-level and language terms that apply to every episode and never help discovery."""
 
 _SEPARATOR_RE = re.compile(r"[\s_\-]+")
+_HASHTAG_START_RE = re.compile(r"(?:^|\s)#")
 _MIN_HOST_TOKEN_LENGTH = 3
 
 
@@ -267,7 +269,12 @@ def tag_few_shots(
 def _parse_generated(content: str) -> list[str]:
     # Keep tag boundaries: a long separator-free line is prose (dropped by the word
     # limit), not a keyword blob to split into single words.
-    return parse_tag_list(content, split_words=False)
+    tags = parse_tag_list(content, split_words=False)
+    if tags:
+        return tags
+    # The parser skips every line starting with "#". An answer in hashtags is not a set of headings.
+    hashtags = [line.strip() for line in content.splitlines() if line.strip() and not is_heading(line)]
+    return parse_tag_list("\n".join(_HASHTAG_START_RE.sub(",", line) for line in hashtags), split_words=False)
 
 
 def tag_cap_error(asset_id: str, count: int, max_tags: int) -> str | None:

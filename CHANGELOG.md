@@ -16,6 +16,10 @@
 
 - The Auphonic description keeps a first line such as `#Python`. It was removed like a heading.
 
+- `podcast draft` and dashboard regeneration leave out tag candidates that are empty after the tag filter, and stop with
+  a message if no candidate has a tag left. Answers written as hashtags (`#python #django`) keep their tags; they
+  produced an empty candidate.
+
 - `podcast produce`, `cms-draft`, `cms-publish` and `review` report a broken `episode.yaml` with its place, for example
   a duplicate key. They printed a traceback.
 
