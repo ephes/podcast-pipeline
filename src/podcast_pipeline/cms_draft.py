@@ -20,6 +20,8 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
+import httpx
+
 from podcast_pipeline.agent_cli_config import global_config_path
 from podcast_pipeline.auphonic_history import current_record
 from podcast_pipeline.auphonic_outputs import local_output_problem
@@ -198,7 +200,12 @@ def load_cms_config(episode_yaml: Mapping[str, Any]) -> CmsConfig:
 
 
 def validate_base_url(base_url: str) -> None:
-    parsed = urlparse(base_url)
+    try:
+        parsed = urlparse(base_url)
+        _ = parsed.port  # Only this access checks the port.
+        httpx.URL(base_url)  # The client refuses more hosts than urlparse does.
+    except (ValueError, httpx.InvalidURL):
+        raise CmsConfigError("cms.base_url is not a valid URL; check the host and port") from None
     if parsed.scheme != "https" or not parsed.hostname:
         raise CmsConfigError(f"cms.base_url must be an https:// URL (got {base_url!r}); the API token is never sent")
     if parsed.query or parsed.fragment or parsed.username or parsed.password:

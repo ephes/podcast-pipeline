@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- An empty `auphonic.input_file` is reported as missing instead of naming the workspace directory as input, and a
+  malformed `cms.base_url` is reported instead of ending in a traceback.
+
 - A tag example keeps its own tags when another record in the corpus has the same ID. The prompt paired the first
   record's text with the last record's tags.
 

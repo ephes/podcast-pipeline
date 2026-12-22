@@ -487,7 +487,17 @@ def test_link_hosts_skips_existing_links_and_anchor_text() -> None:
     )
 
 
-@pytest.mark.parametrize("base_url", ["http://cms.test/", "https://user:pw@cms.test/", "cms.test"])
+@pytest.mark.parametrize(
+    "base_url",
+    [
+        "http://cms.test/",
+        "https://user:pw@cms.test/",
+        "cms.test",
+        "https://[cms.test/",
+        "https://cms.test:port/",
+        "https://192.168.1.999/",
+    ],
+)
 def test_config_requires_plain_https_base_url(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, base_url: str) -> None:
     _config(tmp_path, monkeypatch, base_url=base_url)
     with pytest.raises(CmsConfigError, match="cms.base_url"):

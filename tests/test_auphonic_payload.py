@@ -595,12 +595,16 @@ def test_single_track_mode_accepts_single_entry_input_files(tmp_path: Path, monk
     assert "multi_input_files" not in payload
 
 
-def test_single_track_mode_requires_input_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("inputs", [{}, {"input_file": " "}, {"input_files": ""}])
+def test_single_track_mode_requires_input_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, inputs: dict[str, str]
+) -> None:
     _set_global_config(monkeypatch, tmp_path, {})
 
     with pytest.raises(AuphonicConfigError, match="single_track needs auphonic.input_file"):
         build_auphonic_payload(
-            episode_yaml={"auphonic": {"preset_id": "p1", "mode": "single_track", **_STEMS}}, workspace=tmp_path
+            episode_yaml={"auphonic": {"preset_id": "p1", "mode": "single_track", **_STEMS, **inputs}},
+            workspace=tmp_path,
         )
 
 
