@@ -1157,11 +1157,13 @@ def test_podcast_transcript_candidates_skip_dot_segment_legacy_stem(tmp_path: Pa
     [
         ("Error during transcription: model missing", "", "Error during transcription: model missing"),
         ("Error during transcription: model missing", " \n", "Error during transcription: model missing"),
-        ("progress", "wrong option", "wrong option"),
+        ("", "wrong option", "wrong option"),
+        ("Error: model missing\n", "Source may be incomplete\n", "Source may be incomplete\nError: model missing"),
         ("x" * 5000 + "END\n", "", "x" * 4093 + "END"),
+        ("x" * 5000 + "OUT\n", "y" * 5000 + "ERR\n", "y" * 4093 + "ERR\n" + "x" * 4093 + "OUT"),
         ("", "", ""),
     ],
-    ids=["stdout", "blank-stderr", "stderr", "long-stdout", "silent"],
+    ids=["stdout", "blank-stderr", "stderr", "warning-and-reason", "long-stdout", "both-long", "silent"],
 )
 def test_failed_transcriber_names_the_reason(tmp_path: Path, stdout: str, stderr: str, reason: str) -> None:
     import sys
@@ -1172,6 +1174,27 @@ def test_failed_transcriber_names_the_reason(tmp_path: Path, stdout: str, stderr
             command=sys.executable, args=["-c", script, stdout, stderr], cwd=tmp_path, timeout_seconds=10
         )
     assert str(caught.value) == f"Transcribe command failed with exit code 1. {reason}".rstrip()
+
+
+@pytest.mark.parametrize(
+    ("stderr", "shown"),
+    [
+        ("The source audio may be incomplete\n", "The source audio may be incomplete\n"),
+        ("x" * 5000 + "END\n", "x" * 4093 + "END\n"),
+        (" \n", ""),
+    ],
+    ids=["warning", "long", "blank"],
+)
+def test_successful_transcriber_shows_its_warnings(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], stderr: str, shown: str
+) -> None:
+    import sys
+
+    script = "import sys; print('progress'); sys.stderr.write(sys.argv[1])"
+    transcribe._run_transcriber(command=sys.executable, args=["-c", script, stderr], cwd=tmp_path, timeout_seconds=10)
+    captured = capsys.readouterr()
+    assert captured.err == shown
+    assert captured.out == ""
 
 
 def test_run_transcriber_tolerates_non_utf8_progress_output(tmp_path: Path) -> None:

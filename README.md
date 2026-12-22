@@ -134,7 +134,8 @@ up to five seconds to clean up, then SIGKILL.
 Interruption means Ctrl-C, SIGTERM or SIGHUP, and for the jobs of the dashboard also its end.
 After a command has finished, the rest of its group gets SIGKILL at once, so helpers left in their
 session/process group do not survive, and uncertain cleanup fails the step;
-transcription nonzero-exit diagnostics retain only the final 4096 characters. Agent errors omit raw stderr.
+transcription diagnostics retain only the final 4096 characters of stderr and, on a nonzero exit, of stdout.
+Agent errors omit raw stderr.
 Agent stdin must be completely delivered and fit 1 MiB of UTF-8. Successful agent stdout must be valid UTF-8.
 On nonzero exit, malformed stdout bytes are decoded with replacement within the same byte limit, preserving the exit code.
 Process supervision needs `os.waitid` with `WNOWAIT`: on macOS that means Python 3.13 or newer

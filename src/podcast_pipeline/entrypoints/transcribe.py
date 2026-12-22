@@ -11,7 +11,7 @@ import stat
 import subprocess
 import unicodedata
 from collections.abc import Callable, Iterator
-from contextlib import ExitStack, contextmanager, nullcontext
+from contextlib import ExitStack, contextmanager, nullcontext, suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from enum import StrEnum
@@ -415,13 +415,21 @@ def _run_transcriber(
             f"Transcribe command timed out after {exc.timeout} seconds.{_cleanup_warning(exc)}"
         ) from exc
 
+    warnings = _output_tail(result.stderr)
     if result.returncode != 0:
-        # podcast-transcript reports its errors on stdout.
-        output = (result.stderr or "").strip() or (result.stdout or "").strip()
-        detail = output[-CLI_DIAGNOSTIC_LIMIT:].strip()
+        # podcast-transcript reports its errors on stdout; stderr may hold only an earlier warning.
+        detail = "\n".join(filter(None, (warnings, _output_tail(result.stdout))))
         if detail:
             detail = f" {detail}"
         raise typer.BadParameter(f"Transcribe command failed with exit code {result.returncode}.{detail}")
+    if warnings:
+        # A finished transcript must be published even if stderr is broken or closed.
+        with suppress(OSError, ValueError):
+            typer.echo(warnings, err=True)
+
+
+def _output_tail(output: str | None) -> str:
+    return (output or "").strip()[-CLI_DIAGNOSTIC_LIMIT:].strip()
 
 
 def _cleanup_warning(exc: Exception) -> str:

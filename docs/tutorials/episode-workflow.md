@@ -67,6 +67,8 @@ Notes:
 - `podcast-transcript` keeps its artifacts (audio copy, chunks, chunk transcripts) in an episode-local cache under
   `transcript/<mode>/.podcast-transcript/<audio-hash>/`, so episodes with the same audio file name never share a
   transcript. Re-running on unchanged audio reuses that cache; see the transcription notes in the episode.yaml reference.
+- Warnings of the transcriber appear on stderr even if it succeeds. "The source audio may be incomplete" means that the
+  transcript covers only a part of the episode: replace the audio file and transcribe again before drafting.
 - Explicit audio sources and track paths must point to regular files. Symlinks to regular files are supported.
 - Without `inputs.transcription_audio`, `podcast transcribe` uses a single track with role `mix`/`master`/`final`/
   `mixdown`, or the only distinct audio file. Multiple track entries for the same file count once. With several stems and no mix track it asks you to set `inputs.transcription_audio`.
@@ -823,7 +825,8 @@ A SIGHUP that the caller ignores, for example with `nohup`, stays ignored. The d
 running jobs when it closes; `podcast pick --web` finishes a running refinement first. SIGKILL cannot be handled and leaves the command running.
 After a command has finished, the rest of its group gets SIGKILL at once, so helpers left in their
 session/process group do not survive, and uncertain cleanup fails the step;
-transcription nonzero-exit diagnostics retain only the final 4096 characters. Agent errors omit raw stderr.
+transcription diagnostics retain only the final 4096 characters of stderr and, on a nonzero exit, of stdout.
+Agent errors omit raw stderr.
 Agent stdin must be completely delivered and fit 1 MiB of UTF-8. Successful agent stdout must be valid UTF-8.
 On nonzero exit, malformed stdout bytes are decoded with replacement within the same byte limit, preserving the exit code.
 Process supervision needs `os.waitid` with `WNOWAIT`: on macOS that means Python 3.13 or newer

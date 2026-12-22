@@ -8,7 +8,11 @@
   running unnoticed and locked the episode for the next attempt.
 
 - When `transcribe` fails, `podcast transcribe` and the dashboard name the reason, for example a missing model or a
-  locked episode. podcast-transcript reports it on stdout, which was dropped.
+  locked episode. podcast-transcript reports it on stdout, which was dropped. Warnings on stderr are shown as well and
+  no longer hide the reason.
+
+- `podcast transcribe` and the dashboard job show the warnings of a successful `transcribe`, for example that the audio
+  file is incomplete and the transcript covers only a part of it. They were dropped.
 
 - `podcast draft --resume` keeps the finished chunk summaries of a draft that stopped during summarization. It asked
   the model for all of them again.

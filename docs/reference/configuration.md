@@ -374,7 +374,8 @@ up to five seconds to clean up, then SIGKILL.
 Interruption means Ctrl-C, SIGTERM or SIGHUP, and for the jobs of the dashboard also its end.
 After a command has finished, the rest of its group gets SIGKILL at once, so helpers left in their
 session/process group do not survive, and uncertain cleanup fails the step;
-transcription nonzero-exit diagnostics retain only the final 4096 characters. Agent errors omit raw stderr.
+transcription diagnostics retain only the final 4096 characters of stderr and, on a nonzero exit, of stdout.
+Agent errors omit raw stderr.
 Agent stdin must be completely delivered and fit 1 MiB of UTF-8. Successful agent stdout must be valid UTF-8.
 On nonzero exit, malformed stdout bytes are decoded with replacement within the same byte limit, preserving the exit code.
 Process supervision needs `os.waitid` with `WNOWAIT`: on macOS that means Python 3.13 or newer
@@ -554,9 +555,10 @@ Group signaling requires an unreaped child identity; external reaping revokes th
 On Darwin, an EPERM group signal is accepted only when waitid confirms exit and libproc proves
 the reserved leader is the sole member.
 Successful agent stdout must be exact UTF-8. On nonzero exit the agent error reports the code without raw stdout or stderr.
-Transcriber stdout is not protocol output: it is still byte-bounded but decoded with replacement and ignored.
-If the transcriber fails without writing to stderr, the error shows the end of its stdout, because podcast-transcript
-reports errors there.
+Transcriber stdout is not protocol output: it is still byte-bounded but decoded with replacement and ignored on success.
+If the transcriber fails, the error shows the end of its stderr and of its stdout, because podcast-transcript
+reports errors on stdout and warnings on stderr. After a success, the end of its stderr is printed on stderr, for example
+the warning that the source audio may be incomplete.
 
 Agent protocol stdout must contain exactly one JSON object, optionally wrapped in a complete
 ```` ```json ```` code block with no surrounding prose. Multiple results, duplicate members at any depth,
