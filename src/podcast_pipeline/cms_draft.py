@@ -327,14 +327,6 @@ def _validate_selected_slug(text: str | None) -> str:
     return slug
 
 
-def resolve_audio_file(*, episode_yaml: Mapping[str, Any], workspace: Path, config: CmsConfig) -> AudioFile:
-    """Resolve the primary file using the same selection as the CMS draft plan."""
-    layout = EpisodeWorkspaceLayout(root=workspace)
-    state = _read_workspace_state(layout) if config.audio_file is None else None
-    primary, _, _ = _resolve_audio_files(episode_yaml, layout, config, state)
-    return primary
-
-
 def _resolve_audio_files(
     episode_yaml: Mapping[str, Any], layout: EpisodeWorkspaceLayout, config: CmsConfig, state: EpisodeWorkspace | None
 ) -> tuple[AudioFile, tuple[AudioFile, ...], str | None]:

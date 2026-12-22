@@ -5,7 +5,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, NoReturn
 from uuid import UUID
 
 import pytest
@@ -457,7 +457,7 @@ def test_failed_html_selection_syncs_markdown_rollback(
     store = EpisodeWorkspaceStore(tmp_path)
     html = store.write_selected_text("description", TextFormat.html, "<p>Original</p>")
     markdown = store.layout.selected_text_path("description", TextFormat.markdown)
-    write = workspace_store._atomic_write_text
+    write = workspace_store.atomic_write_text
     fsync_dir = workspace_store._fsync_dir
     unlink = Path.unlink
     original = OSError("HTML publication refused")
@@ -484,7 +484,7 @@ def test_failed_html_selection_syncs_markdown_rollback(
                 raise OSError("sync refused")
         fsync_dir(path, required=required)
 
-    monkeypatch.setattr(workspace_store, "_atomic_write_text", fail_html)
+    monkeypatch.setattr(workspace_store, "atomic_write_text", fail_html)
     monkeypatch.setattr(Path, "unlink", rollback_unlink)
     monkeypatch.setattr(workspace_store, "_fsync_dir", rollback_sync)
     with pytest.raises(OSError) as exc_info:
@@ -503,14 +503,14 @@ def test_failed_html_selection_syncs_markdown_rollback(
 def test_candidate_json_is_published_last(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     store = EpisodeWorkspaceStore(tmp_path)
     candidate = Candidate(asset_id="description", format=TextFormat.markdown, content="# Hello")
-    write = workspace_store._atomic_write_text
+    write = workspace_store.atomic_write_text
     published: list[str] = []
 
     def record(path: Path, text: str) -> None:
         write(path, text)
         published.append(path.suffix)
 
-    monkeypatch.setattr(workspace_store, "_atomic_write_text", record)
+    monkeypatch.setattr(workspace_store, "atomic_write_text", record)
     store.write_candidate(candidate)
     assert published == [".md", ".html", ".json"]
 
@@ -525,14 +525,14 @@ def test_identical_immutable_candidate_retry_repairs_missing_companion(
     missing = store.layout.candidate_text_path(candidate.asset_id, candidate.candidate_id, missing_format)
     expected = missing.read_bytes()
     missing.unlink()
-    write = workspace_store._atomic_write_text
+    write = workspace_store.atomic_write_text
     published: list[Path] = []
 
     def record(path: Path, text: str) -> None:
         write(path, text)
         published.append(path)
 
-    monkeypatch.setattr(workspace_store, "_atomic_write_text", record)
+    monkeypatch.setattr(workspace_store, "atomic_write_text", record)
     assert store.write_candidate(candidate, immutable=True) == json_path
     assert missing.read_bytes() == expected
     assert store.write_candidate(candidate, immutable=True) == json_path
@@ -682,3 +682,44 @@ def test_workspace_replacement_and_rollback_support_maximum_basename(tmp_path: P
     assert path.read_text() == "published"
     assert path.stat().st_mode & 0o777 == 0o640
     assert list(tmp_path.iterdir()) == [path]
+
+
+@pytest.mark.parametrize("failure", ["write", "flush", "fsync", "replace", "interrupt"])
+def test_failed_atomic_write_keeps_the_published_text(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: str
+) -> None:
+    path = tmp_path / "artifact.txt"
+    path.write_text("previous artifact")
+    original_temp = workspace_store.tempfile.NamedTemporaryFile
+    injected = False
+
+    def fail(*args: Any, **kwargs: Any) -> NoReturn:
+        nonlocal injected
+        injected = True
+        if failure == "interrupt":
+            raise KeyboardInterrupt
+        raise OSError("injected publication failure")
+
+    def temporary_file(*args: Any, **kwargs: Any) -> Any:
+        tmp = original_temp(*args, **kwargs)
+        original_write = tmp.write
+
+        def partial(data: bytes) -> int:
+            original_write(data[:5])
+            fail()
+
+        monkeypatch.setattr(tmp, "flush" if failure == "flush" else "write", fail if failure == "flush" else partial)
+        return tmp
+
+    with monkeypatch.context() as patch:
+        if failure in {"write", "flush", "interrupt"}:
+            patch.setattr(workspace_store.tempfile, "NamedTemporaryFile", temporary_file)
+        else:
+            patch.setattr(workspace_store.os, failure, fail)
+        with pytest.raises(KeyboardInterrupt if failure == "interrupt" else OSError):
+            workspace_store.atomic_write_text(path, "new artifact")
+    assert injected
+    assert path.read_text() == "previous artifact"
+    assert list(tmp_path.iterdir()) == [path]
+    workspace_store.atomic_write_text(path, "new artifact")
+    assert path.read_text() == "new artifact"

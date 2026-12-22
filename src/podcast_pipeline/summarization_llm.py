@@ -84,23 +84,6 @@ def _echo_progress(message: str) -> None:
         typer.echo(message, err=True)
 
 
-def summarize_transcript_chunks_llm(
-    *,
-    layout: EpisodeWorkspaceLayout,
-    chunk_ids: list[int],
-    runner: DrafterRunner,
-    renderer: PromptRenderer,
-    hosts: Sequence[str] | None = None,
-) -> list[ChunkSummary]:
-    """Summarize unique transcript chunks via LLM calls in the given order."""
-    _check_unique_ids(chunk_ids)
-    summaries = []
-    for summary in _summarize_chunks(layout, chunk_ids, runner, renderer, hosts):
-        _write_chunk_summary(layout, summary)
-        summaries.append(summary)
-    return summaries
-
-
 def _write_chunk_summary(layout: EpisodeWorkspaceLayout, summary: ChunkSummary) -> None:
     out_path = layout.chunk_summary_json_path(summary.chunk_id)
     out_path.parent.mkdir(parents=True, exist_ok=True)
@@ -122,8 +105,8 @@ def _summarize_chunks(
     runner: DrafterRunner,
     renderer: PromptRenderer,
     hosts: Sequence[str] | None,
-    files: dict[str, str] | None = None,
-    source_changed: Callable[[], bool] | None = None,
+    files: dict[str, str],
+    source_changed: Callable[[], bool],
 ) -> Iterator[ChunkSummary]:
     _admit_hosts(hosts)
 
@@ -132,17 +115,15 @@ def _summarize_chunks(
         try:
             chunk_text = read_regular_utf8(chunk_path, max_bytes=MAX_CHUNK_SOURCE_BYTES)
         except (FileNotFoundError, FileGenerationChanged) as exc:
-            if files is not None:
-                raise ChunkSourceChangedError(_CHUNKS_CHANGED) from exc
-            raise SummarizationResourceError("Unusable chunk source: file missing or changed during read.") from exc
+            raise ChunkSourceChangedError(_CHUNKS_CHANGED) from exc
         except (OSError, ValueError) as exc:
-            if source_changed is not None and source_changed():
+            if source_changed():
                 raise ChunkSourceChangedError(_CHUNKS_CHANGED) from exc
             raise SummarizationResourceError(
                 "Unusable chunk source: expected a readable regular UTF-8 file within the byte limit."
             ) from exc
 
-        if files is not None and hashlib.sha256(chunk_text.encode("utf-8")).hexdigest() != files[chunk_path.name]:
+        if hashlib.sha256(chunk_text.encode("utf-8")).hexdigest() != files[chunk_path.name]:
             raise ChunkSourceChangedError(_CHUNKS_CHANGED)
 
         prompt = render_chunk_summary_prompt(

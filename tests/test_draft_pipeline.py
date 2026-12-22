@@ -12,7 +12,7 @@ from podcast_pipeline.domain.intermediate_formats import EpisodeSummary
 from podcast_pipeline.domain.models import AssetKind
 from podcast_pipeline.entrypoints.cli import app
 from podcast_pipeline.entrypoints.draft_pipeline import (
-    _clear_stale_artifacts,
+    _clear_stale_artifacts_unlocked,
     _ingest_transcript,
     run_draft_pipeline,
 )
@@ -65,7 +65,7 @@ def test_clear_stale_artifacts_removes_chunks_and_summaries(tmp_path: Path) -> N
     episode_dir.mkdir(parents=True)
     (episode_dir / "episode_summary.json").write_text("{}\n")
 
-    _clear_stale_artifacts(store)
+    _clear_stale_artifacts_unlocked(store)
 
     assert not chunks_dir.exists()
     assert not summaries_dir.exists()

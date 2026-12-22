@@ -123,12 +123,8 @@ def _atomic_write_bytes(path: Path, data: bytes) -> None:
                     tmp_path.unlink()
 
 
-def _atomic_write_text(path: Path, text: str) -> None:
-    _atomic_write_bytes(path, text.encode())
-
-
 def atomic_write_text(path: Path, text: str) -> None:
-    _atomic_write_text(path, text)
+    _atomic_write_bytes(path, text.encode())
 
 
 @contextmanager
@@ -234,16 +230,16 @@ def _publish_markdown_selection(markdown_path: Path, html_path: Path, content: s
     if markdown_path.exists():
         # Markdown is already canonical, so the HTML is only derived: refresh it first
         # and replace the canonical file last.
-        _atomic_write_text(html_path, html)
-        _atomic_write_text(markdown_path, content)
+        atomic_write_text(html_path, html)
+        atomic_write_text(markdown_path, content)
         return
     # An existing HTML file may be the canonical selection. Create the Markdown first. If
     # the HTML then fails without having been replaced, remove the Markdown again so the
     # previous selection stays exactly as it was; if the HTML was replaced (the error came
     # after the rename), both new files stay.
-    _atomic_write_text(markdown_path, content)
+    atomic_write_text(markdown_path, content)
     try:
-        _atomic_write_text(html_path, html)
+        atomic_write_text(html_path, html)
     except BaseException as original:
         try:
             html_replaced = html_path.read_bytes() == html.encode()
@@ -584,7 +580,7 @@ class EpisodeWorkspaceStore:
         dumped = yaml.safe_dump(episode.to_mapping(exclude_unset=True), sort_keys=True)
         if not dumped.endswith("\n"):
             dumped += "\n"
-        _atomic_write_text(self.layout.episode_yaml, dumped)
+        atomic_write_text(self.layout.episode_yaml, dumped)
 
     def read_state(self) -> EpisodeWorkspace:
         raw = _read_text(self.layout.state_json)
@@ -634,7 +630,7 @@ class EpisodeWorkspaceStore:
         if not payload.get("auphonic_productions"):
             payload.pop("auphonic_productions", None)
         dumped = json.dumps(payload, indent=2, sort_keys=True) + "\n"
-        _atomic_write_text(self.layout.state_json, dumped)
+        atomic_write_text(self.layout.state_json, dumped)
 
     def write_state(self, workspace: EpisodeWorkspace) -> None:
         """Write ``state.json``.
@@ -774,7 +770,7 @@ class EpisodeWorkspaceStore:
                 artifacts[path] = dumped
             with preserve_files(list(artifacts)):
                 for artifact_path, text in artifacts.items():
-                    _atomic_write_text(artifact_path, text)
+                    atomic_write_text(artifact_path, text)
         return path
 
     def read_candidate(self, asset_id: str, candidate_id: UUID) -> Candidate:
@@ -798,7 +794,7 @@ class EpisodeWorkspaceStore:
             "done": done,
             "candidate_id": str(candidate.candidate_id),
         }
-        _atomic_write_text(path, json.dumps(payload, indent=2, sort_keys=True) + "\n")
+        atomic_write_text(path, json.dumps(payload, indent=2, sort_keys=True) + "\n")
         return path
 
     def write_review(self, asset_id: str, review: ReviewIteration) -> Path:
@@ -808,7 +804,7 @@ class EpisodeWorkspaceStore:
             reviewer=review.reviewer,
         )
         dumped = json.dumps(review.model_dump(mode="json"), indent=2, sort_keys=True) + "\n"
-        _atomic_write_text(path, dumped)
+        atomic_write_text(path, dumped)
         return path
 
     def read_review(
@@ -858,7 +854,7 @@ class EpisodeWorkspaceStore:
             published.add(html_path)
             _publish_markdown_selection(path, html_path, content)
         else:
-            _atomic_write_text(path, content)
+            atomic_write_text(path, content)
         # Only once the new selection is published: drop files of superseded formats.
         self._remove_selected_text(asset_id, keep=published)
         return path
@@ -935,7 +931,7 @@ class EpisodeWorkspaceStore:
         if provenance.created_at is not None:
             enriched.setdefault("created_at", _as_iso(provenance.created_at))
         dumped = json.dumps(enriched, indent=2, sort_keys=True) + "\n"
-        _atomic_write_text(path, dumped)
+        atomic_write_text(path, dumped)
         return path
 
 

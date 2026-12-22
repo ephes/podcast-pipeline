@@ -6,7 +6,7 @@ from enum import StrEnum
 from typing import Annotated, Any, ClassVar, Generic, Self, TypeVar
 from uuid import UUID, uuid4
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 from pydantic.types import AwareDatetime
 
 AssetId = Annotated[str, Field(min_length=1, pattern=r"^[a-z][a-z0-9_]*$")]
@@ -256,10 +256,3 @@ T = TypeVar("T")
 class LoadResult(Generic[T]):
     value: T | None
     error: str | None
-
-
-def try_load_workspace_json(raw: str) -> LoadResult[EpisodeWorkspace]:
-    try:
-        return LoadResult(value=EpisodeWorkspace.from_json(raw), error=None)
-    except ValidationError as exc:
-        return LoadResult(value=None, error=str(exc))

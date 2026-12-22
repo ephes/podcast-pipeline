@@ -265,14 +265,14 @@ def test_failed_chapter_import_preserves_workspace_and_can_be_retried(
 
     with monkeypatch.context() as patch:
         if failure == "yaml":
-            write = workspace_store._atomic_write_text
+            write = workspace_store.atomic_write_text
 
             def fail_after_yaml_replace(path: Path, text: str) -> None:
                 write(path, text)
                 if path == store.layout.episode_yaml:
                     raise OSError("chapter metadata save failed")
 
-            patch.setattr(workspace_store, "_atomic_write_text", fail_after_yaml_replace)
+            patch.setattr(workspace_store, "atomic_write_text", fail_after_yaml_replace)
         result = CliRunner().invoke(app, args)
     if failure == "yaml":
         assert isinstance(result.exception, OSError) and "chapter metadata save failed" in str(result.exception)

@@ -51,13 +51,8 @@ def _publish_chapters(store: EpisodeWorkspaceStore, text: str) -> None:
         episode_yaml["inputs"] = inputs
 
 
-def _clear_stale_artifacts(store: EpisodeWorkspaceStore) -> None:
-    """Remove existing chunks and summaries so they are rebuilt from a new transcript."""
-    with store.publication_lock():
-        _clear_stale_artifacts_unlocked(store)
-
-
 def _clear_stale_artifacts_unlocked(store: EpisodeWorkspaceStore) -> None:
+    """Remove chunks and summaries built from the previous transcript. Call under the publication lock."""
     chunks_dir = store.layout.transcript_chunks_dir
     # Retained chunk backups were built from the transcript being invalidated; left behind
     # they would be mistaken for an interrupted swap once the canonical set is removed.

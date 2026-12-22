@@ -67,6 +67,6 @@ def run_cms_examples(
     except CmsExamplesError as exc:
         raise typer.BadParameter(str(exc)) from exc
 
-    typer.echo(f"CMS API: {safe_cms_url(api_url, source=True)}")
+    typer.echo(f"CMS API: {safe_cms_url(api_url)}")
     typer.echo(f"Episodes: {len(examples)}")
     typer.echo(f"Output: {output.expanduser().resolve()}")

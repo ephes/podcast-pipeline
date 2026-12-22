@@ -21,13 +21,11 @@ class CmsExamplesError(RuntimeError):
     pass
 
 
-def safe_cms_url(value: str, *, source: bool = False) -> str:
+def safe_cms_url(value: str) -> str:
     """Keep URL provenance without transport credentials, queries or fragments."""
     try:
         url = httpx.URL(value)
-        raw_path = url.raw_path.split(b"?", 1)[0]
-        if source:
-            raw_path = raw_path.rstrip(b"/")
+        raw_path = url.raw_path.split(b"?", 1)[0].rstrip(b"/")
         return str(url.copy_with(username="", password="", query=None, fragment=None, raw_path=raw_path))
     except (httpx.InvalidURL, ValueError) as exc:
         raise CmsExamplesError("Invalid CMS provenance URL.") from exc
@@ -95,7 +93,7 @@ class CmsEpisodeExample:
     api_url: str
 
     def example_id(self) -> str:
-        source = safe_cms_url(self.api_url, source=True)
+        source = safe_cms_url(self.api_url)
         seed = json.dumps(
             [source, self.page_id or (public_cms_link(self.link) if self.link else None) or self.title],
             ensure_ascii=False,
@@ -131,7 +129,7 @@ class CmsEpisodeExample:
             "tags": list(self.tags),
             "description_html": self.description_html,
             "shownotes_html": self.shownotes_html,
-            "api_url": safe_cms_url(self.api_url, source=True),
+            "api_url": safe_cms_url(self.api_url),
             "page_id": self.page_id,
         }
 
@@ -372,7 +370,7 @@ def _parse_item(
         slug=slug,
         published=published,
         page_id=page_id,
-        api_url=safe_cms_url(api_url, source=True),
+        api_url=safe_cms_url(api_url),
     )
 
 

@@ -15,7 +15,6 @@ from podcast_pipeline.prompting import PromptRenderer, default_prompt_registry
 from podcast_pipeline.summarization_llm import (
     reduce_chunk_summaries_to_episode_summary_llm,
     run_llm_summarization,
-    summarize_transcript_chunks_llm,
 )
 from podcast_pipeline.summary_artifacts import load_complete_episode_summary
 from podcast_pipeline.transcript_chunker import ChunkerConfig, ChunkSourceChangedError, write_transcript_chunks
@@ -39,51 +38,33 @@ class FakeDrafterRunner:
         return dict(resp)
 
 
-def test_summarize_transcript_chunks_llm(tmp_path: Path) -> None:
+def test_run_llm_summarization_keeps_the_requested_chunk_order(tmp_path: Path) -> None:
     layout = EpisodeWorkspaceLayout(root=tmp_path)
-    chunks_dir = layout.transcript_chunks_dir
-    chunks_dir.mkdir(parents=True)
-
-    # Write two chunk text files
-    layout.transcript_chunk_text_path(1).write_text("Hallo, willkommen zum Podcast.\n")
-    layout.transcript_chunk_text_path(2).write_text("Heute besprechen wir Thema X.\n")
-
-    # Scripted responses for each chunk
-    responses: list[dict[str, Any]] = [
-        {
-            "chunk_id": 1,
-            "summary_markdown": "## Chunk 1\n\nBegrüßung\n",
-            "bullets": ["Willkommen"],
-            "entities": ["Podcast"],
-        },
-        {
-            "chunk_id": 2,
-            "summary_markdown": "## Chunk 2\n\nThema X\n",
-            "bullets": ["Thema X besprochen"],
-            "entities": ["Thema X"],
-        },
-    ]
-
-    runner = FakeDrafterRunner(list(reversed(responses)))
-    renderer = PromptRenderer(default_prompt_registry())
-
-    summaries = summarize_transcript_chunks_llm(
-        layout=layout,
-        chunk_ids=[2, 1],
-        runner=runner,
-        renderer=renderer,
+    layout.transcript_dir.mkdir()
+    layout.transcript_path.write_text("first second")
+    write_transcript_chunks(
+        layout=layout, transcript_path=layout.transcript_path, config=ChunkerConfig(max_tokens=1, overlap_tokens=0)
+    )
+    runner = FakeDrafterRunner(
+        [
+            {"chunk_id": 2, "summary_markdown": "Zwei", "bullets": ["Thema X"], "entities": ["Thema X"]},
+            {"chunk_id": 1, "summary_markdown": "Eins", "bullets": ["Willkommen"], "entities": ["Podcast"]},
+            {"summary_markdown": "Folge"},
+        ]
     )
 
-    assert [summary.chunk_id for summary in summaries] == [2, 1]
-    assert summaries[1].bullets == ["Willkommen"]
-    assert summaries[0].entities == ["Thema X"]
+    episode = run_llm_summarization(
+        layout=layout, chunk_ids=[2, 1], runner=runner, renderer=PromptRenderer(default_prompt_registry())
+    )
 
-    # Check artifacts were written
-    assert layout.chunk_summary_json_path(1).exists()
-    assert layout.chunk_summary_json_path(2).exists()
-
-    # Verify runner received 2 prompts
-    assert len(runner.prompts) == 2
+    assert episode.summary_markdown == "Folge"
+    saved = [ChunkSummary.model_validate_json(layout.chunk_summary_json_path(n).read_text()) for n in (1, 2)]
+    assert [(item.chunk_id, item.bullets, item.entities) for item in saved] == [
+        (1, ["Willkommen"], ["Podcast"]),
+        (2, ["Thema X"], ["Thema X"]),
+    ]
+    reduction = runner.prompts[2]
+    assert reduction.index("Zwei") < reduction.index("Eins")
 
 
 def test_reduce_chunk_summaries_to_episode_summary_llm() -> None:

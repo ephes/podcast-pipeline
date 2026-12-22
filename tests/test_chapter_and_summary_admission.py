@@ -13,6 +13,7 @@ from podcast_pipeline import summarization_llm as summaries
 from podcast_pipeline.domain.intermediate_formats import ChunkSummary, EpisodeSummary
 from podcast_pipeline.domain.models import ProvenanceRef
 from podcast_pipeline.prompting import PromptRenderer, default_prompt_registry, render_chunk_summary_prompt
+from podcast_pipeline.transcript_chunker import ChunkerConfig, write_transcript_chunks
 from podcast_pipeline.workspace_store import EpisodeWorkspaceLayout, EpisodeWorkspaceStore
 
 
@@ -145,21 +146,29 @@ def test_chapter_envelope_before_runner(tmp_path: Path, monkeypatch: pytest.Monk
     runner.assert_not_called()
 
 
+def _published_chunk(root: Path, text: str) -> EpisodeWorkspaceLayout:
+    layout = EpisodeWorkspaceLayout(root=root)
+    layout.transcript_dir.mkdir(parents=True)
+    layout.transcript_path.write_text(text, encoding="utf-8")
+    write_transcript_chunks(layout=layout, transcript_path=layout.transcript_path, config=ChunkerConfig())
+    return layout
+
+
 @pytest.mark.parametrize("kind", ["source", "prompt", "hosts"])
 def test_chunk_byte_admission_preserves_cache(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str) -> None:
-    layout = EpisodeWorkspaceLayout(root=tmp_path)
-    chunk = layout.transcript_chunk_text_path(1)
-    chunk.parent.mkdir(parents=True)
-    chunk.write_text("ü" * 100, encoding="utf-8")
+    layout = _published_chunk(tmp_path, "ü" * 100)
+    size = layout.transcript_chunk_text_path(1).stat().st_size
     cache = layout.chunk_summary_json_path(1)
     cache.parent.mkdir(parents=True)
     cache.write_text("previous cache")
-    monkeypatch.setattr(summaries, "MAX_CHUNK_SOURCE_BYTES", 199 if kind == "source" else 200, raising=False)
-    monkeypatch.setattr(summaries, "MAX_SUMMARIZER_PROMPT_BYTES", 256 if kind != "hosts" else 2048, raising=False)
+    monkeypatch.setattr(summaries, "MAX_CHUNK_SOURCE_BYTES", size - 1 if kind == "source" else size)
+    monkeypatch.setattr(summaries, "MAX_SUMMARIZER_PROMPT_BYTES", 256 if kind != "hosts" else 2048)
     runner = Mock()
     runner.run.return_value = {"summary_markdown": "replacement"}
-    with pytest.raises(RuntimeError, match="[Bb]yte|prompt|source"):
-        summaries.summarize_transcript_chunks_llm(
+    with pytest.raises(
+        summaries.SummarizationResourceError, match="chunk source" if kind == "source" else "prompt byte"
+    ):
+        summaries.run_llm_summarization(
             layout=layout,
             chunk_ids=[1],
             runner=runner,
@@ -171,27 +180,29 @@ def test_chunk_byte_admission_preserves_cache(tmp_path: Path, monkeypatch: pytes
 
 
 def test_complete_chunk_prompt_exact_byte_boundary(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    layout = EpisodeWorkspaceLayout(root=tmp_path)
-    chunk = layout.transcript_chunk_text_path(1)
-    chunk.parent.mkdir(parents=True)
-    chunk.write_text("Grüße", encoding="utf-8")
+    # Long enough that the chunk prompt, not the reduction prompt, meets the limit.
+    layout = _published_chunk(tmp_path, "Grüße " * 1000)
+    text = layout.transcript_chunk_text_path(1).read_text(encoding="utf-8")
     renderer = PromptRenderer(default_prompt_registry())
-    prompt = render_chunk_summary_prompt(renderer=renderer, chunk_id=1, chunk_text="Grüße", hosts=["Synthetic Host"])
+    prompt = render_chunk_summary_prompt(renderer=renderer, chunk_id=1, chunk_text=text, hosts=["Synthetic Host"])
     size = len(prompt.text.encode())
     runner = Mock()
-    runner.run.return_value = {"summary_markdown": "Summary"}
-    monkeypatch.setattr(summaries, "MAX_SUMMARIZER_PROMPT_BYTES", size, raising=False)
-    result = summaries.summarize_transcript_chunks_llm(
-        layout=layout, chunk_ids=[1], runner=runner, renderer=renderer, hosts=["Synthetic Host"]
-    )
-    assert runner.run.call_args.args == (prompt.text,)
-    assert result[0].provenance[0].ref == "chunk_v1"
-    runner.reset_mock()
-    monkeypatch.setattr(summaries, "MAX_SUMMARIZER_PROMPT_BYTES", size - 1)
-    with pytest.raises(RuntimeError):
-        summaries.summarize_transcript_chunks_llm(
+    runner.run.side_effect = lambda _prompt: {"summary_markdown": "Summary"}
+
+    def summarize() -> None:
+        summaries.run_llm_summarization(
             layout=layout, chunk_ids=[1], runner=runner, renderer=renderer, hosts=["Synthetic Host"]
         )
+
+    monkeypatch.setattr(summaries, "MAX_SUMMARIZER_PROMPT_BYTES", size)
+    summarize()
+    assert runner.run.call_args_list[0].args == (prompt.text,)
+    saved = ChunkSummary.model_validate_json(layout.chunk_summary_json_path(1).read_text(encoding="utf-8"))
+    assert saved.provenance[0].ref == "chunk_v1"
+    runner.reset_mock()
+    monkeypatch.setattr(summaries, "MAX_SUMMARIZER_PROMPT_BYTES", size - 1)
+    with pytest.raises(summaries.SummarizationResourceError):
+        summarize()
     runner.run.assert_not_called()
 
 
