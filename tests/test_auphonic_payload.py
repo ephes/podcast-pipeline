@@ -408,12 +408,14 @@ def test_payload_requires_preset(
         build_auphonic_payload(episode_yaml={}, workspace=workspace)
 
 
+@pytest.mark.parametrize("config_yaml", ["auphonic: [", "recorded: 2026-99-99"], ids=["syntax", "impossible-date"])
 def test_payload_rejects_invalid_global_yaml(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    config_yaml: str,
 ) -> None:
     config_path = tmp_path / "config.yaml"
-    config_path.write_text("auphonic: [", encoding="utf-8")
+    config_path.write_text(config_yaml, encoding="utf-8")
     monkeypatch.setenv("PODCAST_PIPELINE_CONFIG", str(config_path))
     workspace = tmp_path / "workspace"
     workspace.mkdir()

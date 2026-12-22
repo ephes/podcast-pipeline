@@ -319,7 +319,7 @@ def _load_tags_section(path: Path) -> Mapping[str, Any]:
         raise TagConfigError(f"Cannot read UTF-8 configuration at {path}: {type(exc).__name__}") from exc
     try:
         loaded = yaml.safe_load(text)
-    except yaml.YAMLError as exc:
+    except (yaml.YAMLError, ValueError) as exc:  # ValueError: for example the date 2026-99-99
         raise TagConfigError(f"Invalid YAML at {path}: {exc}") from exc
     if loaded is None:
         return {}

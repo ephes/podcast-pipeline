@@ -133,6 +133,7 @@ def test_load_tag_settings_merges_global_and_episode(tmp_path: Path, isolated_co
         ("tags:\n  examples_limit: -1\n", "tags.examples_limit"),
         ("tags:\n  examples: missing.jsonl\n", "not found"),
         ("tags: {\n", "Invalid YAML"),
+        ("recorded: 2026-99-99\n", "Invalid YAML at .*month must be in 1..12"),
     ],
 )
 def test_load_tag_settings_rejects_invalid_config(isolated_config: Path, yaml_text: str, message: str) -> None:

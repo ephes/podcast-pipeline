@@ -1,4 +1,4 @@
-"""``podcast draft`` and ``podcast review`` name an agent failure instead of printing a traceback."""
+"""``podcast draft``, ``podcast review`` and the dashboard name an agent failure in readable words."""
 
 from __future__ import annotations
 
@@ -11,7 +11,9 @@ import pytest
 import yaml
 from typer.testing import CliRunner, Result
 
+from podcast_pipeline.dashboard_context import DashboardContext
 from podcast_pipeline.domain.models import Candidate
+from podcast_pipeline.entrypoints import dashboard_jobs
 from podcast_pipeline.entrypoints.cli import app
 from podcast_pipeline.workspace_store import EpisodeWorkspaceStore
 
@@ -128,3 +130,25 @@ def test_draft_reports_unusable_answer(
 ) -> None:
     root = _workspace(tmp_path, monkeypatch, drafter=script)
     _assert_reported(CliRunner().invoke(app, ["draft", "--workspace", str(root), "--candidates", "1"]), message)
+
+
+def test_dashboard_jobs_report_unusable_answers(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    root = _workspace(
+        tmp_path,
+        monkeypatch,
+        drafter=_answers({"bullets": ["PRIVATE"]}),
+        creator=_answers(_CREATOR_OK),
+        reviewer=_answers({"verdict": "PRIVATE"}),
+    )
+    ctx = DashboardContext(workspace=root)
+    draft, summarize, review = (ctx.create_job(stage) for stage in ("draft", "summarize", "review"))
+
+    dashboard_jobs.run_draft_job(ctx, draft, 1, None)
+    dashboard_jobs.run_summarize_job(ctx, summarize)  # The failed draft left the chunks.
+    dashboard_jobs.run_review_job(ctx, review, "description", 1)
+
+    for job in (draft, summarize, review):
+        assert job.status == "failed"
+        assert job.error is not None
+        assert job.error.startswith("The agent's answer does not match the expected format ("), job.stage
+        assert "PRIVATE" not in job.error

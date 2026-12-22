@@ -109,7 +109,7 @@ def _load_yaml_mapping(path: Path) -> dict[str, Any]:
         raise AuphonicConfigError(f"Cannot read Auphonic config at {path}: {exc}") from exc
     try:
         loaded = yaml.load(contents, Loader=UniqueKeySafeLoader)
-    except yaml.YAMLError as exc:
+    except (yaml.YAMLError, ValueError) as exc:  # ValueError: for example the date 2026-99-99
         raise AuphonicConfigError(f"Invalid YAML at {path}: {exc}") from exc
     if loaded is None:
         return {}

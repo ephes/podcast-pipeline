@@ -15,7 +15,9 @@ from contextlib import contextmanager
 from typing import Any
 
 import typer
+from pydantic import ValidationError
 
+from podcast_pipeline.agent_runners import describe_answer_error
 from podcast_pipeline.asset_refine_llm import RefineRequest
 from podcast_pipeline.cli_process import CLI_CLEANUP_SECONDS, CLI_TERMINATE_SECONDS, stop_cli_calls_when
 from podcast_pipeline.dashboard_context import BackgroundJob, DashboardContext, ProgressEntry
@@ -152,9 +154,13 @@ def _reports_failure(ctx: DashboardContext, job: BackgroundJob) -> Iterator[None
 
 
 def _failure_text(exc: Exception, job: BackgroundJob) -> str:
-    # A command that exits has already printed its reason; the exception holds only the exit code.
-    exited = isinstance(exc, typer.Exit) and job.progress
-    reason = job.progress[-1].text if exited else str(exc)
+    if isinstance(exc, typer.Exit) and job.progress:
+        # A command that exits has already printed its reason; the exception holds only the exit code.
+        reason = job.progress[-1].text
+    elif isinstance(exc, ValidationError):
+        reason = describe_answer_error(exc)
+    else:
+        reason = str(exc)
     return "\n".join((reason, *getattr(exc, "__notes__", ())))
 
 
