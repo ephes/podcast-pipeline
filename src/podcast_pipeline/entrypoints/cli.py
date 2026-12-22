@@ -1,14 +1,34 @@
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Any
 from uuid import UUID
 
 import typer
 from pydantic import ValidationError
+from typer.core import TyperGroup
 
 from podcast_pipeline.asset_candidates_stub import MAX_CANDIDATES_PER_ASSET
 
+
+class _Commands(TyperGroup):
+    """Report an unusable workspace file, such as a broken episode.yaml, that a command does not handle itself."""
+
+    def invoke(self, ctx: Any) -> Any:
+        try:
+            return super().invoke(ctx)
+        except Exception as exc:
+            from podcast_pipeline.workspace_store import WorkspaceStoreError  # Not needed to print help.
+
+            if not isinstance(exc, WorkspaceStoreError):
+                raise
+            first, *details = _exception_chain_messages(exc)
+            typer.echo(f"Error: {first}", err=True)
+            for detail in details:
+                typer.echo(f"  {detail}", err=True)
+            raise typer.Exit(code=1) from exc
+
+
 # Crash reports never list local variables: they can hold API keys and tokens.
-app = typer.Typer(add_completion=False, pretty_exceptions_show_locals=False)
+app = typer.Typer(cls=_Commands, add_completion=False, pretty_exceptions_show_locals=False)
 
 
 @app.command()
@@ -113,7 +133,6 @@ def transcribe(
 ) -> None:
     """Run transcription for a workspace; recommended with podcast-transcript + Voxhelm."""
     from podcast_pipeline.entrypoints.transcribe import TranscribeConfig, TranscriptionMode, run_transcribe
-    from podcast_pipeline.workspace_store import WorkspaceStoreError
 
     try:
         resolved_mode = TranscriptionMode(mode.strip().lower())
@@ -121,14 +140,7 @@ def transcribe(
         raise typer.BadParameter("mode must be 'draft' or 'final'") from exc
 
     config = TranscribeConfig(command=command, args=tuple(arg) if arg else None, timeout_seconds=timeout)
-    try:
-        run_transcribe(workspace=workspace, mode=resolved_mode, config=config)
-    except WorkspaceStoreError as exc:
-        first, *details = _exception_chain_messages(exc)
-        typer.echo(f"Error: {first}", err=True)
-        for detail in details:
-            typer.echo(f"  {detail}", err=True)
-        raise typer.Exit(code=1) from exc
+    run_transcribe(workspace=workspace, mode=resolved_mode, config=config)
 
 
 def _exception_chain_messages(exc: BaseException) -> list[str]:
@@ -223,7 +235,6 @@ def draft(
         ChunkRecoveryError,
         ChunkSourceChangedError,
     )
-    from podcast_pipeline.workspace_store import WorkspaceStoreError
 
     try:
         if timeout is not None:
@@ -253,7 +264,6 @@ def draft(
         DrafterAnswerError,
         SummarizationResourceError,
         SummarizerAnswerError,
-        WorkspaceStoreError,
     ) as exc:
         typer.echo(f"Error: {exc}", err=True)
         raise typer.Exit(code=1) from exc

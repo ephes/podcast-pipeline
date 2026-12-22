@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `podcast produce`, `cms-draft`, `cms-publish` and `review` report a broken `episode.yaml` with its place, for example
+  a duplicate key. They printed a traceback.
+
 - An empty `auphonic.input_file` is reported as missing instead of naming the workspace directory as input, and a
   malformed `cms.base_url` is reported instead of ending in a traceback.
 
