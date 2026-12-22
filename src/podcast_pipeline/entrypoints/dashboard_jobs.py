@@ -219,24 +219,30 @@ def run_draft_job(ctx: DashboardContext, job: BackgroundJob, candidates_count: i
 
 def run_summarize_job(ctx: DashboardContext, job: BackgroundJob) -> None:
     with _reports_failure(ctx, job):
-        from podcast_pipeline.drafter_runner import workspace_drafter
+        from podcast_pipeline.agent_cli_config import load_agent_cli_bundle
+        from podcast_pipeline.draft_checkpoint import drafter_config, summary_checkpoint
+        from podcast_pipeline.drafter_runner import DrafterCliRunner
         from podcast_pipeline.prompting import PromptRenderer, default_prompt_registry
         from podcast_pipeline.summarization_llm import run_llm_summarization
         from podcast_pipeline.transcript_chunker import discover_complete_chunk_ids
 
         with _captured_progress(ctx, job):
-            runner = workspace_drafter(ctx.workspace)
+            drafter = load_agent_cli_bundle(workspace=ctx.workspace).drafter
+            runner = DrafterCliRunner(config=drafter, cwd=str(ctx.workspace))
             renderer = PromptRenderer(default_prompt_registry())
             chunk_ids = discover_complete_chunk_ids(ctx.layout)
             if not chunk_ids:
                 raise RuntimeError("No chunks found. Run draft or chunking first.")
-            run_llm_summarization(
-                layout=ctx.layout,
-                chunk_ids=chunk_ids,
-                runner=runner,
-                renderer=renderer,
-                hosts=ctx.store.read_episode_hosts(),
-            )
+            hosts = ctx.store.read_episode_hosts()
+            with summary_checkpoint(ctx.workspace, config=drafter_config(drafter)) as checkpoint:
+                run_llm_summarization(
+                    layout=ctx.layout,
+                    chunk_ids=chunk_ids,
+                    runner=runner,
+                    renderer=renderer,
+                    hosts=hosts,
+                    checkpoint=checkpoint,
+                )
 
         with ctx.lock:
             ctx.finish_job(job, "completed")

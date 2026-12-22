@@ -1,8 +1,9 @@
 from __future__ import annotations
 
 import json
+import shutil
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import pytest
 from typer.testing import CliRunner
@@ -10,6 +11,9 @@ from typer.testing import CliRunner
 from podcast_pipeline.cli_process import AgentRunnerError
 from podcast_pipeline.domain.models import AssetKind
 from podcast_pipeline.entrypoints.cli import app
+
+if TYPE_CHECKING:
+    from podcast_pipeline.dashboard_context import BackgroundJob
 
 
 def _fixture_dir() -> Path:
@@ -488,6 +492,7 @@ class _CountingDrafter:
         return steps
 
 
+_SUMMARIES = ["chunk 1", "chunk 2", "chunk 3", "episode"]
 _ASSETS = [kind.value for kind in AssetKind]
 
 
@@ -621,37 +626,135 @@ def test_resume_with_the_same_transcript_keeps_the_summary(
     assert (workspace / "transcript" / "transcript.txt").read_text() == transcript.read_text()
 
 
-def test_dashboard_draft_continues_after_a_failure(tmp_path: Path, drafter: _CountingDrafter) -> None:
-    from podcast_pipeline.dashboard_context import BackgroundJob, DashboardContext
-    from podcast_pipeline.entrypoints import dashboard_jobs
+class _Dashboard:
+    """An episode with a transcript of three chunks and the draft buttons of the dashboard."""
 
-    workspace = tmp_path / "workspace"
-    (workspace / "transcript").mkdir(parents=True)
-    (workspace / "episode.yaml").write_text("episode_id: ep\n")
-    _write_long_transcript(workspace / "transcript" / "transcript.txt")
-    ctx = DashboardContext(workspace=workspace)
+    def __init__(self, workspace: Path) -> None:
+        from podcast_pipeline.dashboard_context import DashboardContext
 
-    def click() -> BackgroundJob:
-        job = ctx.create_job("draft")
+        (workspace / "transcript").mkdir(parents=True)
+        (workspace / "episode.yaml").write_text("episode_id: ep\n")
+        _write_long_transcript(workspace / "transcript" / "transcript.txt")
+        self.ctx = DashboardContext(workspace=workspace)
+
+    def _click(self, stage: str, target: Any, *args: Any) -> BackgroundJob:
+        from podcast_pipeline.entrypoints import dashboard_jobs
+
+        job = self.ctx.create_job(stage)
         with dashboard_jobs.serve_stderr():
-            dashboard_jobs.job_worker(dashboard_jobs.run_draft_job)(ctx, job, 1, None)
+            dashboard_jobs.job_worker(target)(self.ctx, job, *args)
         return job
 
+    def draft(self) -> BackgroundJob:
+        from podcast_pipeline.entrypoints import dashboard_jobs
+
+        return self._click("draft", dashboard_jobs.run_draft_job, 1, None)
+
+    def summarize(self) -> BackgroundJob:
+        from podcast_pipeline.entrypoints import dashboard_jobs
+
+        return self._click("summarize", dashboard_jobs.run_summarize_job)
+
+
+@pytest.fixture
+def dashboard(tmp_path: Path) -> _Dashboard:
+    return _Dashboard(tmp_path / "workspace")
+
+
+def test_dashboard_draft_continues_after_a_failure(dashboard: _Dashboard, drafter: _CountingDrafter) -> None:
     drafter.fail_at = _ASSETS[-1]
-    assert click().error == "late failure"
-    assert drafter.take_steps() == ["chunk 1", "chunk 2", "chunk 3", "episode", *_ASSETS]
+    assert dashboard.draft().error == "late failure"
+    assert drafter.take_steps() == [*_SUMMARIES, *_ASSETS]
 
     drafter.fail_at = ""
-    job = click()
+    job = dashboard.draft()
     assert job.status == "completed", job.error
     assert "without --resume" in job.progress[0].text
     assert drafter.take_steps() == [_ASSETS[-1]]
 
     # After a finished draft, the button asks for a new set of candidates.
-    job = click()
+    job = dashboard.draft()
     assert job.status == "completed", job.error
     assert "without --resume" not in job.progress[0].text
     assert drafter.take_steps() == _ASSETS
+
+
+@pytest.mark.parametrize("change", ["none", "hosts", "drafter"])
+def test_dashboard_summarize_continues_after_a_failure(
+    tmp_path: Path, dashboard: _Dashboard, drafter: _CountingDrafter, change: str
+) -> None:
+    workspace = dashboard.ctx.workspace
+    summary = dashboard.ctx.layout.episode_summary_json_path()
+    assert dashboard.draft().status == "completed"
+    drafter.take_steps()
+    before = summary.read_bytes()
+
+    drafter.fail_at = "episode"
+    assert dashboard.summarize().error == "late failure"
+    assert drafter.take_steps() == _SUMMARIES
+    assert summary.read_bytes() == before
+
+    drafter.fail_at = ""
+    if change == "hosts":
+        (workspace / "episode.yaml").write_text("episode_id: ep\nhosts: [New Host]\n")
+    elif change == "drafter":
+        (tmp_path / "config.yaml").write_text("agents: {drafter: {command: fake, args: [--model, other]}}")
+    job = dashboard.summarize()
+    assert job.status == "completed", job.error
+    assert drafter.take_steps() == (["episode"] if change == "none" else _SUMMARIES)
+    renewed = summary.read_bytes()
+    assert renewed != before
+
+    # After a finished summary, the button asks for a new one.
+    assert dashboard.summarize().status == "completed"
+    assert drafter.take_steps() == _SUMMARIES
+    assert summary.read_bytes() != renewed
+
+
+def test_dashboard_summarize_leaves_an_interrupted_draft_alone(
+    tmp_path: Path, dashboard: _Dashboard, drafter: _CountingDrafter
+) -> None:
+    workspace = dashboard.ctx.workspace
+    drafter.fail_at = _ASSETS[-1]
+    assert dashboard.draft().status == "failed"
+    drafter.take_steps()
+
+    # The button asks for a new summary, and continues that one after a failure.
+    drafter.fail_at = "chunk 2"
+    assert dashboard.summarize().status == "failed"
+    assert drafter.take_steps() == ["chunk 1", "chunk 2"]
+    pending = shutil.copytree(workspace, tmp_path / "copy")
+
+    drafter.fail_at = ""
+    assert dashboard.summarize().status == "completed"
+    assert drafter.take_steps() == ["chunk 2", "chunk 3", "episode"]
+    assert not list((workspace / ".summary-parts").iterdir())
+    # Texts written for the previous summary are not mixed with the new one.
+    code, output = _draft(workspace, "--resume")
+    assert code == 0, output
+    assert drafter.take_steps() == _ASSETS
+
+    # While the new summary is unfinished, the draft still has all its parts.
+    transcript = _write_long_transcript(tmp_path / "transcript.txt")
+    code, output = _draft(pending, "--resume", "--transcript", str(transcript))
+    assert code == 0, output
+    assert drafter.take_steps() == [_ASSETS[-1]]
+
+
+def test_unusable_saved_part_of_a_dashboard_summary(dashboard: _Dashboard, drafter: _CountingDrafter) -> None:
+    assert dashboard.draft().status == "completed"
+    drafter.fail_at = "episode"
+    assert dashboard.summarize().status == "failed"
+    drafter.take_steps()
+    drafter.fail_at = ""
+    saved = dashboard.ctx.workspace / ".summary-parts" / "chunk_0002.json"
+    saved.write_text("{")
+    error = dashboard.summarize().error or ""
+    assert "Delete the file" in error and "podcast draft" not in error
+    assert not drafter.take_steps()
+    saved.unlink()
+    assert dashboard.summarize().status == "completed"
+    assert drafter.take_steps() == ["chunk 2", "episode"]
 
 
 def test_unusable_episode_summary_is_asked_for_again(

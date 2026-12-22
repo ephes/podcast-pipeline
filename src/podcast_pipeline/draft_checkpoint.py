@@ -1,4 +1,4 @@
-"""Private checkpoints of an interrupted draft: finished summaries and asset candidates."""
+"""Private checkpoints of an interrupted draft or summary: finished summaries and asset candidates."""
 
 from __future__ import annotations
 
@@ -7,13 +7,14 @@ import hashlib
 import json
 import os
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import AbstractContextManager, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TypeVar
 
 from pydantic import BaseModel
 
+from podcast_pipeline.agent_cli_config import AgentCliConfig
 from podcast_pipeline.domain.intermediate_formats import ChunkSummary, EpisodeSummary
 from podcast_pipeline.domain.models import AssetKind, Candidate
 from podcast_pipeline.file_inputs import read_regular_utf8
@@ -23,6 +24,7 @@ from podcast_pipeline.workspace_store import atomic_write_text
 # One runner response fits 8 MiB; allow room for generated metadata.
 _MAX_CHECKPOINT_BYTES = 16 * 1024 * 1024
 _DIRECTORY = ".draft-candidates"
+_SUMMARY_DIRECTORY = ".summary-parts"
 _MARKER = "pending"
 _START_FRESH = "Run podcast draft without --resume to start over."
 
@@ -55,7 +57,11 @@ def _read_saved(path: Path, model: type[_SavedT]) -> _SavedT | None:
     except FileNotFoundError:
         return None
     except ValueError:
-        raise DraftCheckpointError(f"Invalid draft checkpoint at {path}. {_START_FRESH}") from None
+        # A new draft does not replace the saved parts of "Summarize Only".
+        advice = (
+            "Delete the file to generate this part again." if path.parent.name == _SUMMARY_DIRECTORY else _START_FRESH
+        )
+        raise DraftCheckpointError(f"Invalid draft checkpoint at {path}. {advice}") from None
 
 
 @dataclass(frozen=True)
@@ -138,9 +144,31 @@ def has_interrupted_draft(workspace: Path) -> bool:
     return (workspace / _DIRECTORY / _MARKER).is_file()
 
 
+def drafter_config(drafter: AgentCliConfig) -> str:
+    """The settings that shape the model output; a longer timeout on retry keeps completed work."""
+    return json.dumps([drafter.command, list(drafter.args), drafter.kind])
+
+
 @contextmanager
-def draft_checkpoint(workspace: Path, *, config: str, resume: bool) -> Iterator[DraftCheckpoint]:
-    directory = workspace / _DIRECTORY
+def summary_checkpoint(workspace: Path, *, config: str) -> Iterator[DraftCheckpoint]:
+    """Continue an interrupted run that only summarizes, or start one.
+
+    It has its own directory: summarizing again on purpose must neither reuse nor discard what a draft saved.
+    """
+    directory = workspace / _SUMMARY_DIRECTORY
+    resume = (directory / _MARKER).is_file()
+    with _checkpoint(directory, config=config, resume=resume) as checkpoint:
+        if not resume:
+            checkpoint.start_fresh()
+        yield checkpoint
+
+
+def draft_checkpoint(workspace: Path, *, config: str, resume: bool) -> AbstractContextManager[DraftCheckpoint]:
+    return _checkpoint(workspace / _DIRECTORY, config=config, resume=resume)
+
+
+@contextmanager
+def _checkpoint(directory: Path, *, config: str, resume: bool) -> Iterator[DraftCheckpoint]:
     if resume and not directory.exists():
         raise DraftCheckpointError("No interrupted candidate generation. Run draft without --resume.")
     directory.mkdir(mode=0o700, exist_ok=True)

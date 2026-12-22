@@ -24,6 +24,10 @@
 - "Run Full Draft" in the dashboard continues a draft that stopped early instead of starting all texts over. To start
   over on purpose, run `podcast draft` without `--resume`.
 
+- "Summarize Only" in the dashboard keeps the finished chunk summaries of a run that stopped early. The next click
+  continues there if text, prompt, hosts and drafter command are unchanged; it asked the model for all of them again.
+  After a finished summary, the button still makes a new one.
+
 - An agent or transcriber that is stopped early (time limit, output limit, Ctrl-C) gets SIGTERM and up to five seconds
   to clean up before SIGKILL. Before, `transcribe` could not stop its Whisper process, which kept running unnoticed.
   This needs a podcast-transcript version that handles SIGTERM.

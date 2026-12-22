@@ -274,6 +274,8 @@ While `podcast draft` runs, `.draft-candidates/` holds each finished chunk summa
 its prompt and the drafter command. `podcast draft --resume` reuses only entries with a matching digest, so a changed
 chunk, host list, prompt or drafter command is summarized again. A complete published episode summary is reused without
 this check; `--resume --transcript FILE` clears it first, so that the digests decide.
+**Summarize Only** in the dashboard keeps its parts under the same rules in `.summary-parts/`, so that a new summary
+neither reuses nor discards what an interrupted draft saved.
 
 These are local recovery boundaries, not multi-file atomic transactions or cross-process draft scheduling.
 If process death between directory renames leaves `transcript/chunks` absent, discovery and writers

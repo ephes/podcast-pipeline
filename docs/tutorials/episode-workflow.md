@@ -117,6 +117,10 @@ reused; to summarize the same transcript again, add `--transcript` without `--re
 **Run Full Draft** in the dashboard continues a draft that stopped early, like `--resume`. After a finished draft it
 generates a fresh set. To discard pending work, run `podcast draft` without `--resume`.
 
+**Summarize Only** saves its finished parts the same way, in `.summary-parts/`. If it stops early, the next click
+continues there. Once the summary is finished, the button makes a new one. Drafts and **Summarize Only** do not use each
+other's saved parts. To discard the saved parts of an unfinished summary, delete `.summary-parts/`.
+
 The `--host` flag is repeatable and persists host names to `episode.yaml`. On subsequent runs without `--host`, the
 stored names are reused automatically. Host names are injected into all LLM prompts (summarization and candidate
 generation) to prevent hallucinated speaker names. The dashboard's Summarize action also uses the stored hosts

@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import json
 import os
 import shutil
 import stat
@@ -132,7 +131,7 @@ def run_llm_pipeline(
     """Run the real LLM-backed draft pipeline."""
     from podcast_pipeline.agent_cli_config import load_agent_cli_bundle
     from podcast_pipeline.asset_candidates_llm import generate_draft_candidates_llm
-    from podcast_pipeline.draft_checkpoint import draft_checkpoint
+    from podcast_pipeline.draft_checkpoint import draft_checkpoint, drafter_config
     from podcast_pipeline.drafter_runner import DrafterCliRunner
     from podcast_pipeline.prompting import PromptRenderer, default_prompt_registry
     from podcast_pipeline.summarization_llm import run_llm_summarization
@@ -150,10 +149,7 @@ def run_llm_pipeline(
         cwd=str(workspace),
     )
 
-    # Only settings that shape the model output bind a checkpoint; a longer timeout on retry keeps completed sets.
-    drafter = bundle.drafter
-    config = json.dumps([drafter.command, list(drafter.args), drafter.kind])
-    with draft_checkpoint(workspace, config=config, resume=resume) as checkpoint:
+    with draft_checkpoint(workspace, config=drafter_config(bundle.drafter), resume=resume) as checkpoint:
         if transcript is not None:
             _ingest_transcript(store=store, transcript=transcript, config=chunker_config)
         if hosts:
