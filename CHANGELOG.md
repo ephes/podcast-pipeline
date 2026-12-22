@@ -6,6 +6,9 @@
   to clean up before SIGKILL. Before, `transcribe` could not stop its Whisper process, which kept running unnoticed.
   This needs a podcast-transcript version that handles SIGTERM.
 
+- `podcast status` reports a broken `episode.yaml` as `invalid` and names the reason. It said `ok`. An impossible date
+  such as `2026-99-99` ended the command in a traceback.
+
 - `podcast produce`, `cms-draft`, `cms-publish` and `review` report a broken `episode.yaml` with its place, for example
   a duplicate key. They printed a traceback.
 

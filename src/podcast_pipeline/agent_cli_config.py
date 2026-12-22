@@ -155,7 +155,7 @@ def _load_yaml_mapping(path: Path) -> dict[str, Any]:
         raise AgentCliConfigError(f"Cannot read UTF-8 configuration at {path}: {type(exc).__name__}") from exc
     try:
         loaded = yaml.safe_load(text)
-    except yaml.YAMLError as exc:
+    except (yaml.YAMLError, ValueError) as exc:  # ValueError: for example the date 2026-99-99
         raise AgentCliConfigError(f"Invalid YAML at {path}: {exc}") from exc
 
     if loaded is None:

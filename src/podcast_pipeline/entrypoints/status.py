@@ -19,7 +19,7 @@ from podcast_pipeline.cms_api import CmsApiError
 from podcast_pipeline.cms_draft import CmsConfig, load_cms_config
 from podcast_pipeline.cms_recovery import CMS_RECOVERY_MAX_BYTES, parse_cms_draft_state
 from podcast_pipeline.control_json import json_depth_allowed, load_control_json, unique_json_members
-from podcast_pipeline.domain.episode_yaml import try_load_episode_yaml
+from podcast_pipeline.domain.episode_yaml import EpisodeYaml, try_load_episode_yaml
 from podcast_pipeline.domain.models import (
     AssetKind,
     EpisodeWorkspace,
@@ -221,9 +221,11 @@ def _build_checklist(
     state_status = "ok" if state_error is None and layout.state_json.exists() else "missing"
     if state_error is not None:
         state_status = "invalid"
+    episode, episode_status, episode_steps = _load_episode_yaml(inspection)
+    next_steps.extend(episode_steps)
     checklist.extend(
         [
-            _format_check("episode.yaml", "ok" if layout.episode_yaml.exists() else "missing"),
+            _format_check("episode.yaml", episode_status),
             _format_check("state.json", state_status),
         ],
     )
@@ -295,7 +297,7 @@ def _build_checklist(
     if produce_step:
         next_steps.append(produce_step)
 
-    cms_line, cms_step = _cms_status(inspection, workspace_arg)
+    cms_line, cms_step = _cms_status(inspection, episode, workspace_arg)
     checklist.append(_format_check("cms/draft.json", cms_line))
     next_steps.append(cms_step)
     return _dedupe_lines(checklist), _dedupe_lines(next_steps)
@@ -335,7 +337,7 @@ def _production_status(
     return production, f"After selecting copy, run `podcast produce --workspace {workspace_arg}` for Auphonic outputs."
 
 
-def _cms_status(inspection: _Inspection, workspace_arg: str) -> tuple[str, str]:
+def _cms_status(inspection: _Inspection, episode: EpisodeYaml | None, workspace_arg: str) -> tuple[str, str]:
     draft_step = f"Run `podcast cms-draft --workspace {workspace_arg}` after preparing the audio and copy."
     try:
         data = inspection.read_json(inspection.layout.cms_draft_json, control_limit=CMS_RECOVERY_MAX_BYTES)
@@ -351,7 +353,7 @@ def _cms_status(inspection: _Inspection, workspace_arg: str) -> tuple[str, str]:
         f"episode_id={draft.episode_id or 'none'}, audio_attached={str(draft.audio_attached).lower()}, "
         f"transcript_pending={str(draft.transcript_pending).lower()}"
     )
-    config = _configured_cms(inspection)
+    config = _configured_cms(episode)
     # cms-draft and cms-publish ignore ids recorded for another site and refuse another podcast's
     # checkpoint, so only a checkpoint for the configured target can justify the publish hint.
     if config is None or draft.base_url != config.base_url:
@@ -373,21 +375,32 @@ def _cms_status(inspection: _Inspection, workspace_arg: str) -> tuple[str, str]:
     return fields, draft_step
 
 
-def _configured_cms(inspection: _Inspection) -> CmsConfig | None:
-    """The locally configured CMS target, or None when it cannot be determined (no network).
-
-    episode.yaml is read through the inspection budget; the global config is user-owned.
-    """
-    path = inspection.layout.episode_yaml
+def _configured_cms(episode: EpisodeYaml | None) -> CmsConfig | None:
+    """The locally configured CMS target, or None when it cannot be determined (no network)."""
+    if episode is None:
+        return None
     try:
-        result = try_load_episode_yaml(parse_yaml_mapping(inspection.read_text(path), path))
-        if result.value is None:
-            return None
-        return load_cms_config(result.value.to_mapping(exclude_unset=True))
-    except _IncompleteInspection:
-        raise
+        return load_cms_config(episode.to_mapping(exclude_unset=True))
     except (OSError, ValueError, RecursionError, WorkspaceStoreError):
         return None
+
+
+def _load_episode_yaml(inspection: _Inspection) -> tuple[EpisodeYaml | None, str, list[str]]:
+    """Read episode.yaml through the inspection budget; return it with its status and next steps."""
+    path = inspection.layout.episode_yaml
+    if not os.path.lexists(path):
+        return None, "missing", []
+    try:
+        result = try_load_episode_yaml(parse_yaml_mapping(inspection.read_text(path), path))
+    except WorkspaceStoreError as exc:
+        error = str(exc)
+    except (OSError, ValueError, RecursionError) as exc:
+        error = f"expected a regular UTF-8 file of at most 8 MiB ({exc})"
+    else:
+        if result.value is not None:
+            return result.value, "ok", []
+        error = result.error or "unknown error"
+    return None, "invalid", [f"Fix episode.yaml: {' '.join(error.split())}"]
 
 
 def _load_workspace_state(

@@ -1012,9 +1012,10 @@ without such IDs gets the normal `podcast cms-draft` hint. Without a configured
 `cms-publish` confirms it before publishing.
 Check the preview and any manual steps in Wagtail before publishing. These lines describe local records.
 Status never contacts either service. A malformed CMS checkpoint is marked invalid and the
-rest of the checklist is still available. Its 64 KiB limit applies before the shared inspection budget,
+rest of the checklist is still available. The same applies to `episode.yaml`: it is listed as `invalid`, and the
+next steps name the reason. The checkpoint's 64 KiB limit applies before the shared inspection budget,
 so an oversized checkpoint is reported invalid without ending the inspection. Reading `episode.yaml`
-for the CMS target counts against the budget too.
+counts against the budget too.
 
 `podcast status --workspace <episode>` is read-only. Status JSON must be coherent regular UTF-8
 workspace files (no symlink components), at most 8 MiB each and 64 JSON container levels deep.

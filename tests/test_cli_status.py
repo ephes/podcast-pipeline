@@ -347,3 +347,44 @@ def test_status_refuses_redirected_chunk_summary_directory(tmp_path: Path) -> No
     assert result.exit_code == 0, result.output
     assert "Replace `summaries/chunks` with regular directories inside the workspace" in result.output
     assert "podcast draft" not in result.output
+
+
+@pytest.mark.parametrize(
+    ("content", "reason"),
+    [
+        (b"episode_id: one\nepisode_id: two\n", "Duplicate YAML key at {path}, line 2, column 1"),
+        (b"episode_id: [\n", "Invalid YAML at {path}: "),
+        (b"- a\n", "Expected mapping YAML at {path}, got list"),
+        (b"", "episode_id"),
+        (b"episode_id: 3\n", "episode_id"),
+        (b"episode_id: \xff\n", "utf-8"),
+        (b"episode_id: ep\nrecorded: 2026-99-99\n", "Invalid YAML at {path}: month must be in 1..12"),
+    ],
+)
+def test_status_reports_a_broken_episode_yaml(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content: bytes, reason: str
+) -> None:
+    monkeypatch.setenv("PODCAST_PIPELINE_CONFIG", str(tmp_path / "no-global-config.yaml"))
+    path = tmp_path / "episode.yaml"
+    path.write_bytes(content)
+    result = CliRunner().invoke(app, ["status", "--workspace", str(tmp_path)])
+    assert result.exit_code == 0, result.output
+    assert "  - episode.yaml: invalid\n" in result.output
+    (step,) = [line for line in result.output.splitlines() if line.startswith("Fix episode.yaml")]
+    assert reason.format(path=path) in step
+
+    path.write_text("episode_id: ep\n")
+    result = CliRunner().invoke(app, ["status", "--workspace", str(tmp_path)])
+    assert "  - episode.yaml: ok\n" in result.output
+    assert "Fix episode.yaml" not in result.output
+    path.unlink()
+    result = CliRunner().invoke(app, ["status", "--workspace", str(tmp_path)])
+    assert "  - episode.yaml: missing\n" in result.output
+    assert "Fix episode.yaml" not in result.output
+
+
+def test_status_reports_a_dangling_episode_yaml_symlink(tmp_path: Path) -> None:
+    (tmp_path / "episode.yaml").symlink_to(tmp_path / "gone.yaml")
+    result = CliRunner().invoke(app, ["status", "--workspace", str(tmp_path)])
+    assert result.exit_code == 0, result.output
+    assert "  - episode.yaml: invalid\n" in result.output

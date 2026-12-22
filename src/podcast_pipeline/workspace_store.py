@@ -330,7 +330,7 @@ def parse_yaml_mapping(text: str, path: Path) -> dict[str, Any]:
         raise WorkspaceStoreError(
             f"Duplicate YAML key at {path}, line {mark.line + 1}, column {mark.column + 1}"
         ) from None
-    except yaml.YAMLError as exc:
+    except (yaml.YAMLError, ValueError) as exc:  # ValueError: for example the date 2026-99-99
         raise WorkspaceStoreError(f"Invalid YAML at {path}: {exc}") from exc
 
     if loaded is None:
