@@ -15,22 +15,31 @@ agents:
   creator:
     command: codex
     args:
-      - --format
-      - json
+      - exec
+      - --skip-git-repo-check
+      - --sandbox
+      - read-only
+      - "-"
     kind: codex
     install_hint: https://github.com/openai/codex#install
     check_command: codex --version
   reviewer:
     command: claude
     args:
-      - --format
-      - json
+      - -p
     kind: claude
 ```
 
 Notes:
 
 - `command` must be a single executable (no whitespace). Put extra flags in `args`.
+- The CLI gets the prompt on stdin and must print only its JSON answer to stdout. Bare `codex` needs a terminal and
+  fails here, so it has to run as `codex exec ... -`.
+- Without configuration the creator runs `codex` with the `args` shown above, the reviewer and drafter run `claude`.
+  The default `args` also apply when the creator's `command` is `codex` and `args` is omitted. They never apply to
+  another `command` or role, and `args` you set replace them. To use `codex` as reviewer or drafter, set the `args`
+  there as well. Earlier versions of this page showed `--format json`, which neither
+  CLI accepts; replace it in existing configurations.
 - Explicit command paths must be executable regular files; symlinks to such files are supported.
   Bare command names are resolved on PATH. Directories and nonexecutable files fail preflight.
 - Missing agent configuration files use defaults. For agent settings, directories, unreadable files

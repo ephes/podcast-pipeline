@@ -38,8 +38,11 @@ agents:
   creator:
     command: codex
     args:
-      - --format
-      - json
+      - exec
+      - --skip-git-repo-check
+      - --sandbox
+      - read-only
+      - "-"
     kind: codex
 auphonic:
   preset: podcast_pipeline_multitrack

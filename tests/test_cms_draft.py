@@ -980,6 +980,59 @@ def test_host_without_contributor_mapping_is_a_manual_step(
     assert json.loads((workspace / "cms" / "draft.json").read_text(encoding="utf-8"))["transcript_pending"] is True
 
 
+def test_rerun_keeps_a_host_credited_by_hand(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fake: FakeCast, capsys: pytest.CaptureFixture[str]
+) -> None:
+    workspace = _workspace(tmp_path)
+    _config(tmp_path, monkeypatch, contributors={"Jochen": "jochen"})
+    _all_endpoints(fake)
+    _run(workspace)
+    # The printed step asks for this credit, then for a re-run.
+    fake.episodes[141]["contributors"].append({"slug": "dominik", "role": "host"})
+    capsys.readouterr()
+
+    _run(workspace)
+
+    assert fake.episodes[141]["contributors"] == [
+        {"slug": "jochen", "role": "host"},
+        {"slug": "dominik", "role": "host"},
+    ]
+    assert "a re-run cannot confirm the credit" in capsys.readouterr().out
+    assert fake.calls("POST", "/api/editor/episodes/141/transcript/") == []
+
+
+def test_rerun_adds_missing_contributors_after_the_existing_credits(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fake: FakeCast, capsys: pytest.CaptureFixture[str]
+) -> None:
+    workspace = _workspace(tmp_path)
+    _config(tmp_path, monkeypatch)
+    _all_endpoints(fake)
+    _run(workspace)
+    # In Wagtail: a guest added first, Jochen's role changed, Dominik removed.
+    fake.episodes[141]["contributors"] = [
+        {"slug": "gast", "role": "guest"},
+        {"slug": "jochen", "role": "guest"},
+    ]
+    capsys.readouterr()
+
+    _run(workspace)
+
+    assert fake.episodes[141]["contributors"] == [
+        {"slug": "gast", "role": "guest"},
+        {"slug": "jochen", "role": "guest"},
+        {"slug": "dominik", "role": "host"},
+    ]
+    out = capsys.readouterr().out
+    assert "Set contributors: gast (guest), jochen (guest), dominik (host)." in out
+    assert "Kept the role of jochen from the draft, not host" in out
+    patches = len(fake.calls("PATCH", "/api/editor/episodes/141/"))
+
+    _run(workspace)
+
+    (update,) = fake.calls("PATCH", "/api/editor/episodes/141/")[patches:]
+    assert "contributors" not in json.loads(update.content)
+
+
 def test_refuses_to_change_live_episode(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fake: FakeCast) -> None:
     workspace = _workspace(tmp_path)
     _config(tmp_path, monkeypatch)

@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+import re
 import sys
 from pathlib import Path
 
 import pytest
+import yaml
 
 from podcast_pipeline.agent_cli_config import (
     AGENT_TIMEOUT_ENV,
@@ -18,6 +20,8 @@ from podcast_pipeline.agent_cli_config import (
 
 # Use the current Python interpreter as a known-good executable on all platforms.
 _EXISTING_CMD = sys.executable
+
+CODEX_CREATOR = ("codex", "exec", "--skip-git-repo-check", "--sandbox", "read-only", "-")
 
 
 def _bundle_with_commands(
@@ -136,7 +140,39 @@ def test_config_read_failures_become_issues(tmp_path: Path, monkeypatch: pytest.
 
 def test_absent_config_uses_defaults(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("PODCAST_PIPELINE_CONFIG", str(tmp_path / "absent.yaml"))
-    assert load_agent_cli_bundle(workspace=None).creator.command == "codex"
+    bundle = load_agent_cli_bundle(workspace=None)
+    assert (bundle.creator.command, *bundle.creator.args) == CODEX_CREATOR
+
+
+@pytest.mark.parametrize(
+    ("creator", "expected"),
+    [
+        ("{timeout_seconds: 60}", CODEX_CREATOR),
+        ("{command: codex}", CODEX_CREATOR),
+        ("{command: codex, args: [exec, -]}", ("codex", "exec", "-")),
+        ("{command: codex, args: []}", ("codex",)),
+        ("{command: my-agent}", ("my-agent",)),
+    ],
+)
+def test_default_args_only_apply_to_the_default_command(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, creator: str, expected: tuple[str, ...]
+) -> None:
+    path = tmp_path / "config.yaml"
+    path.write_text(f"agents:\n  creator: {creator}\n", encoding="utf-8")
+    monkeypatch.setenv("PODCAST_PIPELINE_CONFIG", str(path))
+    config = load_agent_cli_bundle(workspace=None).creator
+    assert (config.command, *config.args) == expected
+
+
+@pytest.mark.parametrize("doc", ["configuration.md", "episode-yaml.md"])
+def test_documented_agent_examples_are_valid_invocations(doc: str) -> None:
+    valid = {"creator": CODEX_CREATOR, "reviewer": ("claude", "-p")}
+    text = (Path(__file__).parents[1] / "docs" / "reference" / doc).read_text(encoding="utf-8")
+    blocks = [yaml.safe_load(block) for block in re.findall(r"```yaml\n(.*?)```", text, re.S) if "agents:" in block]
+    roles = {role: raw for block in blocks for role, raw in block["agents"].items() if "args" in raw}
+    assert "creator" in roles
+    for role, raw in roles.items():
+        assert (raw["command"], *raw["args"]) == valid[role]
 
 
 @pytest.mark.parametrize("kind", ["directory", "file", "symlink", "nonexecutable"])

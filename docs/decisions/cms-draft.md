@@ -52,6 +52,9 @@ editor API (DRF token auth). At the time, the API had these limitations:
 - One command replaces the manual upload, page creation and copy pasting; the command reports any steps still needed on older sites.
 - Re-running `cms-draft` replaces Wagtail edits of the fields it sends (title, slug, SEO fields, tags, keywords,
   explicit, overview, detail) with the workspace copy.
+- Contributors are the exception: existing credits on the draft are kept and only missing people are added, because
+  guests may be credited by hand in Wagtail. Removing a host from `hosts` or changing a role in `cms.contributors`
+  therefore does not change credits already on the draft.
 - Changed Audio metadata (title, subtitle, chapter marks) needs `--new-audio` and leaves the old Audio to be deleted in
   Wagtail.
 

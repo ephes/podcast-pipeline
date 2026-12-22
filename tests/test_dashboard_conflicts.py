@@ -1,3 +1,5 @@
+import json
+import sys
 import threading
 import time
 from pathlib import Path
@@ -266,3 +268,46 @@ def test_dashboard_review_of_terminal_protocol_reports_no_agent_calls(tmp_path: 
     assert second.result is not None
     assert second.result["agent_calls"] is False
     assert "no agent calls were made" in second.result["note"]
+
+
+def test_dashboard_review_prompts_include_the_episode_context(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    root = tmp_path / "workspace"
+    root.mkdir()
+    store = EpisodeWorkspaceStore(root)
+    store.write_episode_yaml(
+        {
+            "episode_id": "synthetic",
+            "hosts": ["Synthetic Host"],
+            "inputs": {"chapters": "chapters.txt", "transcript": "transcript.txt"},
+        }
+    )
+    (root / "chapters.txt").write_text("00:00 Synthetic chapter\n", encoding="utf-8")
+    (root / "transcript.txt").write_text("Synthetic transcript\n", encoding="utf-8")
+    replies = {
+        "creator": {"applied": True, "done": True, "candidate": {"content": "Reviewed"}},
+        "reviewer": {"verdict": "ok"},
+    }
+    agent = tmp_path / "agent.py"
+    agent.write_text(
+        "import pathlib, sys\n"
+        "pathlib.Path(sys.argv[1]).write_text(sys.stdin.read(), encoding='utf-8')\n"
+        "print(sys.argv[2])\n",
+        encoding="utf-8",
+    )
+    config = tmp_path / "config.yaml"
+    agents = {
+        role: {"command": sys.executable, "args": [str(agent), str(tmp_path / role), json.dumps(reply)]}
+        for role, reply in replies.items()
+    }
+    config.write_text(json.dumps({"agents": agents}), encoding="utf-8")
+    monkeypatch.setenv("PODCAST_PIPELINE_CONFIG", str(config))
+    ctx = DashboardContext(workspace=root)
+    job = ctx.create_job("review")
+
+    dashboard_web._run_review_job(ctx, job, "description", 1)
+
+    assert job.status == "completed", job.error
+    for role in replies:
+        prompt = (tmp_path / role).read_text(encoding="utf-8")
+        for expected in ("Synthetic Host", "Synthetic chapter", "Synthetic transcript"):
+            assert expected in prompt, role

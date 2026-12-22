@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- Re-running `podcast cms-draft` keeps the contributors already credited on the draft and only adds missing ones.
+  Before, it removed people added in Wagtail. Remove a contributor or change a role in Wagtail.
+
+- Reviews started in the dashboard give creator and reviewer the episode context (summary, chapters, transcript
+  excerpt, hosts), like `podcast review`.
+
+- `podcast review` works without agent configuration: the default creator runs `codex exec` with a read-only sandbox
+  instead of bare `codex`, which needs a terminal. The documented `--format json` examples were invalid for both CLIs;
+  replace them in existing configurations as shown in the [configuration reference](docs/reference/configuration.md).
+
 - `podcast cms-draft` creates missing contributors by slug before attaching the episode credits.
   Set optional `name` and `link` in `cms.contributors`. The offline dry run previews the profiles.
 

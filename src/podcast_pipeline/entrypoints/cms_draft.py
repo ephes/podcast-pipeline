@@ -489,7 +489,10 @@ def _ensure_diarization(run: _DraftRun, audio_id: int, audio: dict[str, Any] | N
 
 
 def _ensure_contributors(run: _DraftRun, episode: dict[str, Any]) -> tuple[dict[str, Any], bool]:
-    """Credit the episode's hosts as contributors; return the episode and whether that is confirmed complete."""
+    """Credit the episode's hosts as contributors; return the episode and whether that is confirmed complete.
+
+    Credits already on the draft may have been added or changed in Wagtail, so they stay as they are.
+    """
     plan = run.plan
     edit_url = run.client.absolute_url(episode.get("edit_url"))
     if not plan.hosts_listed:
@@ -502,7 +505,8 @@ def _ensure_contributors(run: _DraftRun, episode: dict[str, Any]) -> tuple[dict[
     if plan.unmapped_hosts:
         run.steps.append(
             f"Credit {', '.join(plan.unmapped_hosts)} in the Contributors section of {edit_url} (no "
-            "cms.contributors entry maps them to a django-cast contributor; add one to automate this)."
+            "cms.contributors entry maps them to a django-cast contributor; add one to automate this, without it a "
+            "re-run cannot confirm the credit)."
         )
         complete = False
     wanted = plan.contributors_payload()
@@ -515,7 +519,11 @@ def _ensure_contributors(run: _DraftRun, episode: dict[str, Any]) -> tuple[dict[
             f"{_describe_contributors(wanted)}"
         )
         return episode, False
-    if _contributor_refs(episode["contributors"]) != wanted:
+    credited = _contributor_refs(episode["contributors"])
+    missing = _missing_contributors(credited, wanted)
+    if missing:
+        # The API replaces the whole list, so the existing credits have to be sent along.
+        wanted = [*credited, *missing]
         for profile in plan.contributor_profiles:
             if not run.client.has_contributor(profile["slug"]):
                 _revalidate_plan(run)
@@ -537,6 +545,17 @@ def _ensure_contributors(run: _DraftRun, episode: dict[str, Any]) -> tuple[dict[
             return episode, False
         typer.echo(f"Set contributors: {_describe_contributors(wanted)}.")
     return episode, complete
+
+
+def _missing_contributors(credited: list[dict[str, str]], wanted: list[dict[str, str]]) -> list[dict[str, str]]:
+    """The wanted people without any credit; a different role on the draft is kept and reported."""
+    credited_slugs = {ref["slug"] for ref in credited}
+    for ref in wanted:
+        if ref["slug"] in credited_slugs and ref not in credited:
+            typer.echo(
+                f"Kept the role of {ref['slug']} from the draft, not {ref['role']}; change it in Wagtail if needed."
+            )
+    return [ref for ref in wanted if ref["slug"] not in credited_slugs]
 
 
 def _contributor_refs(value: object) -> list[dict[str, str]]:

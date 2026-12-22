@@ -1044,7 +1044,7 @@ def _run_review_job(
 ) -> None:
     try:
         from podcast_pipeline.agent_cli_config import load_agent_cli_bundle
-        from podcast_pipeline.agent_runners import build_local_cli_runners
+        from podcast_pipeline.agent_runners import build_local_cli_runners, load_episode_context_from_workspace
         from podcast_pipeline.prompting import PromptRenderer, default_prompt_registry
         from podcast_pipeline.review_loop_orchestrator import run_review_loop_orchestrator_with_previous
         from podcast_pipeline.workspace_store import EpisodeWorkspaceLayout
@@ -1058,6 +1058,7 @@ def _run_review_job(
                 layout=layout,
                 bundle=bundle,
                 renderer=PromptRenderer(default_prompt_registry()),
+                episode_context=load_episode_context_from_workspace(layout),
             )
             # The resumed checkpoint is read under the review lock, so a concurrent run cannot skew it.
             protocol_state, previous = run_review_loop_orchestrator_with_previous(

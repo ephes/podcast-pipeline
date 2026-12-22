@@ -534,7 +534,10 @@ What `cms-draft` sends:
 - **Contributors**: before changing credits, the command looks up each mapped slug with
   `GET api/editor/contributors/?slug=…`. It creates missing profiles with `POST api/editor/contributors/`,
   then sends just the slugs and episode roles in a draft `PATCH` and checks the returned credits.
-  Without a mapping for every speaker, the transcript waits. Add the missing entries and rerun.
+  Credits already on the draft stay as they are, including people added and roles changed in Wagtail; only
+  missing people are added. To remove someone or change a role on an existing draft, edit it in Wagtail as well.
+  Without a mapping for every speaker, the transcript waits. Add the missing entries and rerun, or credit the
+  speakers in Wagtail and start the transcript there.
 - **Transcript**: Voxhelm transcript generation, but only once diarization is enabled on the Audio and the
   contributors are set, so the transcript gets speaker labels.
 - It prints the Wagtail preview and edit URLs, says plainly that nothing was published, and ends with the numbered
@@ -545,8 +548,8 @@ Re-running it updates the same draft instead of creating a second one:
 - The episode and Audio ids are stored in `cms/draft.json` (per `cms.base_url` and resolved podcast parent), so the draft is found again even
   after the slug changed. Without that file the draft is looked up with `GET api/editor/posts/?parent=<id>&slug=<slug>`.
 - The update is a `PATCH api/editor/episodes/<id>/` with the draft's `latest_revision_id` as `base_revision_id` and
-  `require_unpublished: true`. It sends every field listed above again, so a re-run replaces edits made to them in
-  Wagtail with the workspace copy (make lasting changes in the workspace, or stop re-running `cms-draft` once you
+  `require_unpublished: true`. It sends every episode field listed above again (not the contributors, whose existing
+  credits are kept), so a re-run replaces edits made to those fields in Wagtail with the workspace copy (make lasting changes in the workspace, or stop re-running `cms-draft` once you
   edit in Wagtail). django-cast refuses the update when the draft changes between reading and writing it (re-run) and
   when the episode is already live; `cms-draft` never changes a published episode.
 - The Audio is reused: an Audio uploaded by a run whose episode request then failed (stored in `cms/draft.json`

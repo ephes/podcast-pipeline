@@ -52,7 +52,14 @@ _DEFAULT_HINTS: dict[str, tuple[str, str]] = {
     "claude": ("https://github.com/anthropics/claude-code#install", "claude --version"),
 }
 
-_DEFAULT_CREATOR = AgentCliConfig(role="creator", command="codex", kind="codex")
+# Bare `codex` needs a terminal. `codex exec -` reads the prompt from stdin and prints only the final message
+# to stdout; episode workspaces are usually not Git repositories.
+_DEFAULT_CREATOR = AgentCliConfig(
+    role="creator",
+    command="codex",
+    args=("exec", "--skip-git-repo-check", "--sandbox", "read-only", "-"),
+    kind="codex",
+)
 _DEFAULT_REVIEWER = AgentCliConfig(role="reviewer", command="claude", kind="claude")
 _DEFAULT_DRAFTER = AgentCliConfig(role="drafter", command="claude", kind="claude")
 
@@ -208,7 +215,9 @@ def _parse_agent_cli_config(
             f"agents.{role}.command must not contain whitespace; use agents.{role}.args in {source}",
         )
 
-    args = _parse_args(raw.get("args"), fallback=fallback.args, source=source, role=role)
+    # The default args belong to the default command, not to another configured one.
+    fallback_args = fallback.args if command == fallback.command else ()
+    args = _parse_args(raw.get("args"), fallback=fallback_args, source=source, role=role)
     kind = _parse_optional_str(raw.get("kind"), fallback.kind, source=source, key=f"agents.{role}.kind")
     install_hint = _parse_optional_str(
         raw.get("install_hint"),
