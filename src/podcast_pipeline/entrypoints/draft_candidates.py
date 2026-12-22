@@ -10,19 +10,17 @@ from podcast_pipeline.asset_candidates_stub import (
     generate_draft_candidates,
     validate_candidate_count,
 )
-from podcast_pipeline.file_inputs import read_regular_utf8, read_workspace_utf8
+from podcast_pipeline.episode_inputs import MAX_CHAPTER_BYTES, chapter_lines, read_chapter_text
+from podcast_pipeline.file_inputs import read_regular_utf8
 from podcast_pipeline.summary_inputs import EpisodeSummaryInputError, load_workspace_episode_summary
-from podcast_pipeline.workspace_store import EpisodeWorkspaceStore
-
-MAX_CHAPTER_BYTES = 1024 * 1024
-MAX_CHAPTER_LINES = 200
+from podcast_pipeline.workspace_store import MAX_EPISODE_METADATA_BYTES, EpisodeWorkspaceStore
 
 
 def _chapter_lines(text: str) -> list[str]:
-    physical_lines = text.splitlines()
-    if len(physical_lines) > MAX_CHAPTER_LINES:
-        raise typer.BadParameter("Chapters exceed the 200 physical line limit")
-    return [stripped for line in physical_lines if (stripped := line.strip())]
+    try:
+        return chapter_lines(text)
+    except ValueError:
+        raise typer.BadParameter("Chapters exceed the 200 physical line limit") from None
 
 
 def read_chapter_import(chapters: Path) -> tuple[str, list[str]]:
@@ -34,8 +32,6 @@ def read_chapter_import(chapters: Path) -> tuple[str, list[str]]:
 
 
 def load_workspace_chapters(store: EpisodeWorkspaceStore, *, fallback_if_missing: bool = False) -> list[str]:
-    from podcast_pipeline.dashboard_context import MAX_EPISODE_METADATA_BYTES
-
     default = "transcript/chapters.txt"
     with store.publication_lock():
         try:
@@ -48,7 +44,7 @@ def load_workspace_chapters(store: EpisodeWorkspaceStore, *, fallback_if_missing
             paths.append(default)
         for path in paths:
             try:
-                text = read_workspace_utf8(store.layout.root, Path(path), max_bytes=MAX_CHAPTER_BYTES)
+                text = read_chapter_text(store.layout.root, Path(path))
             except FileNotFoundError:
                 continue
             except (OSError, ValueError):

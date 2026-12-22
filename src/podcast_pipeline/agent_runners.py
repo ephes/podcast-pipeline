@@ -5,8 +5,6 @@ from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
-import typer
-
 from podcast_pipeline.agent_cli_config import AgentCliBundle, AgentCliConfig, resolve_agent_timeout
 from podcast_pipeline.cli_process import CLI_INPUT_LIMIT, AgentRunnerError, encode_cli_input, run_cli_process
 from podcast_pipeline.control_json import load_control_json
@@ -20,11 +18,9 @@ from podcast_pipeline.prompting import (
     PromptStore,
     default_prompt_registry,
     render_creator_prompt,
-    render_episode_context,
     render_reviewer_prompt,
 )
 from podcast_pipeline.review_loop_engine import CreatorInput, CreatorOutput, ReviewerInput
-from podcast_pipeline.summary_inputs import EpisodeSummaryInputError, load_workspace_episode_summary
 from podcast_pipeline.workspace_store import EpisodeWorkspaceLayout, EpisodeWorkspaceStore
 
 GlossaryInput = Mapping[str, str] | Sequence[GlossaryEntry | Mapping[str, Any] | Sequence[str]] | None
@@ -279,87 +275,6 @@ class ClaudeCodeReviewerRunner:
             timeout_seconds=self._timeout_seconds,
             label="Reviewer",
         )
-
-
-def _read_episode_summary(layout: EpisodeWorkspaceLayout) -> tuple[str | None, list[str] | None]:
-    """Load optional review context from an admitted episode summary."""
-    try:
-        summary = load_workspace_episode_summary(layout)
-    except FileNotFoundError:
-        return None, None
-    except EpisodeSummaryInputError as exc:
-        typer.echo(f"Review: optional episode summary omitted ({exc}).", err=True)
-        return None, None
-    return summary.summary_markdown, summary.key_points
-
-
-def _read_input_file(root: Path, inputs: dict[str, Any], key: str) -> str | None:
-    """Read a text file referenced in episode.yaml inputs by key."""
-    rel = inputs.get(key)
-    if not isinstance(rel, str):
-        return None
-    path = root / rel
-    if not path.exists():
-        return None
-    try:
-        return path.read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError):
-        return None
-
-
-def _read_episode_inputs(layout: EpisodeWorkspaceLayout) -> dict[str, Any]:
-    """Read the inputs section from episode.yaml."""
-    import yaml
-
-    if not layout.episode_yaml.exists():
-        return {}
-    try:
-        data = yaml.safe_load(layout.episode_yaml.read_text(encoding="utf-8"))
-        if isinstance(data, dict):
-            inputs = data.get("inputs", {})
-            return dict(inputs) if isinstance(inputs, dict) else {}
-    except (OSError, UnicodeDecodeError, yaml.YAMLError):
-        pass
-    return {}
-
-
-def _read_hosts(layout: EpisodeWorkspaceLayout) -> list[str] | None:
-    """Read hosts list from episode.yaml."""
-    import yaml
-
-    if not layout.episode_yaml.exists():
-        return None
-    try:
-        data = yaml.safe_load(layout.episode_yaml.read_text(encoding="utf-8"))
-        if isinstance(data, dict):
-            hosts = data.get("hosts")
-            if isinstance(hosts, list) and all(isinstance(h, str) for h in hosts):
-                return hosts if hosts else None
-    except (OSError, UnicodeDecodeError, yaml.YAMLError):
-        pass
-    return None
-
-
-def load_episode_context_from_workspace(layout: EpisodeWorkspaceLayout) -> str | None:
-    """Load episode context (summary, chapters, transcript) from workspace files.
-
-    Returns a rendered context string, or None if no context files are found.
-    """
-    summary, key_points = _read_episode_summary(layout)
-
-    inputs = _read_episode_inputs(layout)
-    chapters = _read_input_file(layout.root, inputs, "chapters")
-    transcript_excerpt = _read_input_file(layout.root, inputs, "transcript")
-    hosts = _read_hosts(layout)
-
-    context = render_episode_context(
-        summary=summary,
-        key_points=key_points,
-        chapters=chapters,
-        transcript_excerpt=transcript_excerpt,
-        hosts=hosts,
-    )
-    return context if context else None
 
 
 def build_local_cli_runners(

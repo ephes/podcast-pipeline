@@ -16,10 +16,12 @@ from uuid import UUID
 
 import typer
 
+from podcast_pipeline.asset_candidates_llm import ASSET_GUIDANCE
 from podcast_pipeline.domain.models import AssetKind, Candidate, ProvenanceRef, TextFormat
-from podcast_pipeline.drafter_runner import DrafterRunner
+from podcast_pipeline.drafter_runner import DrafterRunner, workspace_drafter
 from podcast_pipeline.pick_core import custom_selection_format, normalize_custom_selection_text
 from podcast_pipeline.summary_inputs import EpisodeSummaryInputError, load_workspace_episode_summary
+from podcast_pipeline.workspace_store import EpisodeWorkspaceLayout
 
 REFINE_PROVENANCE_KIND = "llm_refine"
 MAX_INSTRUCTION_CHARS = 2000
@@ -87,8 +89,6 @@ def build_refine_prompt(
     editorial_notes: str | None = None,
     episode_summary_markdown: str | None = None,
 ) -> str:
-    from podcast_pipeline.asset_candidates_llm import _ASSET_GUIDANCE
-
     source = source_text.strip()
     instruction = instruction.strip()
     notes_text = (editorial_notes or "").strip()
@@ -110,7 +110,7 @@ def build_refine_prompt(
         context = f"\nEpisode summary (context only):\n{summary}\n"
     prompt = _REFINE_TEMPLATE.format(
         asset_id=asset_id,
-        asset_guidance=_ASSET_GUIDANCE.get(asset_id, f"Text for {asset_id}."),
+        asset_guidance=ASSET_GUIDANCE.get(asset_id, f"Text for {asset_id}."),
         format_rule=format_rule,
         editorial_notes=notes,
         instruction=instruction,
@@ -197,11 +197,7 @@ def refine_asset_text(
         episode_summary_markdown=_episode_summary_markdown(workspace),
     )
     if runner is None:
-        from podcast_pipeline.agent_cli_config import load_agent_cli_bundle
-        from podcast_pipeline.drafter_runner import DrafterCliRunner
-
-        bundle = load_agent_cli_bundle(workspace=workspace)
-        runner = DrafterCliRunner(config=bundle.drafter, timeout_seconds=timeout_seconds, cwd=str(workspace))
+        runner = workspace_drafter(workspace, timeout_seconds=timeout_seconds)
 
     _echo_progress(f"  Refining {asset_id}: {instruction}")
     payload = runner.run(prompt)
@@ -220,8 +216,6 @@ def _echo_progress(message: str) -> None:
 
 def _episode_summary_markdown(workspace: Path) -> str | None:
     """Episode summary as optional context: refinement works without a summary."""
-    from podcast_pipeline.workspace_store import EpisodeWorkspaceLayout
-
     try:
         return load_workspace_episode_summary(EpisodeWorkspaceLayout(root=workspace)).summary_markdown
     except FileNotFoundError:

@@ -10,8 +10,9 @@ import pytest
 
 from podcast_pipeline import agent_runners
 from podcast_pipeline.agent_cli_config import AgentCliConfig
-from podcast_pipeline.agent_runners import ClaudeCodeReviewerRunner, load_episode_context_from_workspace
+from podcast_pipeline.agent_runners import ClaudeCodeReviewerRunner
 from podcast_pipeline.domain.models import Candidate, ProvenanceRef
+from podcast_pipeline.episode_inputs import load_episode_context_from_workspace
 from podcast_pipeline.prompting import (
     PromptInputError,
     PromptRegistry,
@@ -373,6 +374,18 @@ def test_load_episode_context_from_workspace_with_hosts(tmp_path: Path) -> None:
     assert ctx is not None
     assert "Jochen, Dominik" in ctx
     assert "do not invent" in ctx
+
+
+@pytest.mark.parametrize(
+    "episode_yaml",
+    ["episode_id: [", "- not\n- a mapping\n", "inputs: transcript.txt\nhosts: []\n", "hosts: [Ada, 7]\n"],
+    ids=["malformed", "list", "scalar-inputs", "mixed-hosts"],
+)
+def test_load_episode_context_ignores_unusable_metadata(tmp_path: Path, episode_yaml: str) -> None:
+    (tmp_path / "episode.yaml").write_text(episode_yaml, encoding="utf-8")
+    (tmp_path / "transcript.txt").write_text("Synthetic transcript", encoding="utf-8")
+
+    assert load_episode_context_from_workspace(EpisodeWorkspaceLayout(root=tmp_path)) is None
 
 
 def test_load_episode_context_from_workspace_empty(tmp_path: Path) -> None:

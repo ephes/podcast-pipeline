@@ -8,6 +8,7 @@ from unittest.mock import Mock
 import pytest
 
 from podcast_pipeline import asset_candidates_llm as assets
+from podcast_pipeline import episode_inputs
 from podcast_pipeline import summarization_llm as summaries
 from podcast_pipeline.domain.intermediate_formats import ChunkSummary, EpisodeSummary
 from podcast_pipeline.domain.models import ProvenanceRef
@@ -135,9 +136,9 @@ def test_chapter_named_authority_after_read(
 def test_chapter_envelope_before_runner(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str) -> None:
     runner = chapter_workspace(tmp_path, monkeypatch)
     if kind == "bytes":
-        monkeypatch.setattr(assets, "MAX_CHAPTER_BYTES", 10, raising=False)
+        monkeypatch.setattr(episode_inputs, "MAX_CHAPTER_BYTES", 10)
     else:
-        monkeypatch.setattr(assets, "MAX_CHAPTER_LINES", 1, raising=False)
+        monkeypatch.setattr(episode_inputs, "MAX_CHAPTER_LINES", 1)
         (tmp_path / "chapters.txt").write_text("00:00 Intro\n00:10 Main\n")
     with pytest.raises(RuntimeError, match="chapters input"):
         assets.generate_single_asset_candidates_llm(workspace=tmp_path, asset_id="description", candidates_per_asset=1)

@@ -197,22 +197,14 @@ def run_draft_job(ctx: DashboardContext, job: BackgroundJob, candidates_count: i
 
 def run_summarize_job(ctx: DashboardContext, job: BackgroundJob) -> None:
     with _reports_failure(ctx, job):
-        from podcast_pipeline.agent_cli_config import load_agent_cli_bundle
-        from podcast_pipeline.drafter_runner import DrafterCliRunner
+        from podcast_pipeline.drafter_runner import workspace_drafter
         from podcast_pipeline.prompting import PromptRenderer, default_prompt_registry
         from podcast_pipeline.summarization_llm import run_llm_summarization
         from podcast_pipeline.transcript_chunker import discover_complete_chunk_ids
 
         with _captured_progress(ctx, job):
-            bundle = load_agent_cli_bundle(workspace=ctx.workspace)
+            runner = workspace_drafter(ctx.workspace)
             renderer = PromptRenderer(default_prompt_registry())
-            # timeout_seconds=None resolves to the default agent CLI timeout, so a hung
-            # CLI fails the job instead of pinning the stage to "running".
-            runner = DrafterCliRunner(
-                config=bundle.drafter,
-                timeout_seconds=None,
-                cwd=str(ctx.workspace),
-            )
             chunk_ids = discover_complete_chunk_ids(ctx.layout)
             if not chunk_ids:
                 raise RuntimeError("No chunks found. Run draft or chunking first.")
@@ -247,7 +239,8 @@ def run_candidates_job(ctx: DashboardContext, job: BackgroundJob, candidates_cou
 def run_review_job(ctx: DashboardContext, job: BackgroundJob, asset_id: str, max_iterations: int) -> None:
     with _reports_failure(ctx, job):
         from podcast_pipeline.agent_cli_config import load_agent_cli_bundle
-        from podcast_pipeline.agent_runners import build_local_cli_runners, load_episode_context_from_workspace
+        from podcast_pipeline.agent_runners import build_local_cli_runners
+        from podcast_pipeline.episode_inputs import load_episode_context_from_workspace
         from podcast_pipeline.prompting import PromptRenderer, default_prompt_registry
         from podcast_pipeline.review_loop_orchestrator import run_review_loop_orchestrator_with_previous
 

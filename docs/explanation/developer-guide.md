@@ -23,6 +23,10 @@ The project is split into small modules that map to pipeline stages:
   verifies them, for both summarizers.
 - `src/podcast_pipeline/summarization_stub.py` and `asset_candidates_stub.py`: deterministic dry-run implementations.
 - `src/podcast_pipeline/drafter_runner.py`: one-shot local CLI runner used by the text pipeline.
+- `src/podcast_pipeline/episode_inputs.py`: chapter limits and the episode context (summary, chapters, transcript
+  excerpt, hosts) for review prompts.
+- `src/podcast_pipeline/control_json.py`: strict JSON decoding. New readers use `decode_strict_json`, or
+  `load_control_json` when size, depth and token limits apply too.
 - `src/podcast_pipeline/review_loop_engine.py`: core creator/reviewer loop, produces protocol JSON.
 - `src/podcast_pipeline/review_loop_orchestrator.py`: wiring around the loop, writes workspace artifacts.
 - `src/podcast_pipeline/agent_runners.py`: CLI agent runners and prompt rendering. `fake_agent_runners.py` replays

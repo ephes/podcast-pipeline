@@ -398,7 +398,7 @@ def test_resume_interrupted_asset_draft(tmp_path: Path, monkeypatch: pytest.Monk
     fail = False
     calls.clear()
     if change == "prompt":
-        monkeypatch.setitem(asset_candidates_llm._ASSET_GUIDANCE, "description", "Changed instructions")
+        monkeypatch.setitem(asset_candidates_llm.ASSET_GUIDANCE, "description", "Changed instructions")
     elif change == "drafter":
         config.write_text("agents: {drafter: {command: other}}")
     elif change == "count":

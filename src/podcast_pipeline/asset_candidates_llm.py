@@ -9,12 +9,19 @@ import typer
 from podcast_pipeline.domain.intermediate_formats import EpisodeSummary
 from podcast_pipeline.domain.models import AssetKind, Candidate, ProvenanceRef, TextFormat
 from podcast_pipeline.draft_checkpoint import DraftCheckpoint  # noqa: TC001
-from podcast_pipeline.drafter_runner import DrafterRunner  # noqa: TC001
-from podcast_pipeline.file_inputs import read_workspace_utf8
+from podcast_pipeline.drafter_runner import DrafterRunner, workspace_drafter
+from podcast_pipeline.episode_inputs import chapter_lines, read_chapter_text
 from podcast_pipeline.pick_core import custom_selection_format, normalize_custom_selection_text
-from podcast_pipeline.prompting import PromptRenderer, render_asset_candidates_prompt
+from podcast_pipeline.prompting import PromptRenderer, default_prompt_registry, render_asset_candidates_prompt
 from podcast_pipeline.summary_inputs import EpisodeSummaryInputError, load_workspace_episode_summary
-from podcast_pipeline.tag_assets import TAG_ASSET_IDS, TagSettings, postprocess_tag_content, tag_few_shots
+from podcast_pipeline.tag_assets import (
+    TAG_ASSET_IDS,
+    TagSettings,
+    load_tag_settings,
+    postprocess_tag_content,
+    tag_few_shots,
+)
+from podcast_pipeline.workspace_store import MAX_EPISODE_METADATA_BYTES, EpisodeWorkspaceStore
 
 _TAG_RULES = (
     "Tag rules:\n"
@@ -33,10 +40,7 @@ _TAG_RULES = (
     "and still answer with the JSON response schema."
 )
 
-MAX_CHAPTER_BYTES = 1024 * 1024
-MAX_CHAPTER_LINES = 200
-
-_ASSET_GUIDANCE: dict[str, str] = {
+ASSET_GUIDANCE: dict[str, str] = {
     AssetKind.description: (
         "Write a full episode description in German. Use markdown formatting "
         "(headings, bullet lists, bold). Cover the main topics and key takeaways."
@@ -97,7 +101,7 @@ def _tag_count_target(max_tags: int) -> str:
 
 
 def _asset_guidance(asset_id: str, *, tag_settings: TagSettings) -> str:
-    guidance = _ASSET_GUIDANCE.get(asset_id, f"Generate content for {asset_id}.")
+    guidance = ASSET_GUIDANCE.get(asset_id, f"Generate content for {asset_id}.")
     if custom_selection_format(asset_id) == TextFormat.plain:
         guidance += "\nReturn plain text without Markdown headings or formatting."
     if asset_id in TAG_ASSET_IDS:
@@ -170,9 +174,6 @@ def _load_workspace_context(
     workspace: Path,
 ) -> tuple[EpisodeSummary, list[str], Sequence[str] | None]:
     """Load episode summary, chapters, and hosts from a workspace."""
-    from podcast_pipeline.dashboard_context import MAX_EPISODE_METADATA_BYTES
-    from podcast_pipeline.workspace_store import EpisodeWorkspaceStore
-
     store = EpisodeWorkspaceStore(workspace)
     layout = store.layout
 
@@ -198,11 +199,7 @@ def _load_workspace_context(
                     "(no symlinks; at most 1 MiB and 200 physical lines)"
                 )
                 try:
-                    text = read_workspace_utf8(layout.root, reference, max_bytes=MAX_CHAPTER_BYTES)
-                    lines = text.splitlines()
-                    if len(lines) > MAX_CHAPTER_LINES:
-                        raise ValueError("Chapter line limit exceeded")
-                    chapters = [line.strip() for line in lines if line.strip()]
+                    chapters = chapter_lines(read_chapter_text(layout.root, reference))
                 except (OSError, ValueError, RuntimeError) as exc:
                     raise RuntimeError(error) from exc
 
@@ -226,21 +223,11 @@ def generate_single_asset_candidates_llm(
 
     Used by the dashboard for per-asset regeneration with editorial notes.
     """
-    from podcast_pipeline.agent_cli_config import load_agent_cli_bundle
-    from podcast_pipeline.drafter_runner import DrafterCliRunner
-    from podcast_pipeline.prompting import PromptRenderer, default_prompt_registry
-    from podcast_pipeline.tag_assets import load_tag_settings
-
     episode_summary, chapters, hosts = _load_workspace_context(workspace)
     tag_settings = load_tag_settings(workspace=workspace)
 
-    bundle = load_agent_cli_bundle(workspace=workspace)
+    runner = workspace_drafter(workspace, timeout_seconds=timeout_seconds)
     renderer = PromptRenderer(default_prompt_registry())
-    runner = DrafterCliRunner(
-        config=bundle.drafter,
-        timeout_seconds=timeout_seconds,
-        cwd=str(workspace),
-    )
 
     guidance = _asset_guidance(asset_id, tag_settings=tag_settings)
     if editorial_notes:

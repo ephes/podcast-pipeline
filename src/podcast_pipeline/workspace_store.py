@@ -34,6 +34,8 @@ from podcast_pipeline.file_inputs import read_regular_utf8, read_workspace_utf8
 from podcast_pipeline.markdown_html import markdown_to_deterministic_html
 from podcast_pipeline.yaml_inputs import DuplicateYamlKeyError, UniqueKeySafeLoader
 
+MAX_EPISODE_METADATA_BYTES = 1024 * 1024
+
 
 class WorkspaceStoreError(RuntimeError):
     pass

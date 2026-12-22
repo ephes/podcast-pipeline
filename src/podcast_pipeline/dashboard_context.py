@@ -48,12 +48,11 @@ from podcast_pipeline.tag_assets import (
 )
 from podcast_pipeline.tag_parsing import parse_tag_list
 from podcast_pipeline.transcript_chunker import DEFAULT_LIMITS, read_published_chunk_count
-from podcast_pipeline.workspace_store import EpisodeWorkspaceStore, WorkspaceStoreError
+from podcast_pipeline.workspace_store import MAX_EPISODE_METADATA_BYTES, EpisodeWorkspaceStore, WorkspaceStoreError
 
 MAX_PROGRESS_BYTES = 128 * 1024
 MAX_PROGRESS_ENTRIES = 1024
 MAX_COMPLETED_JOBS = 64
-MAX_EPISODE_METADATA_BYTES = 1024 * 1024
 MAX_CHUNK_INVENTORY_ENTRIES = 2 * DEFAULT_LIMITS.chunks
 PROGRESS_TRUNCATED = "[Earlier progress truncated]"
 

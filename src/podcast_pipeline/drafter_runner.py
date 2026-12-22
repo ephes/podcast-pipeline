@@ -1,8 +1,9 @@
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any, Protocol, runtime_checkable
 
-from podcast_pipeline.agent_cli_config import AgentCliConfig, resolve_agent_timeout
+from podcast_pipeline.agent_cli_config import AgentCliConfig, load_agent_cli_bundle, resolve_agent_timeout
 from podcast_pipeline.agent_runners import extract_json_payload, run_agent_cli
 
 
@@ -45,3 +46,12 @@ class DrafterCliRunner:
             timeout_seconds=self._timeout_seconds,
             label="Drafter",
         )
+
+
+def workspace_drafter(workspace: Path, *, timeout_seconds: float | None = None) -> DrafterRunner:
+    """Return the configured drafter, running in *workspace*.
+
+    Without a timeout the default agent timeout applies, so a hung CLI fails instead of blocking the caller.
+    """
+    bundle = load_agent_cli_bundle(workspace=workspace)
+    return DrafterCliRunner(config=bundle.drafter, timeout_seconds=timeout_seconds, cwd=str(workspace))
