@@ -19,6 +19,8 @@ The project is split into small modules that map to pipeline stages:
 - `src/podcast_pipeline/transcript_chunker.py`: chunk transcript text into overlapping segments.
 - `src/podcast_pipeline/summarization_llm.py`: LLM-backed chunk and episode summaries.
 - `src/podcast_pipeline/asset_candidates_llm.py`: LLM-backed generation of episode copy candidates.
+- `src/podcast_pipeline/summary_artifacts.py`: writes the episode summary files with their completion receipt and
+  verifies them, for both summarizers.
 - `src/podcast_pipeline/summarization_stub.py` and `asset_candidates_stub.py`: deterministic dry-run implementations.
 - `src/podcast_pipeline/drafter_runner.py`: one-shot local CLI runner used by the text pipeline.
 - `src/podcast_pipeline/review_loop_engine.py`: core creator/reviewer loop, produces protocol JSON.

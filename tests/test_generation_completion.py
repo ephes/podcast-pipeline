@@ -7,7 +7,7 @@ import pytest
 from podcast_pipeline.domain.intermediate_formats import EpisodeSummary
 from podcast_pipeline.prompting import PromptRenderer, default_prompt_registry
 from podcast_pipeline.summarization_llm import run_llm_summarization
-from podcast_pipeline.summarization_stub import write_episode_summary_artifacts
+from podcast_pipeline.summary_artifacts import write_episode_summary_artifacts
 from podcast_pipeline.transcript_chunker import ChunkerConfig, discover_complete_chunk_ids, write_transcript_chunks
 from podcast_pipeline.workspace_store import EpisodeWorkspaceStore
 from tests.test_summarization_llm import FakeDrafterRunner
@@ -121,7 +121,7 @@ def test_chunk_set_rejects_legacy_missing_or_changed_files_and_source(tmp_path: 
     "failure", ["render", "episode_summary.json", "episode_summary.md", "episode_summary.html", "complete.json"]
 )
 def test_summary_failure_preserves_complete_set(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: str) -> None:
-    import podcast_pipeline.summarization_stub as module
+    import podcast_pipeline.summary_artifacts as module
 
     store = _store(tmp_path)
     _chunk(store)
@@ -151,21 +151,21 @@ def test_summary_failure_preserves_complete_set(tmp_path: Path, monkeypatch: pyt
     assert injected
     assert _snapshot(store.layout.episode_summary_dir) == before
     write_episode_summary_artifacts(layout=store.layout, episode_summary=EpisodeSummary(summary_markdown="new"))
-    assert module.episode_summary_is_complete(store.layout)
+    assert module.load_complete_episode_summary(store.layout) is not None
     store.layout.episode_summary_html_path().unlink()
-    assert not module.episode_summary_is_complete(store.layout)
+    assert module.load_complete_episode_summary(store.layout) is None
 
 
 @pytest.mark.parametrize("grows_during_read", [False, True])
 def test_summary_verification_caps_output_reads(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, grows_during_read: bool
 ) -> None:
-    import podcast_pipeline.summarization_stub as module
+    import podcast_pipeline.summary_artifacts as module
 
     store = _store(tmp_path)
     _chunk(store)
     write_episode_summary_artifacts(layout=store.layout, episode_summary=EpisodeSummary(summary_markdown="x" * 1024))
-    assert module.episode_summary_is_complete(store.layout)  # Existing version-1 receipt.
+    assert module.load_complete_episode_summary(store.layout) is not None  # Existing version-1 receipt.
     target = store.layout.episode_summary_markdown_path()
     original_bytes = target.read_bytes()
     max_bytes = 128
@@ -203,9 +203,9 @@ def test_summary_verification_caps_output_reads(
 
     monkeypatch.setattr(os, "read", observed_read)
     monkeypatch.setattr(Path, "read_bytes", observed_read_bytes)
-    complete = module.episode_summary_is_complete(store.layout)
+    loaded = module.load_complete_episode_summary(store.layout)
     assert total_read == (max_bytes + 1 if grows_during_read else 0)
-    assert not complete
+    assert loaded is None
 
 
 def test_chunk_directory_replace_failure_restores_previous(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -301,8 +301,8 @@ def test_unexpected_recovery_errors_keep_unconsumed_backups(
     ("limit_module", "limit_name", "limit", "artifact", "oversized"),
     [
         ("summary_inputs", "MAX_SUMMARY_BYTES", 256, "episode_summary.json", "é" * 60),
-        ("summarization_stub", "_SUMMARY_MARKDOWN_BYTES", 8, "episode_summary.md", "é" * 4),
-        ("summarization_stub", "_SUMMARY_HTML_BYTES", 80, "episode_summary.html", "&" * 8),
+        ("summary_artifacts", "_SUMMARY_MARKDOWN_BYTES", 8, "episode_summary.md", "é" * 4),
+        ("summary_artifacts", "_SUMMARY_HTML_BYTES", 80, "episode_summary.html", "&" * 8),
     ],
 )
 def test_oversized_summary_preserves_complete_generation(
@@ -314,16 +314,16 @@ def test_oversized_summary_preserves_complete_generation(
     artifact: str,
     oversized: str,
 ) -> None:
-    from podcast_pipeline import summarization_stub, summary_inputs
+    from podcast_pipeline import summary_artifacts, summary_inputs
 
-    module = summary_inputs if limit_module == "summary_inputs" else summarization_stub
+    module = summary_inputs if limit_module == "summary_inputs" else summary_artifacts
     monkeypatch.setattr(module, limit_name, limit)
     store = _store(tmp_path)
     _chunk(store)
     old_summary = EpisodeSummary(summary_markdown="old")
     write_episode_summary_artifacts(layout=store.layout, episode_summary=old_summary)
     before = _snapshot(store.layout.episode_summary_dir)
-    assert summarization_stub.load_complete_episode_summary(store.layout) == old_summary
+    assert summary_artifacts.load_complete_episode_summary(store.layout) == old_summary
     assert summary_inputs.load_workspace_episode_summary(store.layout) == old_summary
 
     with pytest.raises(ValueError, match=artifact):
@@ -332,4 +332,4 @@ def test_oversized_summary_preserves_complete_generation(
         )
 
     assert _snapshot(store.layout.episode_summary_dir) == before
-    assert summarization_stub.load_complete_episode_summary(store.layout) == old_summary
+    assert summary_artifacts.load_complete_episode_summary(store.layout) == old_summary

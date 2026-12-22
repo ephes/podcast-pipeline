@@ -1,10 +1,7 @@
 from __future__ import annotations
 
 from podcast_pipeline.domain.intermediate_formats import ChunkSummary
-from podcast_pipeline.summarization_stub import (
-    StubSummarizerConfig,
-    reduce_chunk_summaries_to_episode_summary_stub,
-)
+from podcast_pipeline.summarization_stub import StubSummarizerConfig, reduce_chunk_summaries_to_episode_summary_stub
 
 
 def test_stub_summary_dedupes_key_points_and_topics_by_case() -> None:

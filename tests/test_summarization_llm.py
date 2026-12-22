@@ -17,7 +17,7 @@ from podcast_pipeline.summarization_llm import (
     run_llm_summarization,
     summarize_transcript_chunks_llm,
 )
-from podcast_pipeline.summarization_stub import load_complete_episode_summary
+from podcast_pipeline.summary_artifacts import load_complete_episode_summary
 from podcast_pipeline.transcript_chunker import ChunkerConfig, ChunkSourceChangedError, write_transcript_chunks
 from podcast_pipeline.workspace_store import EpisodeWorkspaceLayout, EpisodeWorkspaceStore
 

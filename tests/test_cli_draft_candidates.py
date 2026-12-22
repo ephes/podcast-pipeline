@@ -9,7 +9,7 @@ from podcast_pipeline.domain.intermediate_formats import EpisodeSummary
 from podcast_pipeline.domain.models import AssetKind, Candidate, EpisodeWorkspace
 from podcast_pipeline.entrypoints.cli import app
 from podcast_pipeline.pick_core import candidate_generation, load_candidates, save_candidate_selection
-from podcast_pipeline.summarization_stub import write_episode_summary_artifacts
+from podcast_pipeline.summary_artifacts import write_episode_summary_artifacts
 from podcast_pipeline.workspace_store import EpisodeWorkspaceStore
 
 

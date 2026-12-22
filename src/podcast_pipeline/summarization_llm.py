@@ -16,7 +16,7 @@ from podcast_pipeline.prompting import (
     render_chunk_summary_prompt,
     render_episode_summary_prompt,
 )
-from podcast_pipeline.summarization_stub import episode_summary_artifact_files
+from podcast_pipeline.summary_artifacts import episode_summary_artifact_files
 from podcast_pipeline.transcript_chunker import CHUNK_MANIFEST_MAX_BYTES, ChunkSourceChangedError, parse_chunk_manifest
 from podcast_pipeline.workspace_store import (
     EpisodeWorkspaceLayout,

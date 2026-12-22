@@ -17,7 +17,8 @@ from podcast_pipeline.entrypoints.draft_candidates import (
 )
 from podcast_pipeline.entrypoints.summarize_demo import run_summarize_demo
 from podcast_pipeline.entrypoints.workspace_import import new_workspace
-from podcast_pipeline.summarization_stub import StubSummarizerConfig, load_complete_episode_summary
+from podcast_pipeline.summarization_stub import StubSummarizerConfig
+from podcast_pipeline.summary_artifacts import load_complete_episode_summary
 from podcast_pipeline.transcript_chunker import (
     ChunkerConfig,
     chunk_transcript_text,

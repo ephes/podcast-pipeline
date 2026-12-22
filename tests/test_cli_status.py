@@ -249,7 +249,7 @@ def test_status_lists_every_chunk_id_as_wrapped_ranges(tmp_path: Path) -> None:
 def test_status_verifies_episode_summary_and_guides_repair(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     from podcast_pipeline.domain.intermediate_formats import EpisodeSummary
     from podcast_pipeline.entrypoints import status
-    from podcast_pipeline.summarization_stub import write_episode_summary_artifacts
+    from podcast_pipeline.summary_artifacts import write_episode_summary_artifacts
     from podcast_pipeline.workspace_store import EpisodeWorkspaceLayout
 
     layout = EpisodeWorkspaceLayout(root=tmp_path)
@@ -293,7 +293,7 @@ def test_status_verifies_episode_summary_and_guides_repair(tmp_path: Path, monke
 
 def test_status_refuses_redirected_summary_directory(tmp_path: Path) -> None:
     from podcast_pipeline.domain.intermediate_formats import EpisodeSummary
-    from podcast_pipeline.summarization_stub import write_episode_summary_artifacts
+    from podcast_pipeline.summary_artifacts import write_episode_summary_artifacts
     from podcast_pipeline.workspace_store import EpisodeWorkspaceLayout
 
     workspace = tmp_path / "episode"

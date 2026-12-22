@@ -11,8 +11,8 @@ from podcast_pipeline.summarization_stub import (
     StubSummarizerConfig,
     reduce_chunk_summaries_to_episode_summary_stub,
     summarize_transcript_chunks_stub,
-    write_episode_summary_artifacts,
 )
+from podcast_pipeline.summary_artifacts import write_episode_summary_artifacts
 from podcast_pipeline.transcript_chunker import ChunkerConfig, read_transcript_source, write_transcript_chunks
 from podcast_pipeline.workspace_store import EpisodeWorkspaceStore
 

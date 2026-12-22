@@ -36,7 +36,7 @@ from podcast_pipeline.pick_core import (
 )
 from podcast_pipeline.review_loop_engine import LoopOutcome, parse_loop_protocol_state, unique_json_members
 from podcast_pipeline.review_loop_engine import LoopProtocolState as _ProtocolState
-from podcast_pipeline.summarization_stub import load_complete_episode_summary
+from podcast_pipeline.summary_artifacts import load_complete_episode_summary
 from podcast_pipeline.tag_assets import TAG_ASSET_IDS
 from podcast_pipeline.terminal_text import terminal_text
 from podcast_pipeline.workspace_store import EpisodeWorkspaceLayout, WorkspaceStoreError, _parse_yaml_mapping

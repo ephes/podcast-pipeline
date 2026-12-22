@@ -16,7 +16,8 @@ from podcast_pipeline.entrypoints.draft_pipeline import (
     _ingest_transcript,
     run_draft_pipeline,
 )
-from podcast_pipeline.summarization_stub import StubSummarizerConfig, write_episode_summary_artifacts
+from podcast_pipeline.summarization_stub import StubSummarizerConfig
+from podcast_pipeline.summary_artifacts import write_episode_summary_artifacts
 from podcast_pipeline.transcript_chunker import (
     DEFAULT_LIMITS,
     ChunkerConfig,
@@ -253,7 +254,7 @@ def test_run_draft_pipeline_reuses_existing_summary(
 ) -> None:
     """Draft reuses the verified snapshot and regenerates incomplete caches."""
     import podcast_pipeline.asset_candidates_llm as candidates_module
-    import podcast_pipeline.summarization_stub as summary_module
+    import podcast_pipeline.summary_artifacts as summary_module
 
     workspace = tmp_path / "ws"
     workspace.mkdir()
