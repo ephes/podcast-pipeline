@@ -1683,12 +1683,12 @@ def test_receipt_matches_audio_suffixes_case_insensitively(tmp_path: Path, monke
 def test_live_draft_refuses_while_produce_holds_the_workspace(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fake: FakeCast
 ) -> None:
-    from podcast_pipeline.entrypoints.produce import _produce_lock
+    from podcast_pipeline.entrypoints.produce import produce_lock
     from podcast_pipeline.workspace_store import EpisodeWorkspaceStore
 
     workspace = _workspace(tmp_path)
     _config(tmp_path, monkeypatch)
-    with _produce_lock(EpisodeWorkspaceStore(workspace)), pytest.raises(typer.BadParameter, match="retry"):
+    with produce_lock(EpisodeWorkspaceStore(workspace)), pytest.raises(typer.BadParameter, match="retry"):
         _run(workspace)
     assert not fake.requests
 
@@ -1696,13 +1696,13 @@ def test_live_draft_refuses_while_produce_holds_the_workspace(
 def test_explicit_audio_file_also_waits_for_production(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fake: FakeCast
 ) -> None:
-    from podcast_pipeline.entrypoints.produce import _produce_lock
+    from podcast_pipeline.entrypoints.produce import produce_lock
     from podcast_pipeline.workspace_store import EpisodeWorkspaceStore
 
     workspace = _workspace(tmp_path)
     _set_episode_yaml(workspace, cms={"audio_file": "auphonic/outputs/pp_73.mp3"})
     _config(tmp_path, monkeypatch)
-    with _produce_lock(EpisodeWorkspaceStore(workspace)), pytest.raises(typer.BadParameter, match="retry"):
+    with produce_lock(EpisodeWorkspaceStore(workspace)), pytest.raises(typer.BadParameter, match="retry"):
         _run(workspace)
     assert not fake.requests
 

@@ -669,7 +669,7 @@ def test_cleanup_preserves_completed_receipt_when_second_settlement_fails(
             raise OSError("state.json write failed")
         write(state)
 
-    with monkeypatch.context() as patch, _client(fake.recorder) as client, produce._produce_lock(store):
+    with monkeypatch.context() as patch, _client(fake.recorder) as client, produce.produce_lock(store):
         patch.setattr(store, "_write_state_unlocked", fail_second_settlement)
         outcome = produce.cleanup_superseded(client, store)
 

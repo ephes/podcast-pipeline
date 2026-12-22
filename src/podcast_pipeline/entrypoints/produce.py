@@ -1,9 +1,7 @@
 from __future__ import annotations
 
-import fcntl
 import json
-from collections.abc import Iterator
-from contextlib import contextmanager, nullcontext
+from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -35,7 +33,7 @@ from podcast_pipeline.auphonic_payload import (
     resolve_cleanup_superseded,
 )
 from podcast_pipeline.domain.models import AuphonicProductionRecord, EpisodeWorkspace
-from podcast_pipeline.workspace_store import EpisodeWorkspaceStore, WorkspaceStoreError
+from podcast_pipeline.workspace_store import EpisodeWorkspaceStore, WorkspaceStoreError, exclusive_lock
 
 RESTART_REASON = "replaced by `podcast produce --restart`"
 
@@ -57,7 +55,7 @@ def run_produce(
     try:
         # Real production owns its request snapshot and complete paid-operation cycle.
         # Dry runs remain read-only and never acquire production ownership.
-        with nullcontext() if dry_run else _produce_lock(store):
+        with nullcontext() if dry_run else produce_lock(store):
             episode_yaml = store.read_episode_yaml()
             try:
                 payload = build_auphonic_payload(episode_yaml=episode_yaml, workspace=workspace)
@@ -296,21 +294,9 @@ class ProduceInProgressError(AuphonicApiError):
     """Another ``produce`` run holds the workspace's production lock."""
 
 
-@contextmanager
-def _produce_lock(store: EpisodeWorkspaceStore) -> Iterator[None]:
-    lock_path = store.layout.auphonic_dir / ".produce.lock"
-    lock_path.parent.mkdir(parents=True, exist_ok=True)
-    with lock_path.open("a") as handle:
-        try:
-            fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError as exc:
-            raise ProduceInProgressError(
-                f"Another Auphonic production is already running for {store.layout.root}"
-            ) from exc
-        try:
-            yield
-        finally:
-            fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+def produce_lock(store: EpisodeWorkspaceStore) -> AbstractContextManager[None]:
+    busy = ProduceInProgressError(f"Another Auphonic production is already running for {store.layout.root}")
+    return exclusive_lock(store.layout.auphonic_dir / ".produce.lock", busy=busy)
 
 
 def _load_workspace_state(store: EpisodeWorkspaceStore, episode_yaml: dict[str, object]) -> EpisodeWorkspace:
@@ -354,7 +340,7 @@ def run_auphonic_cleanup(*, workspace: Path, dry_run: bool) -> None:
         credentials = load_auphonic_credentials()
         # The produce lock keeps a concurrent `podcast produce` from changing
         # the current production while superseded ones are deleted.
-        with _produce_lock(store), AuphonicClient(credentials) as client:
+        with produce_lock(store), AuphonicClient(credentials) as client:
             result = cleanup_superseded(client, store)
     except (AuphonicApiError, WorkspaceStoreError, OSError) as exc:
         raise typer.BadParameter(str(exc)) from exc

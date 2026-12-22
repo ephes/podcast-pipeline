@@ -1,9 +1,7 @@
 from __future__ import annotations
 
-import fcntl
 import json
-from collections.abc import Iterator
-from contextlib import ExitStack, contextmanager
+from contextlib import AbstractContextManager, ExitStack
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
@@ -30,33 +28,14 @@ from podcast_pipeline.cms_draft import (
     load_cms_config,
     selected_slug,
 )
-from podcast_pipeline.control_json import load_control_json
-from podcast_pipeline.entrypoints.produce import ProduceInProgressError, _produce_lock
-from podcast_pipeline.file_inputs import read_regular_utf8
+from podcast_pipeline.cms_recovery import CmsDraftState, read_cms_draft_state, write_cms_draft_state
+from podcast_pipeline.entrypoints.produce import ProduceInProgressError, produce_lock
 from podcast_pipeline.pick_core import SelectedTextUnreadable
-from podcast_pipeline.workspace_store import EpisodeWorkspaceStore, WorkspaceStoreError, atomic_write_text
+from podcast_pipeline.workspace_store import EpisodeWorkspaceStore, WorkspaceStoreError, exclusive_lock
 
 _EPISODE_TYPE = "cast.Episode"
 _PODCAST_TYPE = "cast.Podcast"
-CMS_RECOVERY_MAX_BYTES = 64 * 1024
 _DIARIZATION_LABELS = {"enabled": "Enabled", "disabled": "Disabled", "inherit": "Inherit"}
-
-
-@dataclass(frozen=True)
-class CmsDraftState:
-    """What ``cms/draft.json`` remembers between runs, so a re-run updates instead of duplicating."""
-
-    base_url: str
-    parent_id: int | None = None
-    episode_id: int | None = None
-    audio_id: int | None = None
-    audio_edit_url: str | None = None
-    audio_attached: bool = True
-    """False between uploading an Audio and the episode request that attaches it."""
-    transcript_pending: bool = False
-    """A transcript request still awaiting confirmation or manual handoff."""
-    audio_generation: str | None = None
-    """The Auphonic download ``audio_id`` was uploaded from (``CmsDraftPlan.audio_generation``)."""
 
 
 @dataclass
@@ -74,7 +53,7 @@ class _DraftRun:
     def save(self, *, checkpoint: str | None = None, **changes: Any) -> None:
         state = replace(self.state, **changes)
         try:
-            _write_state(self.store, state)
+            write_cms_draft_state(self.store, state)
         except OSError as exc:
             recovery = (
                 f"{checkpoint} succeeded remotely, but could not checkpoint cms/draft.json. "
@@ -109,7 +88,7 @@ def run_cms_draft(*, workspace: Path, dry_run: bool, new_audio: bool = False, tr
     try:
         if dry_run:
             config, plan = _load_plan(store, workspace)
-            state = _read_state(store, config)
+            state = read_cms_draft_state(store, config)
             typer.echo(
                 json.dumps(
                     _describe_plan(config, plan, state, new_audio=new_audio, transcript=transcript),
@@ -122,7 +101,7 @@ def run_cms_draft(*, workspace: Path, dry_run: bool, new_audio: bool = False, tr
             # Taken before the plan: `podcast produce` must neither be half-way through
             # replacing outputs nor replace any planned file before the last upload.
             try:
-                production.enter_context(_produce_lock(store))
+                production.enter_context(produce_lock(store))
             except OSError as exc:
                 raise typer.BadParameter(
                     f"Cannot take the production lock in {store.layout.auphonic_dir}: {exc}"
@@ -130,7 +109,7 @@ def run_cms_draft(*, workspace: Path, dry_run: bool, new_audio: bool = False, tr
             config, plan = _load_plan(store, workspace)
             token = load_cms_token(config.token_env)
             with DjangoCastClient(config.base_url, token) as client:
-                run = _DraftRun(client, store, config, plan, _read_state(store, config), steps=[])
+                run = _DraftRun(client, store, config, plan, read_cms_draft_state(store, config), steps=[])
                 _create_or_update(run, new_audio=new_audio, transcript=transcript)
     except ProduceInProgressError as exc:
         raise typer.BadParameter(f"{exc}; retry `podcast cms-draft` after it finishes.") from exc
@@ -627,7 +606,7 @@ def _publish(
     slug: str,
     yes: bool,
 ) -> None:
-    state = _read_state(store, config)
+    state = read_cms_draft_state(store, config)
     parent_id = _resolve_parent(client, config)
     _validate_parent_binding(client, state, parent_id)
     episode = _find_existing_episode(client, state, parent_id=parent_id, slug=slug)
@@ -645,78 +624,6 @@ def _publish(
         raise typer.Exit(code=1)
     published = client.publish_episode(int(episode["id"]), revision_id=int(episode["latest_revision_id"]))
     typer.echo(f"Published episode {published.get('id')}: {client.absolute_url(published.get('public_url'))}")
-
-
-def _read_state(store: EpisodeWorkspaceStore, config: CmsConfig) -> CmsDraftState:
-    """The stored ids for ``config.base_url``; ids stored for another site are ignored."""
-    path = store.layout.cms_draft_json
-    empty = CmsDraftState(base_url=config.base_url)
-    try:
-        try:
-            path.lstat()
-        except FileNotFoundError:
-            return empty
-        # A checkpoint seen at admission must still exist when the snapshot is read.
-        data = load_control_json(read_regular_utf8(path, max_bytes=CMS_RECOVERY_MAX_BYTES))
-    except (OSError, ValueError):
-        raise CmsApiError(
-            "Could not read CMS recovery state in cms/draft.json. "
-            "Expected a stable regular UTF-8 JSON file within 64 KiB with unique object members."
-        ) from None
-    return parse_cms_draft_state(data, base_url=config.base_url)
-
-
-def parse_cms_draft_state(data: Any, *, base_url: str | None = None) -> CmsDraftState:
-    """Decode a local checkpoint, optionally selecting the configured site."""
-    if not isinstance(data, dict) or not isinstance(data.get("base_url"), str) or not data["base_url"]:
-        raise CmsApiError("Invalid CMS recovery state in cms/draft.json: expected an object with base_url.")
-    if base_url is not None and data["base_url"] != base_url:
-        return CmsDraftState(base_url=base_url)
-    for field in ("parent_id", "episode_id", "audio_id"):
-        value = data.get(field)
-        if value is not None and (type(value) is not int or value < 1):
-            raise CmsApiError(
-                f"Invalid CMS recovery state in cms/draft.json: {field} must be a positive integer or null."
-            )
-    for field in ("audio_attached", "transcript_pending"):
-        if field in data and type(data[field]) is not bool:
-            raise CmsApiError(f"Invalid CMS recovery state in cms/draft.json: {field} must be a boolean.")
-    generation = data.get("audio_generation")
-    if generation is not None and type(generation) is not str:
-        raise CmsApiError("Invalid CMS recovery state in cms/draft.json: audio_generation must be a string or null.")
-    return CmsDraftState(
-        base_url=data["base_url"],
-        parent_id=data.get("parent_id"),
-        episode_id=data.get("episode_id"),
-        audio_id=data.get("audio_id"),
-        audio_edit_url=_optional_text(data.get("audio_edit_url")),
-        audio_attached=data.get("audio_attached") is not False,
-        transcript_pending=data.get("transcript_pending") is True,
-        audio_generation=generation,
-    )
-
-
-def _write_state(store: EpisodeWorkspaceStore, state: CmsDraftState) -> None:
-    path = store.layout.cms_draft_json
-    path.parent.mkdir(parents=True, exist_ok=True)
-    data = {
-        "base_url": state.base_url,
-        "parent_id": state.parent_id,
-        "episode_id": state.episode_id,
-        "audio_id": state.audio_id,
-        "audio_edit_url": state.audio_edit_url,
-        "audio_attached": state.audio_attached,
-        "transcript_pending": state.transcript_pending,
-        "audio_generation": state.audio_generation,
-    }
-    text = json.dumps(data, indent=2) + "\n"
-    if len(text) > CMS_RECOVERY_MAX_BYTES and state.audio_edit_url is not None:
-        # Keep the recovery IDs even when the optional editor link is too large.
-        data["audio_edit_url"] = None
-        text = json.dumps(data, indent=2) + "\n"
-    if len(text) > CMS_RECOVERY_MAX_BYTES:
-        raise OSError("CMS recovery state exceeds the byte limit")
-    atomic_write_text(path, text)
 
 
 def _validate_parent_binding(client: DjangoCastClient, state: CmsDraftState, parent_id: int) -> None:
@@ -745,16 +652,6 @@ class CmsDraftInProgressError(CmsApiError):
     """Another ``cms-draft`` or ``cms-publish`` run holds the workspace's CMS lock."""
 
 
-@contextmanager
-def _cms_lock(store: EpisodeWorkspaceStore) -> Iterator[None]:
-    lock_path = store.layout.cms_dir / ".cms.lock"
-    lock_path.parent.mkdir(parents=True, exist_ok=True)
-    with lock_path.open("a") as handle:
-        try:
-            fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError as exc:
-            raise CmsDraftInProgressError(f"Another CMS draft run is already active for {store.layout.root}") from exc
-        try:
-            yield
-        finally:
-            fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+def _cms_lock(store: EpisodeWorkspaceStore) -> AbstractContextManager[None]:
+    busy = CmsDraftInProgressError(f"Another CMS draft run is already active for {store.layout.root}")
+    return exclusive_lock(store.layout.cms_dir / ".cms.lock", busy=busy)

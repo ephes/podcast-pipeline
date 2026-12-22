@@ -17,6 +17,7 @@ from podcast_pipeline.agent_cli_config import collect_agent_cli_issues
 from podcast_pipeline.auphonic_outputs import has_complete_receipt
 from podcast_pipeline.cms_api import CmsApiError
 from podcast_pipeline.cms_draft import CmsConfig, load_cms_config
+from podcast_pipeline.cms_recovery import CMS_RECOVERY_MAX_BYTES, parse_cms_draft_state
 from podcast_pipeline.control_json import json_depth_allowed, load_control_json, unique_json_members
 from podcast_pipeline.domain.episode_yaml import try_load_episode_yaml
 from podcast_pipeline.domain.models import (
@@ -26,7 +27,6 @@ from podcast_pipeline.domain.models import (
     ReviewIssue,
     TextFormat,
 )
-from podcast_pipeline.entrypoints.cms_draft import CMS_RECOVERY_MAX_BYTES, parse_cms_draft_state
 from podcast_pipeline.file_inputs import FileByteLimitExceeded, read_workspace_bytes
 from podcast_pipeline.pick_core import (
     custom_selection_format,
@@ -39,7 +39,7 @@ from podcast_pipeline.review_loop_engine import LoopProtocolState as _ProtocolSt
 from podcast_pipeline.summary_artifacts import load_complete_episode_summary
 from podcast_pipeline.tag_assets import TAG_ASSET_IDS
 from podcast_pipeline.terminal_text import terminal_text
-from podcast_pipeline.workspace_store import EpisodeWorkspaceLayout, WorkspaceStoreError, _parse_yaml_mapping
+from podcast_pipeline.workspace_store import EpisodeWorkspaceLayout, WorkspaceStoreError, parse_yaml_mapping
 
 MAX_STATUS_FILE_BYTES = 8 * 1024 * 1024
 MAX_STATUS_TOTAL_BYTES = 32 * 1024 * 1024
@@ -380,7 +380,7 @@ def _configured_cms(inspection: _Inspection) -> CmsConfig | None:
     """
     path = inspection.layout.episode_yaml
     try:
-        result = try_load_episode_yaml(_parse_yaml_mapping(inspection.read_text(path), path))
+        result = try_load_episode_yaml(parse_yaml_mapping(inspection.read_text(path), path))
         if result.value is None:
             return None
         return load_cms_config(result.value.to_mapping(exclude_unset=True))

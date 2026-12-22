@@ -23,6 +23,8 @@ The project is split into small modules that map to pipeline stages:
   verifies them, for both summarizers.
 - `src/podcast_pipeline/summarization_stub.py` and `asset_candidates_stub.py`: deterministic dry-run implementations.
 - `src/podcast_pipeline/drafter_runner.py`: one-shot local CLI runner used by the text pipeline.
+- `src/podcast_pipeline/cms_recovery.py`: reads and writes `cms/draft.json`, the remote IDs that let a second
+  `podcast cms-draft` update the draft.
 - `src/podcast_pipeline/episode_inputs.py`: chapter limits and the episode context (summary, chapters, transcript
   excerpt, hosts) for review prompts.
 - `src/podcast_pipeline/control_json.py`: strict JSON decoding. New readers use `decode_strict_json`, or

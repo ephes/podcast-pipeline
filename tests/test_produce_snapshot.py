@@ -41,7 +41,7 @@ def test_produce_reads_request_after_ownership(
     monkeypatch.setenv("PODCAST_PIPELINE_CONFIG", str(tmp_path / "synthetic-global.yaml"))
     monkeypatch.setattr(produce, "build_auphonic_payload", build_auphonic_payload)
     at_lock, release = threading.Event(), threading.Event()
-    original_lock = produce._produce_lock
+    original_lock = produce.produce_lock
 
     @contextmanager
     def pause_before_ownership(store: EpisodeWorkspaceStore) -> Iterator[None]:
@@ -50,7 +50,7 @@ def test_produce_reads_request_after_ownership(
         with original_lock(store):
             yield
 
-    monkeypatch.setattr(produce, "_produce_lock", pause_before_ownership)
+    monkeypatch.setattr(produce, "produce_lock", pause_before_ownership)
     payloads = []
     original_start = fake_client.start_production
 
@@ -90,6 +90,6 @@ def test_dry_run_never_acquires_production_ownership(
     def forbidden(store: EpisodeWorkspaceStore) -> None:
         raise AssertionError("dry run acquired production lock")
 
-    monkeypatch.setattr(produce, "_produce_lock", forbidden)
+    monkeypatch.setattr(produce, "produce_lock", forbidden)
     produce.run_produce(workspace=tmp_path, dry_run=True)
     assert not fake_client.started

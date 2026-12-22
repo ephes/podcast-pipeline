@@ -8,6 +8,7 @@ import httpx
 import pytest
 import typer
 
+from podcast_pipeline import cms_recovery
 from podcast_pipeline.cms_api import CmsApiError, DjangoCastClient
 from podcast_pipeline.entrypoints import cms_draft as entry
 from tests.test_cms_draft import BASE, PODCAST_ID, TOKEN, FakeCast, _config, _run, _workspace
@@ -78,7 +79,7 @@ def test_unsafe_recovery_snapshot_stops_before_mutation(
             path.unlink()
             return path.read_text(encoding="utf-8")
 
-        monkeypatch.setattr(entry, "read_regular_utf8", remove_before_read, raising=False)
+        monkeypatch.setattr(cms_recovery, "read_regular_utf8", remove_before_read)
 
     with pytest.raises(typer.BadParameter, match="recovery state"):
         _run(workspace)
@@ -111,9 +112,9 @@ def test_recovery_writer_keeps_ids_when_editor_url_exceeds_snapshot_budget(tmp_p
         base_url=BASE, parent_id=PODCAST_ID, audio_id=83, audio_edit_url=BASE + "a" * (64 * 1024)
     )
 
-    entry._write_state(store, state)
+    entry.write_cms_draft_state(store, state)
 
-    recovered = entry._read_state(store, entry.CmsConfig(base_url=BASE))
+    recovered = entry.read_cms_draft_state(store, entry.CmsConfig(base_url=BASE))
     assert recovered.parent_id == PODCAST_ID
     assert recovered.audio_id == 83
     assert recovered.audio_edit_url is None
@@ -198,7 +199,7 @@ def test_checkpoint_failure_reports_created_identity(
 ) -> None:
     workspace = _workspace(tmp_path)
     _config(tmp_path, monkeypatch)
-    original = entry._write_state
+    original = entry.write_cms_draft_state
     denied = []
 
     def write(store: Any, state: entry.CmsDraftState) -> None:
@@ -207,7 +208,7 @@ def test_checkpoint_failure_reports_created_identity(
             raise PermissionError("synthetic denial")
         original(store, state)
 
-    monkeypatch.setattr(entry, "_write_state", write)
+    monkeypatch.setattr(entry, "write_cms_draft_state", write)
     with pytest.raises(typer.BadParameter, match=rf"{object_name} {identity}.*succeeded.*draft.json"):
         _run(workspace)
     assert denied == [True]
@@ -361,14 +362,14 @@ def test_transcript_checkpoint_identifies_remote_success(
     fake.accept_enabled_diarization = True
     fake.supports_contributors = True
     fake.options_allow["/api/editor/episodes/141/transcript/"] = "POST"
-    original = entry._write_state
+    original = entry.write_cms_draft_state
 
     def write(store: Any, state: entry.CmsDraftState) -> None:
         if fake.calls("POST", "/api/editor/episodes/141/transcript/"):
             raise PermissionError("synthetic denial")
         original(store, state)
 
-    monkeypatch.setattr(entry, "_write_state", write)
+    monkeypatch.setattr(entry, "write_cms_draft_state", write)
     with pytest.raises(typer.BadParameter, match="Transcript generation for episode 141 succeeded remotely"):
         _run(workspace)
     assert len(fake.calls("POST", "/api/editor/episodes/141/transcript/")) == 1

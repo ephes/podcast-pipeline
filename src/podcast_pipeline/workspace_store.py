@@ -131,6 +131,21 @@ def atomic_write_text(path: Path, text: str) -> None:
     _atomic_write_text(path, text)
 
 
+@contextmanager
+def exclusive_lock(path: Path, *, busy: Exception) -> Iterator[None]:
+    """Hold the lock file at *path* for the block, or raise *busy* at once when another process holds it."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a") as handle:
+        try:
+            fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as exc:
+            raise busy from exc
+        try:
+            yield
+        finally:
+            fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+
+
 def _stage_file_copy(source: BinaryIO, *, directory: Path, prefix: str) -> Path:
     staged: Path | None = None
     try:
@@ -307,10 +322,10 @@ def read_optional_yaml_mapping(path: Path, *, max_bytes: int) -> dict[str, Any]:
         return {}
     except (OSError, ValueError) as exc:
         raise WorkspaceStoreError(f"Could not read YAML at {path}: {exc}") from exc
-    return _parse_yaml_mapping(text, path)
+    return parse_yaml_mapping(text, path)
 
 
-def _parse_yaml_mapping(text: str, path: Path) -> dict[str, Any]:
+def parse_yaml_mapping(text: str, path: Path) -> dict[str, Any]:
     try:
         loaded = yaml.load(text, Loader=_EpisodeYamlLoader)
     except DuplicateYamlKeyError as exc:
@@ -500,7 +515,7 @@ class EpisodeWorkspaceStore:
     def read_episode_yaml(self, *, max_bytes: int | None = None) -> dict[str, Any]:
         path = self.layout.episode_yaml
         text = _read_text(path) if max_bytes is None else read_regular_utf8(path, max_bytes=max_bytes)
-        raw = _parse_yaml_mapping(text, path)
+        raw = parse_yaml_mapping(text, path)
         result = try_load_episode_yaml(raw)
         if result.error is not None:
             raise WorkspaceStoreError(f"Invalid episode.yaml at {self.layout.episode_yaml}: {result.error}")
