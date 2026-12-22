@@ -16,6 +16,7 @@ import typer
 from typer.testing import CliRunner
 
 import podcast_pipeline.entrypoints.transcribe as transcribe
+from podcast_pipeline.agent_runners import AgentRunnerError
 from podcast_pipeline.entrypoints.cli import app
 from podcast_pipeline.entrypoints.transcribe import (
     _args_need_audio_file,
@@ -316,18 +317,26 @@ def test_run_transcriber_wraps_timeout(tmp_path: Path, monkeypatch: pytest.Monke
     assert "timed out" in str(exc.value)
 
 
-def test_run_transcriber_timeout_keeps_cleanup_uncertainty(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize(
+    ("failure", "reason"),
+    [
+        (subprocess.TimeoutExpired(cmd="podcast-transcript", timeout=12.5), "timed out"),
+        (AgentRunnerError("CLI stdout exceeded 8388608 byte limit"), "stdout exceeded"),
+    ],
+)
+def test_run_transcriber_failure_keeps_cleanup_uncertainty(
+    failure: Exception, reason: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     def fake_run(*_args: object, **_kwargs: object) -> subprocess.CompletedProcess[str]:
-        exc = subprocess.TimeoutExpired(cmd="podcast-transcript", timeout=12.5)
-        exc.add_note("CLI cleanup uncertain; check owned processes before retrying")
-        raise exc
+        failure.add_note("CLI cleanup uncertain; check owned processes before retrying")
+        raise failure
 
     monkeypatch.setattr(transcribe, "run_cli_process", fake_run)
 
     with pytest.raises(typer.BadParameter) as exc:
         transcribe._run_transcriber(command="podcast-transcript", args=[], cwd=tmp_path, timeout_seconds=12.5)
 
-    assert "timed out" in str(exc.value)
+    assert reason in str(exc.value)
     assert "Cleanup uncertain; check owned processes before retrying." in str(exc.value)
 
 

@@ -311,3 +311,33 @@ def test_dashboard_review_prompts_include_the_episode_context(tmp_path: Path, mo
         prompt = (tmp_path / role).read_text(encoding="utf-8")
         for expected in ("Synthetic Host", "Synthetic chapter", "Synthetic transcript"):
             assert expected in prompt, role
+
+
+def test_draft_without_transcript_reports_the_reason(tmp_path: Path) -> None:
+    root = tmp_path / "episode"
+    EpisodeWorkspaceStore(root).write_episode_yaml({"episode_id": "episode"})
+    ctx = DashboardContext(workspace=root)
+    job = ctx.create_job("draft")
+
+    with dashboard_jobs.serve_stderr():
+        dashboard_jobs.job_worker(dashboard_jobs.run_draft_job)(ctx, job, 1, None)
+
+    assert job.status == "failed"
+    assert job.error == f"No transcript found at {root / 'transcript' / 'transcript.txt'}"
+
+
+def test_failed_job_reports_cleanup_notes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from podcast_pipeline.entrypoints import transcribe
+
+    def fail(**_kwargs: object) -> None:
+        error = RuntimeError("Transcriber timed out")
+        error.add_note("Cleanup uncertain; check owned processes before retrying")
+        raise error
+
+    monkeypatch.setattr(transcribe, "run_transcribe", fail)
+    ctx = DashboardContext(workspace=tmp_path)
+    job = ctx.create_job("transcribe")
+
+    dashboard_jobs.run_transcribe_job(ctx, job, "draft")
+
+    assert job.error == "Transcriber timed out\nCleanup uncertain; check owned processes before retrying"

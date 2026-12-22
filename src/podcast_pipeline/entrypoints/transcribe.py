@@ -408,16 +408,22 @@ def _run_transcriber(
     except FileNotFoundError as exc:
         raise typer.BadParameter(f"Transcribe command not found: {command}") from exc
     except AgentRunnerError as exc:
-        raise typer.BadParameter(str(exc)) from exc
+        warning = _cleanup_warning(exc)
+        raise typer.BadParameter(f"{exc}.{warning}" if warning else str(exc)) from exc
     except subprocess.TimeoutExpired as exc:
-        cleanup = " Cleanup uncertain; check owned processes before retrying." if getattr(exc, "__notes__", []) else ""
-        raise typer.BadParameter(f"Transcribe command timed out after {exc.timeout} seconds.{cleanup}") from exc
+        raise typer.BadParameter(
+            f"Transcribe command timed out after {exc.timeout} seconds.{_cleanup_warning(exc)}"
+        ) from exc
 
     if result.returncode != 0:
         detail = (result.stderr or "")[-CLI_DIAGNOSTIC_LIMIT:].strip()
         if detail:
             detail = f" {detail}"
         raise typer.BadParameter(f"Transcribe command failed with exit code {result.returncode}.{detail}")
+
+
+def _cleanup_warning(exc: Exception) -> str:
+    return " Cleanup uncertain; check owned processes before retrying." if getattr(exc, "__notes__", []) else ""
 
 
 def _resolve_audio_file(

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- A failed dashboard job always names its reason. A draft without a transcript showed an empty error, and jobs
+  other than reviews dropped the hint to check leftover processes. `podcast transcribe` also gives the hint when it
+  stops a transcriber with too much output.
+
 - Re-running `podcast cms-draft` keeps the contributors already credited on the draft and only adds missing ones.
   Before, it removed people added in Wagtail. Remove a contributor or change a role in Wagtail.
 

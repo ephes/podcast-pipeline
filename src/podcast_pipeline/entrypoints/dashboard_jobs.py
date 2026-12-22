@@ -13,6 +13,8 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from typing import Any
 
+import typer
+
 from podcast_pipeline.asset_refine_llm import RefineRequest
 from podcast_pipeline.dashboard_context import BackgroundJob, DashboardContext, ProgressEntry
 
@@ -124,15 +126,21 @@ def _captured_progress(ctx: DashboardContext, job: BackgroundJob) -> Iterator[No
 
 
 @contextmanager
-def _reports_failure(ctx: DashboardContext, job: BackgroundJob, *, with_notes: bool = False) -> Iterator[None]:
+def _reports_failure(ctx: DashboardContext, job: BackgroundJob) -> Iterator[None]:
     """Turn an exception of the job into its failed state and error text."""
     try:
         yield
     except Exception as exc:
-        notes = getattr(exc, "__notes__", ()) if with_notes else ()
         with ctx.lock:
             ctx.finish_job(job, "failed")
-            job.error = "\n".join((str(exc), *notes))
+            job.error = _failure_text(exc, job)
+
+
+def _failure_text(exc: Exception, job: BackgroundJob) -> str:
+    # A command that exits has already printed its reason; the exception holds only the exit code.
+    exited = isinstance(exc, typer.Exit) and job.progress
+    reason = job.progress[-1].text if exited else str(exc)
+    return "\n".join((reason, *getattr(exc, "__notes__", ())))
 
 
 def run_regenerate_job(ctx: DashboardContext, job: BackgroundJob, asset_id: str, candidates_count: int) -> None:
@@ -237,7 +245,7 @@ def run_candidates_job(ctx: DashboardContext, job: BackgroundJob, candidates_cou
 
 
 def run_review_job(ctx: DashboardContext, job: BackgroundJob, asset_id: str, max_iterations: int) -> None:
-    with _reports_failure(ctx, job, with_notes=True):
+    with _reports_failure(ctx, job):
         from podcast_pipeline.agent_cli_config import load_agent_cli_bundle
         from podcast_pipeline.agent_runners import build_local_cli_runners, load_episode_context_from_workspace
         from podcast_pipeline.prompting import PromptRenderer, default_prompt_registry
