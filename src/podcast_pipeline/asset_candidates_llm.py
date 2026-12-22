@@ -112,6 +112,10 @@ def _asset_guidance(asset_id: str, *, tag_settings: TagSettings) -> str:
     return guidance
 
 
+class DrafterAnswerError(RuntimeError):
+    """The drafter's answer does not hold the requested candidates."""
+
+
 def _parse_raw_candidates(
     payload: dict[str, Any],
     *,
@@ -127,23 +131,23 @@ def _parse_raw_candidates(
     """
     raw_candidates = payload.get("candidates")
     if not isinstance(raw_candidates, list):
-        raise RuntimeError(f"Drafter response for {asset_id} missing 'candidates' array")
+        raise DrafterAnswerError(f"Drafter response for {asset_id} missing 'candidates' array")
     if len(raw_candidates) != candidates_per_asset:
-        raise RuntimeError(
+        raise DrafterAnswerError(
             f"Drafter returned {len(raw_candidates)} candidates for {asset_id}, expected {candidates_per_asset}"
         )
 
     candidates: list[Candidate] = []
     for idx, raw in enumerate(raw_candidates):
         if not isinstance(raw, dict):
-            raise RuntimeError(f"Drafter candidate {idx} for {asset_id} is not an object")
+            raise DrafterAnswerError(f"Drafter candidate {idx} for {asset_id} is not an object")
         raw = dict(raw)
         raw.pop("candidate_id", None)
         raw.pop("created_at", None)
         raw.pop("provenance", None)
         raw.setdefault("asset_id", asset_id)
         if raw.get("asset_id") != asset_id:
-            raise RuntimeError(
+            raise DrafterAnswerError(
                 f"Drafter candidate {idx} for {asset_id} returned wrong asset_id: {raw.get('asset_id')!r}"
             )
         raw.setdefault("format", TextFormat.markdown.value)
@@ -154,7 +158,7 @@ def _parse_raw_candidates(
                     raise ValueError("Expected text")
                 content = normalize_custom_selection_text(asset_id, content)
             except ValueError:
-                raise RuntimeError(f"Drafter candidate {idx} for {asset_id} has unusable text") from None
+                raise DrafterAnswerError(f"Drafter candidate {idx} for {asset_id} has unusable text") from None
             raw["format"] = TextFormat.plain.value
         if isinstance(content, str):
             raw["content"] = postprocess_tag_content(asset_id, content, settings=tag_settings, hosts=hosts)

@@ -5,6 +5,8 @@ from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
+from pydantic import ValidationError
+
 from podcast_pipeline.agent_cli_config import AgentCliBundle, AgentCliConfig, resolve_agent_timeout
 from podcast_pipeline.cli_process import CLI_INPUT_LIMIT, AgentRunnerError, encode_cli_input, run_cli_process
 from podcast_pipeline.control_json import load_control_json
@@ -64,6 +66,17 @@ def _append_provenance(items: Sequence[ProvenanceRef], extra: ProvenanceRef) -> 
         if item.kind == extra.kind and item.ref == extra.ref:
             return list(items)
     return [*items, extra]
+
+
+def describe_answer_error(exc: ValidationError) -> str:
+    """Say which fields of an agent's answer are unusable, without repeating the answer."""
+    problems = []
+    for error in exc.errors(include_url=False, include_context=False, include_input=False):
+        location = [str(part) for part in error["loc"]]
+        if error["type"] == "extra_forbidden":
+            location[-1:] = ["unexpected field"]  # The agent chose this name.
+        problems.append(f"{'.'.join(location) or 'answer'}: {error['msg']}")
+    return f"The agent's answer does not match the expected format ({'; '.join(problems)}). Retry the command."
 
 
 def extract_json_payload(raw: str, *, label: str) -> dict[str, Any]:

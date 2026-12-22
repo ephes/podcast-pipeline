@@ -3,6 +3,7 @@ from typing import Annotated
 from uuid import UUID
 
 import typer
+from pydantic import ValidationError
 
 from podcast_pipeline.asset_candidates_stub import MAX_CANDIDATES_PER_ASSET
 
@@ -207,10 +208,13 @@ def draft(
 ) -> None:
     """Create draft candidates by running the text pipeline."""
     from podcast_pipeline.agent_cli_config import AgentCliConfigError, resolve_agent_timeout
+    from podcast_pipeline.agent_runners import describe_answer_error
+    from podcast_pipeline.asset_candidates_llm import DrafterAnswerError
     from podcast_pipeline.cli_process import AgentRunnerError
     from podcast_pipeline.draft_checkpoint import DraftCheckpointError
     from podcast_pipeline.entrypoints.draft_pipeline import run_draft_pipeline
     from podcast_pipeline.prompting import PromptInputError
+    from podcast_pipeline.summarization_llm import SummarizationResourceError, SummarizerAnswerError
     from podcast_pipeline.summarization_stub import StubSummarizerConfig
     from podcast_pipeline.tag_assets import TagConfigError
     from podcast_pipeline.transcript_chunker import (
@@ -219,6 +223,7 @@ def draft(
         ChunkRecoveryError,
         ChunkSourceChangedError,
     )
+    from podcast_pipeline.workspace_store import WorkspaceStoreError
 
     try:
         if timeout is not None:
@@ -245,8 +250,15 @@ def draft(
         ChunkRecoveryError,
         ChunkerResourceError,
         ChunkSourceChangedError,
+        DrafterAnswerError,
+        SummarizationResourceError,
+        SummarizerAnswerError,
+        WorkspaceStoreError,
     ) as exc:
         typer.echo(f"Error: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
+    except ValidationError as exc:
+        typer.echo(f"Error: {describe_answer_error(exc)}", err=True)
         raise typer.Exit(code=1) from exc
 
 
@@ -276,6 +288,7 @@ def review(
     max_iterations: Annotated[int, typer.Option(min=1, help="Maximum loop iterations.")] = 3,
 ) -> None:
     """Run the Creator/Reviewer loop for one asset."""
+    from podcast_pipeline.agent_cli_config import AgentCliConfigError
     from podcast_pipeline.entrypoints.draft_demo import run_draft_demo
     from podcast_pipeline.prompting import PromptInputError
 
@@ -287,7 +300,7 @@ def review(
             asset_id=asset_id,
             max_iterations=max_iterations,
         )
-    except PromptInputError as exc:
+    except (PromptInputError, AgentCliConfigError) as exc:
         typer.echo(f"Review stopped: {exc}", err=True)
         raise typer.Exit(code=1) from exc
 

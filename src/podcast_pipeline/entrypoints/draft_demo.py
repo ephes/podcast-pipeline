@@ -5,9 +5,11 @@ from collections.abc import Callable
 from pathlib import Path
 
 import typer
+from pydantic import ValidationError
 
 from podcast_pipeline.agent_cli_config import collect_agent_cli_issues, load_agent_cli_bundle
-from podcast_pipeline.agent_runners import build_local_cli_runners
+from podcast_pipeline.agent_runners import build_local_cli_runners, describe_answer_error
+from podcast_pipeline.cli_process import AgentRunnerError
 from podcast_pipeline.domain.models import EpisodeWorkspace, ReviewIteration
 from podcast_pipeline.episode_inputs import chapter_lines, load_episode_context_from_workspace, read_chapter_text
 from podcast_pipeline.fake_agent_runners import FakeCreatorRunner, FakeReviewerRunner
@@ -228,9 +230,16 @@ def _run_and_report_review(
             creator=creator,
             reviewer=reviewer,
         )
-    except (ReviewSelectionConflict, LoopProtocolError, WorkspaceStoreError) as exc:
+    except (
+        AgentRunnerError,
+        LoopProtocolError,
+        ReviewSelectionConflict,
+        ValidationError,
+        WorkspaceStoreError,
+    ) as exc:
+        reason = describe_answer_error(exc) if isinstance(exc, ValidationError) else str(exc)
         typer.echo(f"Workspace: {root}")
-        typer.echo(f"Review stopped: {exc}", err=True)
+        typer.echo(f"Review stopped: {reason}", err=True)
         for note in getattr(exc, "__notes__", ()):
             typer.echo(note, err=True)
         raise typer.Exit(code=1) from exc

@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `podcast review` and `podcast draft` name the reason when an agent fails or answers in the wrong format.
+  They printed a long traceback, for example when an agent CLI was not logged in or returned too few candidates.
+
 - A failed dashboard job always names its reason. A draft without a transcript showed an empty error, and jobs
   other than reviews dropped the hint to check leftover processes. `podcast transcribe` also gives the hint when it
   stops a transcriber with too much output.

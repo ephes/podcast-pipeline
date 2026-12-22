@@ -36,6 +36,10 @@ class SummarizationResourceError(RuntimeError):
     pass
 
 
+class SummarizerAnswerError(ValueError):
+    """The summarizer's answer has the right form but cannot be used."""
+
+
 def _text_bytes(text: str) -> int:
     if len(text) > MAX_SUMMARIZER_PROMPT_BYTES:
         raise SummarizationResourceError("Summarizer prompt byte limit exceeded; reduce context and retry.")
@@ -160,7 +164,7 @@ def _summarize_chunks(
 
         summary = ChunkSummary.model_validate(payload)
         if summary.chunk_id != chunk_id:
-            raise ValueError(f"Chunk summary identity does not match requested chunk {chunk_id}")
+            raise SummarizerAnswerError(f"Chunk summary identity does not match requested chunk {chunk_id}")
 
         yield summary
 
@@ -233,9 +237,12 @@ def run_llm_summarization(
         hosts=hosts,
     )
 
-    summary_files = episode_summary_artifact_files(
-        layout=layout, episode_summary=episode_summary, chunks_sha256=digest
-    )
+    try:
+        summary_files = episode_summary_artifact_files(
+            layout=layout, episode_summary=episode_summary, chunks_sha256=digest
+        )
+    except ValueError as exc:
+        raise SummarizerAnswerError(str(exc)) from exc
     chunk_paths = [layout.chunk_summary_json_path(item.chunk_id) for item in chunk_summaries]
     with store.publication_lock():
         if source_changed():

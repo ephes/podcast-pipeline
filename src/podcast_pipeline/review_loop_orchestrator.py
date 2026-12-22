@@ -291,7 +291,7 @@ def _run_review_loop(
         output = seeded_creator(inp)
         previous = known.get(output.candidate.candidate_id)
         if previous is not None and previous != output.candidate:
-            raise ValueError("Review candidate identity cannot change; use a fresh candidate UUID.")
+            raise LoopProtocolError("Review candidate identity cannot change; use a fresh candidate UUID.")
         creator_applied = output.applied
         return output
 
