@@ -14,6 +14,7 @@ from uuid import uuid4
 
 from podcast_pipeline import asset_refine_llm
 from podcast_pipeline.asset_refine_llm import RefineRequest, build_refine_request
+from podcast_pipeline.control_json import load_control_json
 from podcast_pipeline.domain.models import Candidate, EpisodeWorkspace, TextFormat
 from podcast_pipeline.local_web_guard import (
     RESPONSE_SECURITY_HEADERS,
@@ -58,38 +59,6 @@ from podcast_pipeline.workspace_store import EpisodeWorkspaceStore
 _PICK_HTML_PATH = Path(__file__).parent.parent / "static" / "pick.html"
 _MAX_BODY_BYTES = 64 * 1024
 _REQUEST_TIMEOUT_SECONDS = 10.0
-
-
-def _unique_members(pairs: list[tuple[str, object]]) -> dict[str, object]:
-    result: dict[str, object] = {}
-    for key, value in pairs:
-        if key in result:
-            raise ValueError("Duplicate member")
-        result[key] = value
-    return result
-
-
-def _bounded_integer(value: str) -> int:
-    if len(value) > 256:
-        raise ValueError("Integer too large")
-    return int(value)
-
-
-def _invalid_constant(value: str) -> object:
-    raise ValueError("Invalid JSON constant")
-
-
-def _validate_object_tree(payload: dict[str, object]) -> None:
-    pending: list[tuple[object, int]] = [(payload, 0)]
-    while pending:
-        value, depth = pending.pop()
-        if isinstance(value, (dict, list)):
-            if depth >= 64:
-                raise ValueError("Too deep")
-            children = [*value.keys(), *value.values()] if isinstance(value, dict) else value
-            pending.extend((child, depth + 1) for child in children)
-        elif isinstance(value, str):
-            value.encode("utf-8")  # Refuse escaped lone surrogates too.
 
 
 class _PickHTTPServer(ThreadingHTTPServer):
@@ -780,15 +749,9 @@ class _PickWebHandler(BaseHTTPRequestHandler):
             return None
 
         try:
-            payload = json.loads(
-                body.decode("utf-8"),
-                object_pairs_hook=_unique_members,
-                parse_int=_bounded_integer,
-                parse_constant=_invalid_constant,
-            )
+            payload = load_control_json(body)
             if not isinstance(payload, dict):
                 raise ValueError("Not an object")
-            _validate_object_tree(payload)
             return payload
         except (ValueError, RecursionError):
             self._respond_json(400, {"error": "Invalid JSON object"})

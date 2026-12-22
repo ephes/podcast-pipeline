@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any
 from uuid import UUID
 
-from podcast_pipeline.control_json import MAX_JSON_BYTES
+from podcast_pipeline.control_json import MAX_JSON_BYTES, reject_json_constant, unique_json_members
 from podcast_pipeline.domain.models import (
     Asset,
     AssetKind,
@@ -37,7 +37,6 @@ from podcast_pipeline.review_loop_engine import (
     ReviewerInput,
     load_loop_protocol_state_with_body,
     run_review_loop_engine,
-    unique_json_members,
 )
 from podcast_pipeline.workspace_store import (
     EpisodeWorkspaceLayout,
@@ -392,14 +391,10 @@ def _lossless_json(text: str | bytes) -> Any:
     return json.loads(
         text,
         object_pairs_hook=unique_json_members,
-        parse_constant=_reject_constant,
+        parse_constant=reject_json_constant,
         parse_float=lambda token: ("float", token),
         parse_int=lambda token: ("int", token),
     )
-
-
-def _reject_constant(_: str) -> Any:
-    raise ValueError("nonfinite JSON number")
 
 
 def _matches_checkpoint(saved: ReviewIteration, text: str, expected: ReviewIteration, persisted: Any) -> bool:

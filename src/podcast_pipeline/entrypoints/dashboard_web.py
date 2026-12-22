@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-import math
 import socket
 import sys
 import threading
@@ -21,6 +20,7 @@ from starlette.responses import HTMLResponse, JSONResponse, PlainTextResponse, R
 from starlette.routing import Route
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
+from podcast_pipeline.control_json import decode_strict_json, json_depth_allowed
 from podcast_pipeline.dashboard_context import (
     PROGRESS_TRUNCATED,
     BackgroundJob,
@@ -52,33 +52,6 @@ MAX_REVIEW_ITERATIONS = 10
 MAX_JSON_BODY_BYTES = 64 * 1024
 REQUEST_BODY_TIMEOUT_SECONDS = 10.0
 _T = TypeVar("_T")
-
-
-def _unique_members(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
-    result: dict[str, Any] = {}
-    for key, value in pairs:
-        if key in result:
-            raise ValueError("Duplicate member")
-        result[key] = value
-    return result
-
-
-def _invalid_constant(value: str) -> Any:
-    raise ValueError("Invalid JSON constant")
-
-
-def _json_depth_allowed(payload: Any) -> bool:
-    pending = [(payload, 0)]
-    while pending:
-        value, depth = pending.pop()
-        if isinstance(value, (dict, list)):
-            if depth >= 64:
-                return False
-            children = value.values() if isinstance(value, dict) else value
-            pending.extend((child, depth + 1) for child in children)
-        elif isinstance(value, float) and not math.isfinite(value):
-            raise ValueError("Nonfinite number")
-    return True
 
 
 def _bounded_int(value: Any, *, default: int, maximum: int) -> int:
@@ -190,8 +163,8 @@ async def _read_json_object(request: Request) -> dict[str, Any]:
     except ClientDisconnect:
         raise _RequestRejected("Client disconnected", 400) from None
     try:
-        payload = json.loads(raw.decode("utf-8"), object_pairs_hook=_unique_members, parse_constant=_invalid_constant)
-        depth_allowed = _json_depth_allowed(payload)
+        payload = decode_strict_json(raw.decode("utf-8"))
+        depth_allowed = json_depth_allowed(payload)
     except (ValueError, UnicodeError, RecursionError):
         raise _RequestRejected("Invalid JSON", 400) from None
     if not isinstance(payload, dict):

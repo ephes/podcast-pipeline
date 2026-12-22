@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import heapq
 import json
-import math
 import os
 import re
 import stat
@@ -13,6 +12,7 @@ from hashlib import sha256
 from pathlib import Path
 from typing import Any
 
+from podcast_pipeline.control_json import decode_strict_json, json_depth_allowed
 from podcast_pipeline.example_corpus import MAX_CORPUS_BYTES, MAX_CORPUS_LINE_BYTES, MAX_CORPUS_RECORDS
 from podcast_pipeline.prompting import FewShotExample
 
@@ -85,14 +85,9 @@ def load_few_shot_records(path: Path) -> list[FewShotExampleRecord]:
             line = raw_line.decode("utf-8")
             if not line.strip():
                 continue
-            raw = json.loads(
-                line,
-                object_pairs_hook=_unique_members,
-                parse_constant=_invalid_number,
-                parse_float=_finite_float,
-                parse_int=_bounded_int,
-            )
-            _check_record_depth(raw)
+            raw = decode_strict_json(line, parse_int=_bounded_int)
+            if not json_depth_allowed(raw):
+                raise ValueError("JSON depth limit")
             if not isinstance(raw, Mapping):
                 raise TypeError
             records.append(FewShotExampleRecord.from_value(raw))
@@ -101,17 +96,6 @@ def load_few_shot_records(path: Path) -> list[FewShotExampleRecord]:
         except (ValueError, TypeError, RecursionError, OverflowError) as exc:
             raise ValueError(f"Invalid JSONL record at line {line_number} (JSON/record admission).") from exc
     return records
-
-
-def _check_record_depth(payload: Any) -> None:
-    pending = [(payload, 0)]
-    while pending:
-        value, depth = pending.pop()
-        if isinstance(value, (dict, list)):
-            if depth >= 64:
-                raise ValueError("JSON depth limit")
-            children = value.values() if isinstance(value, dict) else value
-            pending.extend((child, depth + 1) for child in children)
 
 
 def _read_corpus_lines(path: Path) -> list[bytes]:
@@ -142,28 +126,8 @@ def _read_corpus_lines(path: Path) -> list[bytes]:
         return lines
 
 
-def _unique_members(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
-    result: dict[str, Any] = {}
-    for key, value in pairs:
-        if key in result:
-            raise ValueError("Duplicate member")
-        result[key] = value
-    return result
-
-
-def _invalid_number(value: str) -> Any:
-    raise ValueError("Nonstandard number")
-
-
-def _finite_float(value: str) -> float:
-    number = float(value)
-    if not math.isfinite(number):
-        raise ValueError("Nonfinite number")
-    return number
-
-
 def _bounded_int(value: str) -> int:
-    if len(value) > 4300:
+    if len(value) > 4300:  # Documented limit; Python's own excludes the sign and can be switched off.
         raise ValueError("Integer digit limit")
     return int(value)
 

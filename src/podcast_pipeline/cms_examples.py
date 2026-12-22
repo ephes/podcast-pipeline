@@ -12,6 +12,7 @@ from typing import Any
 
 import httpx
 
+from podcast_pipeline.control_json import json_depth_allowed, unique_json_members
 from podcast_pipeline.example_corpus import write_example_corpus
 from podcast_pipeline.rss_examples import normalize_html, normalize_text
 
@@ -267,31 +268,12 @@ def write_cms_examples_jsonl(
 
 def _decode_cms_json(body: bytes) -> Any:
     try:
-        payload = json.loads(body, object_pairs_hook=_unique_cms_members)
-        _check_cms_depth(payload)
+        payload = json.loads(body, object_pairs_hook=unique_json_members)
+        if not json_depth_allowed(payload):
+            raise ValueError("CMS JSON depth limit")
         return payload
     except (ValueError, UnicodeError, RecursionError) as exc:
         raise CmsExamplesError("CMS API returned invalid JSON.") from exc
-
-
-def _unique_cms_members(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
-    result: dict[str, Any] = {}
-    for key, value in pairs:
-        if key in result:
-            raise ValueError("duplicate JSON member")
-        result[key] = value
-    return result
-
-
-def _check_cms_depth(payload: Any) -> None:
-    pending = [(payload, 0)]
-    while pending:
-        value, depth = pending.pop()
-        if isinstance(value, (dict, list)):
-            if depth >= 64:
-                raise ValueError("CMS JSON depth limit")
-            children = value.values() if isinstance(value, dict) else value
-            pending.extend((child, depth + 1) for child in children)
 
 
 def _read_cms_response(

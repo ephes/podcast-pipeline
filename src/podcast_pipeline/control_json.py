@@ -1,13 +1,12 @@
-"""Strict, bounded JSON control documents, admitted before object hydration."""
+"""Strict JSON decoding: shared rules for every reader, plus full admission for control documents."""
 
 from __future__ import annotations
 
 import json
 import math
 import re
+from collections.abc import Callable
 from typing import Any
-
-from podcast_pipeline.review_loop_engine import unique_json_members
 
 MAX_JSON_BYTES = 8 * 1024 * 1024
 MAX_JSON_DEPTH = 64
@@ -58,15 +57,50 @@ def _admit_structure(raw: str) -> None:
             raise ValueError("JSON scalar limit")
 
 
-def _invalid_constant(value: str) -> Any:
-    raise ValueError("JSON nonstandard constant")
+def unique_json_members(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    """JSON object hook that refuses duplicate members instead of keeping the last one."""
+    result: dict[str, Any] = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("duplicate JSON member")
+        result[key] = value
+    return result
 
 
-def _finite_float(value: str) -> float:
+def reject_json_constant(_: str) -> Any:
+    """JSON constant hook that refuses ``NaN`` and ``Infinity``."""
+    raise ValueError("nonfinite JSON number")
+
+
+def _finite_json_float(value: str) -> float:
     number = float(value)
     if not math.isfinite(number):
-        raise ValueError("JSON nonfinite number")
+        raise ValueError("nonfinite JSON number")
     return number
+
+
+def decode_strict_json(body: str | bytes, *, parse_int: Callable[[str], Any] | None = None) -> Any:
+    """Decode JSON without duplicate members or nonfinite numbers. The caller bounds size and depth."""
+    return json.loads(
+        body,
+        object_pairs_hook=unique_json_members,
+        parse_constant=reject_json_constant,
+        parse_float=_finite_json_float,
+        parse_int=parse_int,
+    )
+
+
+def json_depth_allowed(value: Any) -> bool:
+    """Return whether decoded JSON nests containers at most ``MAX_JSON_DEPTH`` levels deep."""
+    pending = [(value, 1)]
+    while pending:
+        item, depth = pending.pop()
+        if isinstance(item, (dict, list)):
+            if depth > MAX_JSON_DEPTH:
+                return False
+            children = item.values() if isinstance(item, dict) else item
+            pending.extend((child, depth + 1) for child in children)
+    return True
 
 
 def load_control_json(raw: str | bytes | bytearray) -> Any:
@@ -81,12 +115,7 @@ def load_control_json(raw: str | bytes | bytearray) -> Any:
                     raise ValueError("JSON byte limit")
                 raw = raw.decode("utf-8")
         _admit_structure(raw)
-        value = json.loads(
-            raw,
-            object_pairs_hook=unique_json_members,
-            parse_constant=_invalid_constant,
-            parse_float=_finite_float,
-        )
+        value = decode_strict_json(raw)
         pending = [value]
         while pending:
             item = pending.pop()

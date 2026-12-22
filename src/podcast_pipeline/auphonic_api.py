@@ -3,7 +3,6 @@ from __future__ import annotations
 import asyncio
 import base64
 import hashlib
-import json
 import logging
 import math
 import os
@@ -22,7 +21,7 @@ from urllib.parse import quote, urlparse, urlsplit
 
 import httpx
 
-from podcast_pipeline.review_loop_engine import unique_json_members
+from podcast_pipeline.control_json import decode_strict_json
 
 
 @dataclass(frozen=True)
@@ -724,27 +723,11 @@ async def _send_control_async(client: httpx.AsyncClient, url: str, *, max_bytes:
     raise AuphonicApiError("Auphonic API request failed: too many redirects")
 
 
-def _reject_json_constant(name: str) -> object:
-    raise ValueError(f"non-finite JSON number {name}")
-
-
-def _finite_json_float(text: str) -> float:
-    value = float(text)
-    if not math.isfinite(value):
-        raise ValueError("non-finite JSON number")
-    return value
-
-
 def _check_response(status_code: int, body: bytes) -> dict[str, Any]:
     error_class = AuphonicNotFoundError if status_code == 404 else AuphonicApiError
     try:
         # Decode explicitly to require UTF-8 without a BOM.
-        payload = json.loads(
-            body.decode("utf-8"),
-            object_pairs_hook=unique_json_members,
-            parse_constant=_reject_json_constant,
-            parse_float=_finite_json_float,
-        )
+        payload = decode_strict_json(body.decode("utf-8"))
     except (ValueError, RecursionError) as exc:
         raise error_class(f"Auphonic API returned invalid JSON (status {status_code}).") from exc
 

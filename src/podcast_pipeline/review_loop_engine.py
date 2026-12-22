@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import json
-import math
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -12,6 +11,7 @@ from typing import TYPE_CHECKING, Any, Literal
 from pydantic import BaseModel, ConfigDict, StrictBool, StrictInt, field_validator
 from pydantic_core import to_jsonable_python
 
+from podcast_pipeline.control_json import decode_strict_json
 from podcast_pipeline.domain.models import Candidate, ProvenanceRef, ReviewIteration, ReviewVerdict
 from podcast_pipeline.file_inputs import read_regular_bytes
 
@@ -210,40 +210,9 @@ def load_loop_protocol_state_with_body(path: Path) -> tuple[LoopProtocolState, b
     """Return the parsed checkpoint and the exact bytes it was parsed from (one bounded read)."""
     try:
         body = read_regular_bytes(path, max_bytes=MAX_PROTOCOL_STATE_BYTES)
-        return parse_loop_protocol_state(decode_review_json(body)), body
+        return parse_loop_protocol_state(decode_strict_json(body)), body
     except (OSError, ValueError, RecursionError):
         raise LoopProtocolError("Invalid review protocol state; restore or repair the saved evidence.") from None
-
-
-def decode_review_json(body: str | bytes) -> Any:
-    """Decode checkpoint and sidecar JSON with the same rules."""
-    return json.loads(
-        body,
-        object_pairs_hook=unique_json_members,
-        parse_constant=_reject_nonfinite_constant,
-        parse_float=_parse_finite_float,
-    )
-
-
-def _reject_nonfinite_constant(_: str) -> float:
-    raise ValueError("nonfinite JSON number")
-
-
-def _parse_finite_float(value: str) -> float:
-    number = float(value)
-    if not math.isfinite(number):
-        raise ValueError("nonfinite JSON number")
-    return number
-
-
-def unique_json_members(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
-    """JSON object hook that refuses duplicate members instead of keeping the last one."""
-    result: dict[str, Any] = {}
-    for key, value in pairs:
-        if key in result:
-            raise ValueError("duplicate JSON member")
-        result[key] = value
-    return result
 
 
 @dataclass(frozen=True)

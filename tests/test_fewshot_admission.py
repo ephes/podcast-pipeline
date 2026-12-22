@@ -45,6 +45,17 @@ def test_corpus_limits_before_json(tmp_path: Path, monkeypatch: pytest.MonkeyPat
     decode.assert_not_called()
 
 
+@pytest.mark.parametrize(("digits", "accepted"), [(4299, True), (4300, False)])
+def test_corpus_integer_limit_counts_the_sign(tmp_path: Path, digits: int, accepted: bool) -> None:
+    corpus = tmp_path / "corpus.jsonl"
+    corpus.write_text(f'{{"input":"a","output":"b","number":-{"9" * digits}}}\n', encoding="utf-8")
+    if accepted:
+        assert len(_load_examples(corpus)) == 1
+    else:
+        with pytest.raises(TagConfigError, match="Invalid JSONL record at line 1"):
+            _load_examples(corpus)
+
+
 def test_corpus_changes_during_read(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     corpus = tmp_path / "corpus.jsonl"
     corpus.write_text('{"input":"before","output":"text"}\n')

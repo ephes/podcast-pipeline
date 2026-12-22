@@ -17,7 +17,7 @@ from podcast_pipeline.agent_cli_config import collect_agent_cli_issues
 from podcast_pipeline.auphonic_outputs import has_complete_receipt
 from podcast_pipeline.cms_api import CmsApiError
 from podcast_pipeline.cms_draft import CmsConfig, load_cms_config
-from podcast_pipeline.control_json import load_control_json
+from podcast_pipeline.control_json import json_depth_allowed, load_control_json, unique_json_members
 from podcast_pipeline.domain.episode_yaml import try_load_episode_yaml
 from podcast_pipeline.domain.models import (
     AssetKind,
@@ -34,7 +34,7 @@ from podcast_pipeline.pick_core import (
     has_manual_selection_provenance,
     selected_content_agrees,
 )
-from podcast_pipeline.review_loop_engine import LoopOutcome, parse_loop_protocol_state, unique_json_members
+from podcast_pipeline.review_loop_engine import LoopOutcome, parse_loop_protocol_state
 from podcast_pipeline.review_loop_engine import LoopProtocolState as _ProtocolState
 from podcast_pipeline.summary_artifacts import load_complete_episode_summary
 from podcast_pipeline.tag_assets import TAG_ASSET_IDS
@@ -130,16 +130,9 @@ class _Inspection:
             if control_limit is not None
             else json.loads(text, object_pairs_hook=unique_json_members)
         )
-        _check_json_depth(raw)
-        return raw
-
-
-def _check_json_depth(value: Any, depth: int = 0) -> None:
-    if isinstance(value, (dict, list)):
-        if depth >= 64:
+        if not json_depth_allowed(raw):
             raise ValueError("JSON nesting limit exceeded")
-        for child in value.values() if isinstance(value, dict) else value:
-            _check_json_depth(child, depth + 1)
+        return raw
 
 
 @dataclass(frozen=True)
