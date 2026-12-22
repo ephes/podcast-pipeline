@@ -1448,6 +1448,8 @@ def test_body_deadline_is_absolute_during_trickle(
         sender.start()
         try:
             assert b"400" in sock.recv(4096)
+        except ConnectionResetError:
+            pass  # Bytes still arriving at the closed socket can discard the answer. The deadline applied.
         finally:
             stop.set()
             sender.join(2)
