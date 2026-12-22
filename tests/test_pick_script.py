@@ -1,11 +1,14 @@
 """Pure exchange/draft regressions; DOM and keyboard coverage lives in Chromium tests."""
 
 import json
+import re
 import shutil
 import subprocess
+from pathlib import Path
 
 import pytest
 
+from podcast_pipeline.entrypoints import pick_web
 from podcast_pipeline.entrypoints.pick_web import _build_html_page
 
 SETUP = r"""
@@ -219,3 +222,24 @@ def test_conflicting_draft_keeps_its_baseline_until_explicit_reload() -> None:
       assert.equal(draft.version, 'new');
       assert.equal(draft.dirty, false);
     """)
+
+
+@pytest.mark.parametrize(("page", "name"), [("pick", "editableText"), ("dashboard", "editableCandidateText")])
+def test_edit_keeps_plain_text_that_starts_with_a_hash(page: str, name: str) -> None:
+    html = (Path(pick_web.__file__).parents[1] / "static" / f"{page}.html").read_text(encoding="utf-8")
+    source = "\n".join(re.findall(rf"^const SINGLE_LINE_ASSET.*?$|^function {name}\(.*?^}}$", html, re.M | re.S))
+    cases = [
+        ["title_detail", "#100DaysOfCode im Rückblick", "#100DaysOfCode im Rückblick"],
+        ["title_detail", "# Titel (Kandidat 1)\n\nPython 3.15\n", "Python 3.15"],
+        ["title_detail", "# Python 3.15", "Python 3.15"],
+        ["title_detail", "C# und F#", "C# und F#"],
+        ["summary_short", "# Kurz\n\n#Python\nMehr dazu.", "#Python\nMehr dazu."],
+    ]
+    run_script(
+        "".join(
+            f"assert.equal({name}({{asset_id: {json.dumps(asset)}, selection_format: 'plain'}},"
+            f" {{content: {json.dumps(content)}}}), {json.dumps(expected)});"
+            for asset, content, expected in cases
+        ),
+        f"<script>{source}</script>",
+    )

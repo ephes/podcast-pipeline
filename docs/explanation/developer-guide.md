@@ -35,6 +35,8 @@ The project is split into small modules that map to pipeline stages:
   scripted replies for the demo loop and tests.
 - `src/podcast_pipeline/cli_process.py`: runs one agent or transcriber process with bounded pipes, a deadline and
   cleanup of its process group (SIGTERM first when it is stopped early, then SIGKILL).
+- `src/podcast_pipeline/copy_text.py`: reads titles, summaries and other short values from selected copy and decides
+  what counts as a Markdown heading.
 
 Typical production data flow:
 

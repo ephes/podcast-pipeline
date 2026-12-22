@@ -9,6 +9,13 @@
 - `podcast status` reports a broken `episode.yaml` as `invalid` and names the reason. It said `ok`. An impossible date
   such as `2026-99-99` ended the command in a traceback.
 
+- Titles, subtitles and short summaries that start with `#`, such as `#100DaysOfCode im Rückblick`, reach Auphonic and
+  the CMS. They were taken for a Markdown heading, and the SEO title or the episode ID was used instead. "Edit" in the
+  web pickers keeps such text, too. Only a `#` followed by a space marks a heading; a heading without any text below
+  it is now used as the value.
+
+- The Auphonic description keeps a first line such as `#Python`. It was removed like a heading.
+
 - `podcast produce`, `cms-draft`, `cms-publish` and `review` report a broken `episode.yaml` with its place, for example
   a duplicate key. They printed a traceback.
 

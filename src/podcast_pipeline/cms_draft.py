@@ -25,6 +25,7 @@ import httpx
 from podcast_pipeline.agent_cli_config import global_config_path
 from podcast_pipeline.auphonic_history import current_record
 from podcast_pipeline.auphonic_outputs import local_output_problem
+from podcast_pipeline.copy_text import value_lines
 from podcast_pipeline.domain.models import EpisodeWorkspace, TextFormat
 from podcast_pipeline.file_inputs import read_workspace_utf8
 from podcast_pipeline.markdown_html import markdown_to_deterministic_html
@@ -760,20 +761,11 @@ def _selected(layout: EpisodeWorkspaceLayout, asset_id: str) -> str | None:
 
 
 def _first_line(text: str | None) -> str | None:
-    if text is None:
-        return None
-    for line in text.splitlines():
-        stripped = line.strip()
-        if stripped and not stripped.startswith("#"):
-            return stripped
-    return None
+    return next(iter(value_lines(text)), None)
 
 
 def _plain_text(text: str | None) -> str:
-    if text is None:
-        return ""
-    lines = [line.strip() for line in text.splitlines() if line.strip() and not line.strip().startswith("#")]
-    return " ".join(lines)
+    return " ".join(value_lines(text))
 
 
 def _load_yaml_mapping(path: Path) -> dict[str, Any]:

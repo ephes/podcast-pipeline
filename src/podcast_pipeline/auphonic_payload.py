@@ -9,6 +9,7 @@ from urllib.parse import urlparse
 import yaml
 
 from podcast_pipeline.agent_cli_config import global_config_path
+from podcast_pipeline.copy_text import is_heading, value_lines
 from podcast_pipeline.domain.models import TextFormat
 from podcast_pipeline.tag_parsing import itunes_keyword_delimiter_error, parse_tag_list
 from podcast_pipeline.workspace_store import EpisodeWorkspaceLayout
@@ -500,14 +501,7 @@ def _read_selected_text(layout: EpisodeWorkspaceLayout, asset_id: str) -> str | 
 
 
 def _first_content_line(text: str | None) -> str | None:
-    if text is None:
-        return None
-    for line in text.splitlines():
-        stripped = line.strip()
-        if not stripped or stripped.startswith("#"):
-            continue
-        return stripped
-    return None
+    return next(iter(value_lines(text)), None)
 
 
 def _strip_heading(text: str | None) -> str | None:
@@ -517,7 +511,7 @@ def _strip_heading(text: str | None) -> str | None:
     idx = 0
     while idx < len(lines) and not lines[idx].strip():
         idx += 1
-    if idx < len(lines) and lines[idx].lstrip().startswith("#"):
+    if idx < len(lines) and is_heading(lines[idx]):
         idx += 1
         while idx < len(lines) and not lines[idx].strip():
             idx += 1

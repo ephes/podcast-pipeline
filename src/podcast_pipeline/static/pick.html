@@ -481,7 +481,10 @@ async function reloadSavedSelection(asset) {
 function editableText(asset, candidate) {
   if (asset.selection_format !== "plain") return candidate.content.trimEnd();
   // Plain selections carry only the value: drop markdown headings and blank lines.
-  const lines = candidate.content.split("\n").map(l => l.trim()).filter(l => l && !l.startsWith("#"));
+  // Like value_lines() in copy_text.py: "#Python" is text, and a heading that stands alone is the value.
+  let lines = candidate.content.split("\n").map((line) => line.trim()).filter((line) => line);
+  lines = lines.length === 1 ? [lines[0].replace(/^#{1,6}(\s+|$)/, "")]
+    : lines.filter((line) => !/^#{1,6}(\s|$)/.test(line));
   return lines.join(SINGLE_LINE_ASSETS.has(asset.asset_id) ? " " : "\n");
 }
 

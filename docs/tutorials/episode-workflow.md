@@ -236,7 +236,8 @@ Notes:
 - The text is stored in the asset's natural format: plain text (`copy/selected/<asset_id>.txt`) for `slug`,
   `title_detail`, `title_seo`, `subtitle_auphonic` and `summary_short`; Markdown (`.md` plus the derived `.html`) for
   everything else, such as `description` and `shownotes`. "Edit" drops Markdown headings from a candidate when the
-  asset is stored as plain text.
+  asset is stored as plain text. A heading needs a space after the `#`, so `#100DaysOfCode im Rückblick` is a valid
+  title. The Auphonic and CMS steps read these values the same way; a heading without text below it is the value itself.
 - `slug`, the titles and `subtitle_auphonic` must be a single line. Slugs must be lowercase letters, digits and single
   hyphens (`python-315`, `python-3-15`); an invalid slug is rejected with a suggested fix. Empty text is rejected.
 - A custom selection counts as selected: it gets a check mark, counts toward "Done" in `--web`, and `podcast status`
