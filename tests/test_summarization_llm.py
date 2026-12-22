@@ -9,6 +9,7 @@ from typing import Any
 
 import pytest
 
+from podcast_pipeline import summarization_llm
 from podcast_pipeline.domain.intermediate_formats import ChunkSummary
 from podcast_pipeline.entrypoints.draft_pipeline import _ingest_transcript
 from podcast_pipeline.prompting import PromptRenderer, default_prompt_registry
@@ -65,6 +66,43 @@ def test_run_llm_summarization_keeps_the_requested_chunk_order(tmp_path: Path) -
     ]
     reduction = runner.prompts[2]
     assert reduction.index("Zwei") < reduction.index("Eins")
+
+
+def test_failed_publication_keeps_the_previous_summaries(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    layout = EpisodeWorkspaceLayout(root=tmp_path)
+    layout.transcript_dir.mkdir()
+    layout.transcript_path.write_text("one chunk")
+    write_transcript_chunks(layout=layout, transcript_path=layout.transcript_path, config=ChunkerConfig())
+
+    def summarize(name: str) -> None:
+        run_llm_summarization(
+            layout=layout,
+            chunk_ids=[1],
+            runner=FakeDrafterRunner([{"summary_markdown": f"{name} chunk"}, {"summary_markdown": f"{name} episode"}]),
+            renderer=PromptRenderer(default_prompt_registry()),
+        )
+
+    def saved() -> dict[Path, bytes]:
+        return {path: path.read_bytes() for path in layout.summaries_dir.rglob("*") if path.is_file()}
+
+    summarize("old")
+    before = saved()
+    write = summarization_llm.atomic_write_text
+
+    def fail_on_marker(path: Path, text: str) -> None:
+        if path.name == "complete.json":
+            raise OSError("synthetic publication failure")
+        write(path, text)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(summarization_llm, "atomic_write_text", fail_on_marker)
+        with pytest.raises(OSError, match="synthetic publication failure"):
+            summarize("new")
+    assert saved() == before
+
+    summarize("new")
+    assert "new chunk" in layout.chunk_summary_json_path(1).read_text()
+    assert "new episode" in layout.episode_summary_markdown_path().read_text()
 
 
 def test_reduce_chunk_summaries_to_episode_summary_llm() -> None:

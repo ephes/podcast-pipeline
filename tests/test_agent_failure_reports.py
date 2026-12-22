@@ -5,11 +5,13 @@ from __future__ import annotations
 import json
 import sys
 from pathlib import Path
+from uuid import UUID
 
 import pytest
 import yaml
 from typer.testing import CliRunner, Result
 
+from podcast_pipeline.domain.models import Candidate
 from podcast_pipeline.entrypoints.cli import app
 from podcast_pipeline.workspace_store import EpisodeWorkspaceStore
 
@@ -70,7 +72,10 @@ def test_review_reports_agent_failure(
     assert not (root / "copy/selected").exists()
 
 
-def test_review_reports_a_reused_candidate_id(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("saved_before", [False, True], ids=["same-run", "saved-candidate"])
+def test_review_reports_a_reused_candidate_id(
+    saved_before: bool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     script = (
         "import json, sys; asked = sys.stdin.read(); "
         "print(json.dumps({'applied': True, 'done': False, 'candidate': {"
@@ -78,6 +83,10 @@ def test_review_reports_a_reused_candidate_id(tmp_path: Path, monkeypatch: pytes
         "'content': f'Synthetic copy {len(asked)}'}}))"
     )
     root = _workspace(tmp_path, monkeypatch, creator=script, reviewer=_answers({"verdict": "changes_requested"}))
+    if saved_before:
+        EpisodeWorkspaceStore(root).write_candidate(
+            Candidate(candidate_id=UUID(int=1), asset_id="description", content="Earlier copy")
+        )
     _assert_reported(
         CliRunner().invoke(app, ["review", "--workspace", str(root)]),
         "Review stopped: Review candidate identity cannot change",
