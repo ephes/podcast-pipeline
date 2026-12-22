@@ -385,3 +385,17 @@ def test_tool_behind_a_wrapper_may_clean_up_after_too_much_output(
     with pytest.raises(cli_process.AgentRunnerError, match="stdout exceeded 4096 byte limit"):
         cli_process.run_cli_process(command, input="", cwd=None, timeout=10)
     assert cleaned.exists()
+
+
+def test_calls_of_a_closing_program_stop_and_do_not_start(tmp_path: Path) -> None:
+    cleaned, ready = tmp_path / "cleaned", tmp_path / "ready"
+    command = [sys.executable, "-c", _CLEANUP_ON_SIGTERM, str(cleaned), str(ready)]
+    with cli_process.stop_cli_calls_when(ready.exists):
+        with pytest.raises(cli_process.AgentRunnerError, match="program is closing"):
+            cli_process.run_cli_process(command, input="", cwd=None, timeout=10)
+        assert cleaned.exists()
+        cleaned.unlink()
+        with pytest.raises(cli_process.AgentRunnerError, match="program is closing"):
+            cli_process.run_cli_process(command, input="", cwd=None, timeout=10)
+    assert not cleaned.exists()
+    assert run("print('{}')").returncode == 0

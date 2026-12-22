@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Ending `podcast` with SIGTERM or by closing the terminal stops the running agent or transcriber, as Ctrl-C did, and
+  exits with status 143 or 129. A SIGHUP that the caller ignores (`nohup`) stays ignored. `podcast dashboard` stops
+  the commands of its running jobs when it closes, also after its one-hour limit. Before, the transcriber kept
+  running unnoticed and locked the episode for the next attempt.
+
 - When `transcribe` fails, `podcast transcribe` and the dashboard name the reason, for example a missing model or a
   locked episode. podcast-transcript reports it on stdout, which was dropped.
 

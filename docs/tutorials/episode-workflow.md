@@ -617,7 +617,7 @@ Auphonic production):
   that controller receives the URL on stdin. In every other case, and if that controller fails, the UI tries to
   open a private launch file (mode `0600` in a temporary directory) that forwards to the URL. If no browser
   opens, the UI keeps running and says so on the terminal: open the printed URL yourself. The launch file is
-  removed when the UI closes; a run that is killed (for example with `SIGTERM`) can leave it behind, but its
+  removed when the UI closes; a run that is killed with `SIGKILL` can leave it behind, but its
   token stopped working with that server. The first request sets an `HttpOnly`, `SameSite=Strict` cookie and
   forwards to `http://127.0.0.1:<port>/`. Requests without that cookie or the token header get `403`, so a local
   program or another user that does not know the token cannot read or drive the UI.
@@ -818,6 +818,9 @@ Agent and transcription commands have independent 8 MiB stdout and 1 MiB stderr 
 Overflow fails the step and stops the owned process group, as do timeout and interruption: the group gets SIGTERM and
 up to five seconds to clean up, then SIGKILL. `transcribe` needs that time to stop its Whisper process, which runs in a
 process group of its own (with a podcast-transcript version that handles SIGTERM).
+Interruption means Ctrl-C, SIGTERM (`kill`) or SIGHUP (a closed terminal); the last two exit with status 143 and 129.
+A SIGHUP that the caller ignores, for example with `nohup`, stays ignored. The dashboard stops the commands of its
+running jobs when it closes; `podcast pick --web` finishes a running refinement first. SIGKILL cannot be handled and leaves the command running.
 After a command has finished, the rest of its group gets SIGKILL at once, so helpers left in their
 session/process group do not survive, and uncertain cleanup fails the step;
 transcription nonzero-exit diagnostics retain only the final 4096 characters. Agent errors omit raw stderr.

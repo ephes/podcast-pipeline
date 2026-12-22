@@ -1,4 +1,7 @@
+import signal
+import sys
 from pathlib import Path
+from types import FrameType
 from typing import Annotated, Any
 from uuid import UUID
 
@@ -779,5 +782,31 @@ def reaper_audit(
         raise typer.Exit(1) from exc
 
 
+def _interrupt_on_termination() -> list[int]:
+    """Treat SIGTERM and SIGHUP like Ctrl-C, so that a running agent or transcriber is stopped, too.
+
+    Returns a list that receives the number of the signal.
+    """
+    received: list[int] = []
+    # A signal that the caller ignores (nohup) stays ignored.
+    numbers = [n for n in (signal.SIGTERM, signal.SIGHUP) if signal.getsignal(n) == signal.SIG_DFL]
+
+    def interrupt(number: int, _frame: FrameType | None) -> None:
+        # A closing terminal can send several signals. Later ones must not interrupt the cleanup.
+        for each in numbers:
+            signal.signal(each, signal.SIG_IGN)
+        received.append(number)
+        raise KeyboardInterrupt
+
+    for number in numbers:
+        signal.signal(number, interrupt)
+    return received
+
+
 def main() -> None:
-    app()
+    received = _interrupt_on_termination()
+    try:
+        app()
+    finally:
+        if received:
+            sys.exit(128 + received[0])

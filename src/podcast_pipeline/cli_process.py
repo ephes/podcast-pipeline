@@ -10,6 +10,9 @@ import subprocess
 import sys
 import threading
 import time
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from typing import Any, BinaryIO
 
 
@@ -24,6 +27,26 @@ CLI_DIAGNOSTIC_LIMIT = 4096
 CLI_CLEANUP_SECONDS = 1.0
 CLI_TERMINATE_SECONDS = 5.0
 _WAITID_REQUIRED = "CLI supervision requires os.waitid with WNOWAIT (Python 3.13+ on macOS)"
+_stop_requested: ContextVar[Callable[[], bool] | None] = ContextVar("stop_requested", default=None)
+
+
+@contextmanager
+def stop_cli_calls_when(requested: Callable[[], bool]) -> Iterator[None]:
+    """Let another thread stop this thread's CLI calls: they fail as soon as ``requested`` returns true.
+
+    Signals only interrupt the main thread; a call in a worker thread needs this to be stopped early.
+    """
+    token = _stop_requested.set(requested)
+    try:
+        yield
+    finally:
+        _stop_requested.reset(token)
+
+
+def _check_not_stopped() -> None:
+    requested = _stop_requested.get()
+    if requested is not None and requested():
+        raise AgentRunnerError("CLI stopped because the program is closing")
 
 
 def encode_cli_input(text: str) -> bytes:
@@ -49,8 +72,8 @@ def run_cli_process(
 ) -> subprocess.CompletedProcess[str]:
     """Admit stdin, drain bounded pipes, and retire the owned group on every outcome.
 
-    A command stopped early (deadline, output limit, interrupt) gets SIGTERM and a few
-    seconds to clean up before SIGKILL.
+    A command stopped early (deadline, output limit, interrupt, ``stop_cli_calls_when``) gets
+    SIGTERM and a few seconds to clean up before SIGKILL.
 
     ``strict_stdout`` rejects malformed UTF-8 after a successful exit. Nonzero exits
     and callers that pass ``strict_stdout=False`` use replacement decoding.
@@ -60,6 +83,7 @@ def run_cli_process(
     encoded_input = encode_cli_input(input)
     if not callable(getattr(os, "waitid", None)):
         raise AgentRunnerError(_WAITID_REQUIRED)
+    _check_not_stopped()
     deadline = time.monotonic() + timeout
     threads: list[threading.Thread] = []
     primary: BaseException | None = None
@@ -218,6 +242,7 @@ def _wait_for_cli(
             if failures:
                 raise failures[0]
             return
+        _check_not_stopped()
         time.sleep(min(0.01, remaining))
 
 

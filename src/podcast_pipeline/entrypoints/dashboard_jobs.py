@@ -9,6 +9,7 @@ from __future__ import annotations
 import io
 import sys
 import threading
+import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from typing import Any
@@ -16,6 +17,7 @@ from typing import Any
 import typer
 
 from podcast_pipeline.asset_refine_llm import RefineRequest
+from podcast_pipeline.cli_process import CLI_CLEANUP_SECONDS, CLI_TERMINATE_SECONDS, stop_cli_calls_when
 from podcast_pipeline.dashboard_context import BackgroundJob, DashboardContext, ProgressEntry
 
 _thread_local = threading.local()
@@ -87,7 +89,8 @@ def job_worker(target: Callable[..., None]) -> Callable[..., None]:
     def worker(ctx: DashboardContext, job: BackgroundJob, *args: Any) -> None:
         _thread_local.capture_owner = capture_owner
         try:
-            target(ctx, job, *args)
+            with stop_cli_calls_when(ctx.closing):
+                target(ctx, job, *args)
         finally:
             del _thread_local.capture_owner
             with ctx.lock:
@@ -96,6 +99,18 @@ def job_worker(target: Callable[..., None]) -> Callable[..., None]:
                     ctx.finish_job(job, "failed")
 
     return worker
+
+
+def wait_for_stopped_jobs(ctx: DashboardContext) -> None:
+    """Give running jobs the time to stop their agent or transcriber after ``ctx.closing`` turned true.
+
+    Their threads end with the process, and nobody else would stop the command. A production runs no
+    command: Auphonic goes on without the dashboard, and the next run resumes it.
+    """
+    deadline = time.monotonic() + CLI_TERMINATE_SECONDS + CLI_CLEANUP_SECONDS + 1
+    for job in list(ctx.jobs.values()):
+        if job.thread is not None and job.stage != "produce":
+            job.thread.join(max(0.0, deadline - time.monotonic()))
 
 
 class ProgressCapture(io.StringIO):

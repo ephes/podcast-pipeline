@@ -4,7 +4,7 @@ import os
 import threading
 import uuid
 from collections import deque
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -106,6 +106,7 @@ class BackgroundJob:
     progress_bytes: int = 0
     error: str | None = None
     result: dict[str, Any] | None = None
+    thread: threading.Thread | None = None
 
     def append_progress(self, entry: ProgressEntry) -> None:
         """Retain prepared progress with monotonically increasing IDs. Caller holds the context lock."""
@@ -128,6 +129,8 @@ class DashboardContext:
         self.store = EpisodeWorkspaceStore(workspace)
         self.layout = self.store.layout
         self.lock = threading.Lock()
+        self.closing: Callable[[], bool] = lambda: False  # Jobs stop their agent or transcriber once it is true.
+        self.force_closing: Callable[[], bool] = lambda: False  # Job streams end once it is true.
         self.jobs: dict[str, BackgroundJob] = {}
         self._candidates_by_asset: dict[str, list[Candidate]] | None = None
         self._workspace_state: EpisodeWorkspace | None = None

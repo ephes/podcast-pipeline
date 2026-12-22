@@ -2,12 +2,14 @@ from __future__ import annotations
 
 import asyncio
 import json
+import signal
 import socket
 import sys
 import threading
 from collections.abc import Awaitable, Callable, Coroutine
 from functools import wraps
 from pathlib import Path
+from types import FrameType
 from typing import Any, TypeVar
 
 import uvicorn
@@ -133,9 +135,10 @@ class _LocalRequestGuardMiddleware:
             raise
 
 
-def _start_daemon_thread(target: Callable[..., Any], *args: Any) -> None:
+def _start_daemon_thread(target: Callable[..., Any], *args: Any) -> threading.Thread:
     thread = threading.Thread(target=target, args=args, daemon=True)
     thread.start()
+    return thread
 
 
 class _RequestRejected(Exception):
@@ -222,7 +225,7 @@ class _DashboardApi:
                 )
             job = self.ctx.create_job(stage)
             try:
-                _start_daemon_thread(dashboard_jobs.job_worker(target), self.ctx, job, *args)
+                job.thread = _start_daemon_thread(dashboard_jobs.job_worker(target), self.ctx, job, *args)
             except Exception:
                 job.error = "Could not start background worker"
                 self.ctx.finish_job(job, "failed")
@@ -538,7 +541,7 @@ class _DashboardApi:
             except ValueError:
                 last_idx = 0
             while True:
-                if await request.is_disconnected():
+                if self.ctx.force_closing() or await request.is_disconnected():
                     break
 
                 last_idx, first_idx, current_progress, status, error = await run_in_threadpool(
@@ -671,7 +674,29 @@ def create_dashboard_app(
 
 
 def _run_uvicorn_server(server: uvicorn.Server, sock: socket.socket) -> None:
-    server.run(sockets=[sock])
+    """Close on SIGHUP the way uvicorn closes on SIGINT and SIGTERM.
+
+    The handler of the CLI raises. Inside the event loop, that can lose a callback and hang the server.
+    """
+    on_hangup = signal.getsignal(signal.SIGHUP)
+    if not callable(on_hangup):  # Ignored (nohup), or not started by the CLI.
+        server.run(sockets=[sock])
+        return
+    hung_up = False
+
+    def close(_number: int, _frame: FrameType | None) -> None:
+        nonlocal hung_up
+        hung_up = True
+        # Nobody can press Ctrl-C again, so do not wait for an open page that follows a long production.
+        server.should_exit = server.force_exit = True
+
+    signal.signal(signal.SIGHUP, close)
+    try:
+        server.run(sockets=[sock])
+    finally:
+        signal.signal(signal.SIGHUP, on_hangup)
+    if hung_up:
+        signal.raise_signal(signal.SIGHUP)
 
 
 def run_dashboard(*, workspace: Path) -> None:
@@ -707,6 +732,9 @@ def run_dashboard(*, workspace: Path) -> None:
         )
         server = uvicorn.Server(config=config)
         holder["server"] = server
+        # Signals, the timer and the Done button all set this flag before uvicorn waits for open job streams.
+        ctx.closing = lambda: server.should_exit
+        ctx.force_closing = lambda: server.force_exit
 
         shutdown_timer = threading.Timer(_SHUTDOWN_TIMEOUT_SECONDS, request_shutdown)
         shutdown_timer.daemon = True
@@ -718,5 +746,7 @@ def run_dashboard(*, workspace: Path) -> None:
                 _run_uvicorn_server(server, sock)
         finally:
             shutdown_timer.cancel()
+            server.should_exit = True
+            dashboard_jobs.wait_for_stopped_jobs(ctx)
 
     print("Dashboard closed.", file=sys.stderr)

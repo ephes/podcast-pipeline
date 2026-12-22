@@ -131,6 +131,7 @@ round-trip through JSON without becoming null.
 Agent and transcription commands have independent 8 MiB stdout and 1 MiB stderr byte ceilings.
 Overflow fails the step and stops the owned process group, as do timeout and interruption: the group gets SIGTERM and
 up to five seconds to clean up, then SIGKILL.
+Interruption means Ctrl-C, SIGTERM or SIGHUP, and for the jobs of the dashboard also its end.
 After a command has finished, the rest of its group gets SIGKILL at once, so helpers left in their
 session/process group do not survive, and uncertain cleanup fails the step;
 transcription nonzero-exit diagnostics retain only the final 4096 characters. Agent errors omit raw stderr.
