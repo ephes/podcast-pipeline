@@ -5,6 +5,9 @@
 - A review no longer discards your own text. When it replaces a custom text, curated tags or a hand-edited selection
   that no candidate holds, it first saves that text as a candidate, and the log says so.
 
+- The dashboard no longer deletes editorial notes that it could not load. The field was empty, and saving it removed
+  the stored notes. Now it names the error and offers to load the notes again.
+
 - The dashboard stays usable while many texts are generated at once. With six jobs running, every click waited
   until one of them had ended.
 

@@ -1016,7 +1016,7 @@ function createPickAssetHeader(assetId) {
   return header;
 }
 
-function createPickNotesSection(assetId, notes) {
+function createPickNotesSection(assetId, notes, loadError) {
   const section = document.createElement("div");
   section.className = "notes-section";
 
@@ -1034,6 +1034,27 @@ function createPickNotesSection(assetId, notes) {
 
   const row = document.createElement("div");
   row.className = "mt-1";
+
+  if (loadError) {
+    // Saving an empty field would delete the stored notes.
+    textarea.disabled = true;
+    textarea.placeholder = "";
+    const error = document.createElement("div");
+    error.className = "custom-error";
+    error.id = "pick-notes-error";
+    error.setAttribute("role", "alert");
+    error.textContent = `Notes not loaded: ${loadError}`;
+    section.appendChild(error);
+    const retryBtn = document.createElement("button");
+    retryBtn.type = "button";
+    retryBtn.className = "btn btn-sm";
+    retryBtn.dataset.action = "retry-notes";
+    retryBtn.dataset.assetId = assetId;
+    retryBtn.textContent = "Retry loading notes";
+    row.appendChild(retryBtn);
+    section.appendChild(row);
+    return section;
+  }
 
   const saveBtn = document.createElement("button");
   saveBtn.type = "button";
@@ -1519,11 +1540,12 @@ async function renderPickMain() {
   main.setAttribute("aria-busy", "true");
   const acknowledgedNotes = noteAcknowledgements[asset.asset_id];
   let notes = "";
+  let notesError = "";
   try {
     const response = await apiJson("GET", `/api/assets/${encodeURIComponent(asset.asset_id)}/notes`);
     notes = response.notes || "";
-  } catch (_) {
-    notes = "";
+  } catch (error) {
+    notesError = error instanceof Error ? error.message : String(error);
   }
 
   if (generation !== pickRenderGeneration || !main.isConnected) return;
@@ -1544,8 +1566,10 @@ async function renderPickMain() {
   main.appendChild(createPickAssetHeader(asset.asset_id));
   if (acknowledgedNotes !== noteAcknowledgements[asset.asset_id]) {
     notes = noteAcknowledgements[asset.asset_id].text;
+    notesError = "";
   }
-  main.appendChild(createPickNotesSection(asset.asset_id, noteDrafts[asset.asset_id]?.text ?? notes));
+  const notesDraft = noteDrafts[asset.asset_id];
+  main.appendChild(createPickNotesSection(asset.asset_id, notesDraft?.text ?? notes, notesDraft ? "" : notesError));
   if (isTagAsset(asset.asset_id)) {
     main.appendChild(createPickTagsSection(asset));
     const raw = document.createElement("details");
@@ -1913,6 +1937,11 @@ function wireEvents() {
 
     if (action === "save-notes") {
       if (assetId) saveNotes(assetId);
+      return;
+    }
+
+    if (action === "retry-notes") {
+      renderPickMain();
       return;
     }
 

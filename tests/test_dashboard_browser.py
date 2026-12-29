@@ -130,6 +130,26 @@ def test_notes_draft_retention(page: Page) -> None:
     page.wait_for_function("!Object.hasOwn(noteDrafts, 'title_detail')")
 
 
+def test_unloaded_notes_cannot_be_overwritten(page: Page) -> None:
+    page.evaluate("server.fail = ['GET /api/assets/title_detail/notes']")
+    pick(page)
+    expect(page.locator("#pick-notes-error")).to_contain_text("Notes not loaded: Synthetic failure")
+    expect(page.locator("#pick-notes")).to_be_disabled()
+    expect(page.locator('[data-action="save-notes"]')).to_have_count(0)
+    page.evaluate("server.fail = []")
+    page.locator('[data-action="retry-notes"]').click()
+    expect(page.locator("#pick-notes")).to_have_value("Stored notes")
+    expect(page.locator("#pick-notes")).to_be_enabled()
+
+    # A draft that began with the loaded notes stays editable when a refresh fails.
+    page.locator("#pick-notes").fill("Stored notes and more")
+    page.evaluate("server.fail = ['GET /api/assets/title_detail/notes']; loadAssets()")
+    page.wait_for_function("!document.getElementById('pick-main').hasAttribute('aria-busy')")
+    expect(page.locator("#pick-notes")).to_have_value("Stored notes and more")
+    page.locator('[data-action="save-notes"]').click()
+    page.wait_for_function("server.notes['/api/assets/title_detail/notes'] === 'Stored notes and more'")
+
+
 def test_custom_save_owns_only_submitted_draft(page: Page) -> None:
     pick(page)
     page.evaluate("server.holds = ['PUT /api/assets/title_detail/selection']")

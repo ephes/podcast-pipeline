@@ -906,6 +906,8 @@ The dashboard keeps unsaved editorial notes and custom text per asset while you 
 refresh candidates or refine text. A save acknowledges only the submitted revision; newer edits
 remain unsaved. Notes and custom-text save buttons are disabled while that asset has a save pending;
 newer edits stay marked as unsaved and can be saved after it finishes.
+If an asset's stored notes cannot be loaded, the notes field is locked and names the error; **Retry loading notes**
+loads them again.
 Drafts live in this browser page only. **Close**, reloading and leaving the page ask first if notes, custom text
 or episode metadata are unsaved. Slow reads for an earlier
 asset cannot replace the current editor.
