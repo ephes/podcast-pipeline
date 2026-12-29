@@ -6,6 +6,8 @@ __pycache__/
 dist/
 build/
 workspaces/
+episodes/
+demo_workspace*/
 ep_test/
 specs/
 docs/_build/

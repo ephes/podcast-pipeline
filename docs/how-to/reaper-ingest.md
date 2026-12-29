@@ -26,6 +26,8 @@ Notes:
 
 - `--reaper-media-dir` must exist and point at the Reaper media folder.
 - `--tracks-glob` defaults to `*.flac`.
+- Ingest refuses a glob that matches no files and reports the resolved media directory and glob.
+  The existing `episode.yaml` remains byte-for-byte unchanged; clearing tracks requires an explicit edit.
 
 Before changing the glob, preview the track list with the same media directory and the proposed pattern:
 

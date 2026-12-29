@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- The README has a "Getting started" section: installation, a first try without any account, and what each step needs.
+  The tutorial uses one episode throughout, and its commands can be pasted into zsh, the default shell of macOS. There,
+  the comments after the commands caused errors, and one command made `episode.yaml` invalid.
+
 - `podcast status` lists the next steps in the order of the workflow. It put the review of all texts first, even without
   a transcript. The review is now shown as optional, with its command, for texts that have candidates and no selection.
   The hint about a missing agent CLI has line breaks again instead of `\n`.
@@ -9,6 +13,8 @@
 - `podcast draft` and the dashboard name a missing agent CLI and how to install it, like `podcast review`. They said
   "CLI could not start". `podcast transcribe` without a transcriber and `podcast pick` without candidates name the next
   step, too.
+
+- Git ignores `episodes/`, the default directory of `podcast init`, and the demo workspaces of `podcast review`.
 
 - Update dependencies.
 

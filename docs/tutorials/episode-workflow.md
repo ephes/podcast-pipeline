@@ -1,12 +1,22 @@
-# Episode workflow: init → ingest → draft → review → pick → produce → cms-draft
+# Episode workflow: init → transcribe → draft → review → pick → produce → cms-draft
 
 This guide ties together the MVP pipeline steps for a single episode and shows where each step writes in the
 workspace.
 
-## Ingest tracks
+## Before you start
 
-Ingest refuses a glob that matches no files and reports the resolved media directory and glob.
-The existing `episode.yaml` remains byte-for-byte unchanged; clearing tracks requires an explicit edit.
+Install the `podcast` command as described under "Getting started" in the
+[README](https://github.com/ephes/podcast-pipeline#getting-started), and run the commands of this page in the
+`podcast-pipeline` directory of that installation. `podcast --help` has to work there.
+
+The examples use one episode, `ep_001`. Each step needs its own tool or account, so you can stop after any step:
+
+- Step 2 needs podcast-transcript, unless you already have a transcript.
+- Step 3 needs the [Claude Code](https://github.com/anthropics/claude-code#install) CLI, logged in. Step 4 also needs
+  [Codex](https://github.com/openai/codex#install). See `reference/configuration.md` for other CLIs.
+- Step 6 needs an Auphonic account, step 7 a django-cast site.
+
+`podcast status --workspace ./workspaces/ep_001` names missing CLIs and the next command at any time.
 
 ## 1. Initialize a workspace (init)
 
@@ -40,21 +50,38 @@ Export two things from Ultraschall/Reaper once the edit is done:
 - **A master mix for transcription** (optional, for example an MP3): `podcast transcribe` needs a single audio file.
   A master mix is only an input for transcription, never for Auphonic.
 
-`podcast transcribe` reads `inputs.transcription_audio` from `episode.yaml`; it never reads the Auphonic settings. The
-recommended transcription path is `podcast-transcript` with the `voxhelm` backend.
+If you already have a transcript as a text file, skip the transcription and pass the file to
+[`podcast draft`](#3-draft-text-assets-draft) with `--transcript`.
+
+`podcast transcribe` runs [podcast-transcript](https://github.com/ephes/podcast-transcript). Install it with `ffmpeg`,
+and for the default `whisper-cpp` backend also `whisper-cli` and a model file, as its README describes:
 
 ```bash
-# Example episode.yaml snippet (merge into an existing inputs: section if there is one)
-cat >> ./workspaces/ep_068/episode.yaml <<'YAML'
-inputs:
-  transcription_audio: /Users/jochen/Documents/REAPER Media/pp_068/pp_068_mix.mp3
-YAML
+uv tool install podcast-transcript
+```
 
-# Transcribe through podcast-pipeline using podcast-transcript + Voxhelm
-VOXHELM_API_BASE=https://voxhelm.home.xn--wersdrfer-47a.de \
+`podcast transcribe` reads `inputs.transcription_audio` from `episode.yaml`; it never reads the Auphonic settings. Open
+`workspaces/ep_001/episode.yaml` and replace the line `inputs: {}` with the path of your audio file. Do not add a second
+`inputs:` key; a repeated key makes the file invalid.
+
+```yaml
+inputs:
+  transcription_audio: /path/to/ep_001_mix.mp3
+```
+
+Transcribe on your own computer. Set the language of the episode, otherwise podcast-transcript assumes English:
+
+```bash
+TRANSCRIPT_LANGUAGE=de podcast transcribe --workspace ./workspaces/ep_001
+```
+
+Or let a [Voxhelm](https://github.com/ephes/voxhelm) service transcribe:
+
+```bash
+VOXHELM_API_BASE=https://voxhelm.example.org \
 VOXHELM_API_KEY=your_voxhelm_token_here \
 podcast transcribe \
-  --workspace ./workspaces/ep_068 \
+  --workspace ./workspaces/ep_001 \
   --command transcribe \
   --arg=--backend \
   --arg=voxhelm
@@ -75,13 +102,12 @@ Notes:
   Older workspaces that set `auphonic.input_file` for transcription must move that path to
   `inputs.transcription_audio`.
 - If you want to override the backend or pass extra transcription flags, add more `--arg` entries. podcast-transcript
-  0.2.0 accepts `--backend` and `--processors`; set the language there with `TRANSCRIPT_LANGUAGE=de` in the environment
+  0.1.7 and 0.2.0 accept `--backend` and `--processors`; set the language there with `TRANSCRIPT_LANGUAGE=de` in the environment
   or in `TRANSCRIPT_HOME/.env`. The `--language`, `--model` and `--prompt` flags (for example
   `--arg=--language --arg=de`) need a podcast-transcript release after 0.2.0.
-- The pipeline needs podcast-transcript 0.2.0 or later to find the transcript in its `<name>-<12 hex>/<name>.txt` output
-  directory; the `<name>/<name>.txt` layout of earlier releases is still read.
+- The pipeline reads the output directories of podcast-transcript 0.1.7, the version on PyPI, and of 0.2.0 and later.
 - With podcast-transcript commit `f3a57a7` or later (after 0.2.0), add
-  `transcription: {language: "de", prompt: "Jochen, Dominik, Voxhelm"}` (quote the language code) at the top level of
+  `transcription: {language: "de", prompt: "Ada, Ben, Voxhelm"}` (quote the language code) at the top level of
   `episode.yaml`. For one run, `--arg=--language --arg=en` overrides the language and keeps the prompt.
 
 ## 3. Draft text assets (draft)
@@ -92,16 +118,16 @@ built from the previous one.
 
 ```bash
 podcast draft \
-  --workspace ./workspaces/ep_068 \
-  --episode-id ep_068 \
-  --host Jochen --host Dominik \
+  --workspace ./workspaces/ep_001 \
+  --episode-id ep_001 \
+  --host Ada --host Ben \
   --candidates 3
 ```
 
 If an LLM draft stops, retry with the same candidate count, for example:
 
 ```bash
-podcast draft --workspace ./workspaces/ep_068 --candidates 3 --resume
+podcast draft --workspace ./workspaces/ep_001 --candidates 3 --resume
 ```
 
 The workspace keeps finished summaries and validated sets in `.draft-candidates/` until publication finishes.
@@ -127,8 +153,8 @@ generation) to prevent hallucinated speaker names. The dashboard's Summarize act
 in both the chunk and episode summary prompts.
 
 When the workspace already has `transcript/transcript.txt` from `podcast transcribe`, `podcast draft` reuses it. Pass
-`--transcript /path/to/file.txt` only when creating a new workspace from an external transcript or when you want to
-replace the transcript currently stored in the workspace.
+`--transcript /path/to/file.txt` only when you bring your own transcript or want to replace the transcript currently
+stored in the workspace.
 
 Outputs:
 
@@ -193,11 +219,15 @@ Notes:
 
 ## 5. Pick final copy (pick)
 
-```bash
-# Web UI (recommended) — opens a browser for full-text side-by-side comparison
-podcast pick --workspace ./workspaces/ep_001 --web
+The web UI (recommended) opens a browser for full-text side-by-side comparison:
 
-# CLI — numbered previews with an option to read each candidate
+```bash
+podcast pick --workspace ./workspaces/ep_001 --web
+```
+
+The terminal version shows numbered previews with an option to read each candidate:
+
+```bash
 podcast pick --workspace ./workspaces/ep_001
 ```
 
@@ -309,34 +339,50 @@ editor, choose the text to refine (the editor's text or one of the candidates), 
 `podcast produce` builds the Auphonic payload from `episode.yaml`, the global config and the selected copy, starts an
 Auphonic **multitrack** production from the per-speaker stems, waits for it and downloads the outputs to
 `auphonic/outputs/`. Auphonic mixes the stems itself; never give it a master mix. List the stems you exported in
-step 2 and pick a multitrack preset:
+step 2 and pick a multitrack preset. Add this section to `workspaces/ep_001/episode.yaml`:
 
 ```yaml
 auphonic:
-  preset: python_podcast_multitrack   # key in auphonic.presets of the global config, or a preset UUID
+  preset: your-multitrack-preset-uuid   # or a key from auphonic.presets in the global config
   tracks:
-    - id: jochen
-      path: /Users/jochen/Documents/REAPER Media/pp_072/stems/01-jochen.flac
-    - id: dominik
-      path: /Users/jochen/Documents/REAPER Media/pp_072/stems/02-dominik.flac
-    - id: johannes
-      path: /Users/jochen/Documents/REAPER Media/pp_072/stems/03-johannes.flac
+    - id: ada
+      path: /path/to/stems/01-ada.flac
+    - id: ben
+      path: /path/to/stems/02-ben.flac
       algorithms:          # optional Auphonic per-track algorithms
         denoise: true
 ```
 
 Without `auphonic.tracks`, the ingested `tracks` are the stems (tracks with a mix/master/final/mixdown role are
-skipped), so ingesting the stems folder works too. A production costs Auphonic credits, so preview the payload first:
+skipped), so [ingesting the stems folder](../how-to/reaper-ingest.md) works too. The preset is still needed.
+
+Set the API key from your Auphonic account settings:
 
 ```bash
-podcast produce --workspace ./workspaces/ep_001 --dry-run   # print the payload, no API call
-podcast produce --workspace ./workspaces/ep_001             # start, wait, download
-podcast produce --workspace ./workspaces/ep_001 --restart   # discard the stored production, start a new one
-podcast produce --workspace ./workspaces/ep_001 --update --dry-run   # print the update requests, no API call
-podcast produce --workspace ./workspaces/ep_001 --update    # edit the stored production, start it again, download
-podcast auphonic-cleanup --workspace ./workspaces/ep_001    # list superseded productions, no API call
-podcast auphonic-cleanup --workspace ./workspaces/ep_001 --delete   # delete them from the Auphonic account
+export AUPHONIC_API_KEY=your_auphonic_api_key_here
 ```
+
+A production costs Auphonic credits, so preview the payload first. This makes no API call:
+
+```bash
+podcast produce --workspace ./workspaces/ep_001 --dry-run
+```
+
+Then start the production, wait for it and download the outputs:
+
+```bash
+podcast produce --workspace ./workspaces/ep_001
+```
+
+These commands are for special cases, not for a normal episode:
+
+| Command (with `--workspace ./workspaces/ep_001`) | Effect |
+| --- | --- |
+| `podcast produce --restart` | Discard the stored production and start a new, paid one |
+| `podcast produce --update --dry-run` | Print the update requests, no API call |
+| `podcast produce --update` | Edit the stored production, start it again (costs credits) and download |
+| `podcast auphonic-cleanup` | List superseded productions, no API call |
+| `podcast auphonic-cleanup --delete` | Delete them from the Auphonic account |
 
 Notes:
 
@@ -492,43 +538,55 @@ Configure the site once in the global config (`~/.config/podcast-pipeline/config
 
 ```yaml
 cms:
-  base_url: https://python-podcast.de/
-  token_env: PYTHON_PODCAST_API_TOKEN
+  base_url: https://podcast.example.org/
+  token_env: PODCAST_API_TOKEN
   parent_id: 120              # the podcast page; optional when the token sees exactly one podcast
   audio_collection: 1
   detail_intro_html: >-
-    <h2>Shownotes</h2><p>Unsere E-Mail für Fragen, Anregungen &amp; Kommentare:
-    <a href="mailto:hallo@python-podcast.de">hallo@python-podcast.de</a></p>
+    <h2>Shownotes</h2><p>Questions and comments:
+    <a href="mailto:hello@example.org">hello@example.org</a></p>
   host_links:
-    Jochen: https://fedi.wersdoerfer.de/@jochen
-    Dominik: https://mastodon.social/@oryon_dominik
-    Johannes: https://mastodon.world/@shezi
+    Ada: https://social.example.org/@ada
+    Ben: https://social.example.org/@ben
   contributors:               # host name -> django-cast Contributor slug (role host), or {slug, role, name, link}
-    Jochen: jochen
-    Dominik: dominik
-    Johannes: johannes
+    Ada: ada
+    Ben: ben
 ```
 
-For a guest, list everyone speaking in `episode.yaml` and add a mapping for the guest there.
+For a guest, extend the `hosts` list that `podcast draft --host` saved in `episode.yaml` to everyone speaking, and add
+a `cms` section with a mapping for the guest there. Do not add a second `hosts:` key.
 Use the public name as the key or set `name` explicitly. The token user needs
 `cast.add_contributor` to create missing people and the `write` scope if scoped.
 
 ```yaml
-hosts: [Jochen, Dominik, Ada]
+hosts: [Ada, Ben, Grace]
 cms:
   contributors:
-    Ada: {slug: ada-example, role: guest, name: Ada Example, link: "https://example.org/"}
+    Grace: {slug: grace-example, role: guest, name: Grace Example, link: "https://example.org/"}
 ```
 
 Check `create_contributors_if_missing` in the dry run. It shows the proposed profiles for this episode
 without contacting the site. Check the slugs carefully. A new slug creates a public profile, even
 while the episode is a draft. An existing profile is reused unchanged.
 
+Put the API token (DRF token of a user with Wagtail admin access) into the variable named by `token_env`. The dry run
+prints the upload and episode payloads without an API call:
+
 ```bash
-export PYTHON_PODCAST_API_TOKEN=...                      # DRF token of a user with Wagtail admin access
-podcast cms-draft --workspace ./workspaces/pp_73 --dry-run   # print the upload and episode payloads, no API call
-podcast cms-draft --workspace ./workspaces/pp_73             # upload the MP3, create or update the draft
-podcast cms-publish --workspace ./workspaces/pp_73           # publish after checking the preview (asks first)
+export PODCAST_API_TOKEN=your_api_token_here
+podcast cms-draft --workspace ./workspaces/ep_001 --dry-run
+```
+
+Upload the MP3 and create or update the draft:
+
+```bash
+podcast cms-draft --workspace ./workspaces/ep_001
+```
+
+Check the preview in Wagtail, then publish. The command asks first:
+
+```bash
+podcast cms-publish --workspace ./workspaces/ep_001
 ```
 
 What `cms-draft` sends:
@@ -1009,7 +1067,8 @@ retrying. Checkpoint recovery instructions omit remote edit URLs too.
 
 Follow the commands under **Next steps** for your workspace. Use `podcast transcribe` for
 a missing transcript, `podcast draft` to generate episode copy, and `podcast pick` to select
-it. Each command takes `--workspace <episode>`. The separate `draft-candidates` command
+it. Each command takes `--workspace <episode>`. The steps appear in the order of this page. `podcast review` is optional;
+status offers it for texts that have candidates and no selection yet. The separate `draft-candidates` command
 generates placeholder text for testing.
 
 The `summaries/episode` line shows `ok` when the completion receipt matches the current

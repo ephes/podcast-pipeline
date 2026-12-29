@@ -75,7 +75,7 @@ Notes:
 
 ```bash
 podcast cms-examples \
-  --api-url https://example.com/api/v2/pages/?type=podcast.EpisodePage \
+  --api-url 'https://example.com/api/v2/pages/?type=podcast.EpisodePage' \
   --output datasets/cms_examples.jsonl \
   --limit 25
 ```
@@ -128,7 +128,7 @@ If your Wagtail API returns metadata in `meta`, supply the field mapping explici
 
 ```bash
 podcast cms-examples \
-  --api-url https://example.com/api/v2/pages/?type=podcast.EpisodePage \
+  --api-url 'https://example.com/api/v2/pages/?type=podcast.EpisodePage' \
   --link-field meta.html_url \
   --slug-field meta.slug \
   --published-field meta.first_published_at \

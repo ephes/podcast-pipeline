@@ -21,7 +21,3 @@ folge-schneiden
 reaper-ingest
 review-loop
 ```
-
-- Placeholder: Generate episode summaries (TBD)
-- Placeholder: Draft show notes (TBD)
-- Placeholder: Export outputs for editors (TBD)

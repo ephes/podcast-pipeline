@@ -4,6 +4,9 @@ This guide walks through the text pipeline: chunk a transcript, summarize it, an
 default, `podcast draft` uses the configured local drafter CLI for real LLM-backed output. Add `--dry-run` when you
 want deterministic stub output without external agent calls.
 
+Install the `podcast` command first, see "Getting started" in the
+[README](https://github.com/ephes/podcast-pipeline#getting-started).
+
 ## 1. Prepare inputs
 
 - A transcript plain-text file (UTF-8).
@@ -19,8 +22,8 @@ podcast draft \
   --transcript /path/to/transcript.txt \
   --chapters /path/to/chapters.txt \
   --episode-id ep_001 \
-  --host Jochen \
-  --host Dominik \
+  --host Ada \
+  --host Ben \
   --candidates 3
 ```
 
@@ -44,9 +47,9 @@ The lower-level `summarize` and `draft-candidates` commands remain useful for de
 ```bash
 podcast summarize \
   --dry-run \
-  --workspace ./workspaces/ep_001 \
+  --workspace ./workspaces/stub_001 \
   --transcript /path/to/transcript.txt \
-  --episode-id ep_001
+  --episode-id stub_001
 ```
 
 Notes:
@@ -57,7 +60,7 @@ Notes:
 Then generate stub candidates:
 
 ```bash
-podcast draft-candidates --workspace ./workspaces/ep_001 --candidates 3
+podcast draft-candidates --workspace ./workspaces/stub_001 --candidates 3
 ```
 
 With the current ID scheme, repeating a run with unchanged rendered copy reuses candidate IDs.

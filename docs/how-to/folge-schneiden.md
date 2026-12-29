@@ -21,7 +21,11 @@ und die Suche nach Stille muss `ffmpeg` mit MP3-Encoder im PATH liegen.
 ```bash
 ws=./workspaces/pp_74
 rpp="$HOME/Documents/REAPER Media/pp_74/pp_74.RPP"
-# Nur bei einem neuen Workspace
+```
+
+Nur bei einem neuen Workspace:
+
+```bash
 podcast init --episode-id pp_74 --workspace "$ws"
 ```
 

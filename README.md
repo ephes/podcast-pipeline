@@ -2,17 +2,64 @@
 
 `podcast-pipeline` is an automated, multi-stage production pipeline that turns raw recordings and transcripts into reviewed episode copy, Auphonic outputs, and publish-ready assets.
 
+## Getting started
+
+You need macOS or Linux, Git and [uv](https://docs.astral.sh/uv/getting-started/installation/). uv installs the
+Python version the project uses. The package is not on PyPI; install it from this repository:
+
+```bash
+git clone https://github.com/ephes/podcast-pipeline.git
+cd podcast-pipeline
+uv sync
+source .venv/bin/activate
+podcast --help
+```
+
+`source .venv/bin/activate` puts the `podcast` command on the PATH of this terminal. Run it again in every new terminal,
+or write `uv run podcast` instead of `podcast`.
+
+Try the text steps with the sample transcript from this repository. `--dry-run` writes placeholder texts and needs
+neither an account nor an AI command-line tool:
+
+```bash
+podcast draft --dry-run --workspace workspaces/demo --episode-id demo --transcript tests/fixtures/pp_068/transcript.txt
+podcast status --workspace workspaces/demo
+```
+
+`status` lists what the episode has and what comes next. Tools you have not installed yet are reported as missing;
+the dry run does not need them. Choose a text for every part of the episode in the browser, then click **Done**:
+
+```bash
+podcast pick --workspace workspaces/demo --web
+```
+
+A real episode needs these tools and accounts, each only for its own step:
+
+| Step | Needs |
+| --- | --- |
+| `podcast transcribe` | [podcast-transcript](https://github.com/ephes/podcast-transcript), or your own transcript file for `podcast draft --transcript` |
+| `podcast draft` | [Claude Code](https://github.com/anthropics/claude-code#install), logged in |
+| `podcast review` (optional) | Claude Code and [Codex](https://github.com/openai/codex#install), both logged in |
+| `podcast produce` | an [Auphonic](https://auphonic.com/) account with a multitrack preset |
+| `podcast cms-draft` | a [django-cast](https://github.com/ephes/django-cast) site and an API token |
+
+Other command-line tools can replace Claude Code and Codex, see `docs/reference/configuration.md`. Continue with the
+[episode workflow](docs/tutorials/episode-workflow.md), which takes one episode through all steps.
+
 ## Development
 
-Quality gates must pass before declaring work done:
+The commands use [just](https://just.systems/man/en/packages.html). Quality gates must pass before declaring work done:
 
 ```bash
 uv sync
-uv run playwright install chromium  # Linux CI: add --with-deps
+uv run playwright install chromium
 just lint
 just typecheck
 just test
 ```
+
+On Linux, `uv run playwright install --with-deps chromium` also installs the system libraries of the browser.
+Without `just`, run the commands from the [developer guide](docs/explanation/developer-guide.md#quality-gates).
 
 ## Docs
 
