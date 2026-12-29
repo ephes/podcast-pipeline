@@ -42,6 +42,10 @@ class AuphonicProductionFailedError(AuphonicApiError):
     """The polled production reached a terminal state other than Done."""
 
 
+class AuphonicUnavailableError(AuphonicApiError):
+    """The connection failed or Auphonic answered with a server error; asking again can help."""
+
+
 class AuphonicNotFoundError(AuphonicApiError):
     """The Auphonic API answered 404, for example for a production that no longer exists."""
 
@@ -52,6 +56,9 @@ CONTROL_MAX_BYTES = 8 * 1024 * 1024
 _DEFAULT_DOWNLOAD_MAX_BYTES = 4 * 1024**3
 # Control responses are decoded here, under the ceiling, never by httpx: only these encodings are accepted.
 _CONTROL_HEADERS = {"Accept-Encoding": "gzip, deflate"}
+
+# Failed status polls in a row that end the wait: about two minutes at the interval `podcast produce` uses.
+MAX_POLL_FAILURES = 8
 
 # Auphonic production UUIDs are URL-safe; anything else never reaches a request URL.
 _PRODUCTION_UUID_RE = re.compile(r"^[A-Za-z0-9_-]+$")
@@ -441,7 +448,7 @@ class AuphonicClient:
         except TimeoutError as exc:
             raise AuphonicApiError("Auphonic production polling timed out.") from exc
         except httpx.RequestError as exc:
-            raise AuphonicApiError(f"Auphonic API request failed: {exc}") from exc
+            raise AuphonicUnavailableError(f"Auphonic API request failed: {exc}") from exc
 
     async def _authorize_async(self, request: httpx.Request) -> None:
         _ApiOriginCredentials(self._credentials)(request)
@@ -476,6 +483,9 @@ class AuphonicClient:
         status, its previous ``Done``, ``Production Changed`` or ``Not Started
         Yet`` status is stale, so polling continues instead of downloading the
         previous run's outputs.
+
+        A failed connection or a server error does not end the wait before the
+        ``MAX_POLL_FAILURES``-th failure in a row: the production goes on meanwhile.
         """
         _positive_finite("poll_interval", poll_interval)
         _positive_finite("timeout_seconds", timeout_seconds)
@@ -484,7 +494,7 @@ class AuphonicClient:
 
         seen_running = False
         while True:
-            production = self.fetch_production(uuid, timeout_seconds=_poll_remaining(uuid, deadline, timeout_seconds))
+            production = self._poll_production(uuid, poll_interval, deadline, timeout_seconds)
             _poll_remaining(uuid, deadline, timeout_seconds)
             status = _classify_status(production.status, production.status_string)
             if status == "running":
@@ -505,6 +515,17 @@ class AuphonicClient:
             if status != "running":
                 raise AuphonicProductionFailedError(_terminal_message(uuid, status, production))
             time.sleep(min(poll_interval, _poll_remaining(uuid, deadline, timeout_seconds)))
+
+    def _poll_production(
+        self, uuid: str, poll_interval: float, deadline: float, timeout_seconds: float
+    ) -> AuphonicProduction:
+        """Fetch the status, asking again after an outage until ``MAX_POLL_FAILURES`` failures in a row."""
+        for _ in range(MAX_POLL_FAILURES - 1):
+            try:
+                return self.fetch_production(uuid, timeout_seconds=_poll_remaining(uuid, deadline, timeout_seconds))
+            except AuphonicUnavailableError:
+                time.sleep(min(poll_interval, _poll_remaining(uuid, deadline, timeout_seconds)))
+        return self.fetch_production(uuid, timeout_seconds=_poll_remaining(uuid, deadline, timeout_seconds))
 
     def list_output_files(self, uuid: str) -> tuple[AuphonicOutputFile, ...]:
         url = f"{self._base_url}/production/{uuid}/output_files.json"
@@ -697,7 +718,7 @@ def _send_control(client: httpx.Client, method: str, url: str, *, max_bytes: int
             finally:
                 response.close()
     except httpx.RequestError as exc:
-        raise AuphonicApiError(f"Auphonic API request failed: {exc}") from exc
+        raise AuphonicUnavailableError(f"Auphonic API request failed: {exc}") from exc
     raise AuphonicApiError("Auphonic API request failed: too many redirects")
 
 
@@ -719,12 +740,16 @@ async def _send_control_async(client: httpx.AsyncClient, url: str, *, max_bytes:
             finally:
                 await response.aclose()
     except httpx.RequestError as exc:
-        raise AuphonicApiError(f"Auphonic API request failed: {exc}") from exc
+        raise AuphonicUnavailableError(f"Auphonic API request failed: {exc}") from exc
     raise AuphonicApiError("Auphonic API request failed: too many redirects")
 
 
 def _check_response(status_code: int, body: bytes) -> dict[str, Any]:
-    error_class = AuphonicNotFoundError if status_code == 404 else AuphonicApiError
+    error_class: type[AuphonicApiError] = AuphonicApiError
+    if status_code == 404:
+        error_class = AuphonicNotFoundError
+    elif status_code >= 500:
+        error_class = AuphonicUnavailableError
     try:
         # Decode explicitly to require UTF-8 without a BOM.
         payload = decode_strict_json(body.decode("utf-8"))

@@ -369,7 +369,8 @@ Notes:
   explicit opt-in: `auphonic.mode: single_track` with `auphonic.input_file` and a single-track preset.
 - The production's UUID is stored in `state.json` as soon as it is created, before the start request, so a start
   whose outcome is unknown (for example a timeout) is never paid for twice. While it runs, `produce` polls it every
-  15 seconds for up to an hour. Status `3` (Done) downloads the outputs. Status `2` (Error), `9` (Incomplete),
+  15 seconds for up to an hour. A failed connection or a server error (HTTP 5xx) is retried; the eighth in a row, after
+  about two minutes, ends the run, and a rerun follows the production. Status `3` (Done) downloads the outputs. Status `2` (Error), `9` (Incomplete),
   `11` (Outdated) and `98` (Empty Production) fail, as do `10` (Not Started Yet; tolerated for two minutes right
   after `produce` started the production) and `15` (Production Changed, edited in Auphonic after it finished). Every
   other status (upload, waiting, audio processing/encoding, file transfers, speech recognition, stopping, and unknown

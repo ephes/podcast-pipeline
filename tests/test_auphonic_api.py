@@ -708,6 +708,37 @@ def test_polling_times_out(monkeypatch: pytest.MonkeyPatch) -> None:
     assert len(recorder.requests) == 2
 
 
+def _unavailable(request: httpx.Request) -> httpx.Response:
+    raise httpx.ConnectError("offline", request=request)
+
+
+@pytest.mark.parametrize("failure", [_unavailable, lambda _r: httpx.Response(502, text="<html>Bad Gateway</html>")])
+def test_polling_survives_short_outages(
+    monkeypatch: pytest.MonkeyPatch, failure: Callable[[httpx.Request], httpx.Response]
+) -> None:
+    _poll_clock(monkeypatch)
+    up = _polling_handler([(4, "Audio Processing"), (4, "Audio Processing"), (3, "Done")])
+    outage = [failure] * (auphonic_api.MAX_POLL_FAILURES - 1)
+    answers = iter([up, *outage, up, *outage, up])
+    with _client(_Recorder(lambda request: next(answers)(request))) as client:
+        assert client.wait_for_production("u1", poll_interval=15, timeout_seconds=3600).status == 3
+
+
+def test_polling_gives_up_on_a_long_outage(monkeypatch: pytest.MonkeyPatch) -> None:
+    _poll_clock(monkeypatch)
+    recorder = _Recorder(_unavailable)
+    with _client(recorder) as client, pytest.raises(AuphonicApiError, match="request failed: offline"):
+        client.wait_for_production("u1", poll_interval=15, timeout_seconds=3600)
+    assert len(recorder.requests) == auphonic_api.MAX_POLL_FAILURES
+
+
+def test_polling_does_not_repeat_a_refused_request() -> None:
+    recorder = _Recorder(lambda _r: httpx.Response(403, json={"error_message": "Wrong key"}))
+    with _client(recorder) as client, pytest.raises(AuphonicApiError, match="Wrong key"):
+        client.wait_for_production("u1", poll_interval=0.001, timeout_seconds=60)
+    assert len(recorder.requests) == 1
+
+
 # --- run_produce end to end ---------------------------------------------------
 
 
