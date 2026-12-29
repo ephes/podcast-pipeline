@@ -34,16 +34,12 @@ def build_auphonic_payload(
     episode_yaml: Mapping[str, Any],
     workspace: Path,
 ) -> dict[str, Any]:
-    global_path = global_config_path()
-    global_data = _load_yaml_mapping(global_path)
-    global_section = _extract_auphonic_section(global_data, source=str(global_path))
-    episode_section = _extract_auphonic_section(episode_yaml, source="episode.yaml")
+    global_path, global_section, episode_section = _load_auphonic_sections(episode_yaml)
     preset_map = _merge_preset_maps(
         _extract_presets(global_section, source=str(global_path)),
         _extract_presets(episode_section, source="episode.yaml"),
     )
-    merged = dict(global_section)
-    merged.update(episode_section)
+    merged = global_section | episode_section
 
     preset_id = _resolve_preset_id(merged, preset_map)
     metadata = _resolve_metadata(
@@ -52,18 +48,7 @@ def build_auphonic_payload(
         workspace=workspace,
     )
     chapters = _normalize_chapters(merged.get("chapters"), source="auphonic.chapters")
-    inputs: dict[str, Any]
-    if _resolve_mode(merged) == PRODUCTION_MODE_MULTITRACK:
-        inputs = {
-            "is_multitrack": True,
-            "multi_input_files": _resolve_multitrack_inputs(
-                config=merged,
-                episode_yaml=episode_yaml,
-                workspace=workspace,
-            ),
-        }
-    else:
-        inputs = {"input_file": _resolve_single_input_file(config=merged, workspace=workspace)}
+    inputs = _resolve_inputs(config=merged, episode_yaml=episode_yaml, workspace=workspace)
 
     payload: dict[str, Any] = {"preset": preset_id}
     title = metadata.get("title")
@@ -78,6 +63,36 @@ def build_auphonic_payload(
     if chapters:
         payload["chapters"] = chapters
     return payload
+
+
+def configured_input_files(*, episode_yaml: Mapping[str, Any], workspace: Path) -> tuple[list[str], str | None]:
+    """The files a production would upload, and the setting that names them instead of the episode tracks, if any."""
+    global_path, global_section, episode_section = _load_auphonic_sections(episode_yaml)
+    config = global_section | episode_section
+    inputs = _resolve_inputs(config=config, episode_yaml=episode_yaml, workspace=workspace)
+    if "input_file" in inputs:
+        key, files = "mode", [inputs["input_file"]]
+    else:
+        key, files = "tracks", [entry["input_file"] for entry in inputs["multi_input_files"]]
+        if config.get(key) is None:
+            return files, None
+    return files, f"auphonic.{key} in {'episode.yaml' if key in episode_section else global_path}"
+
+
+def _load_auphonic_sections(episode_yaml: Mapping[str, Any]) -> tuple[Path, dict[str, Any], dict[str, Any]]:
+    global_path = global_config_path()
+    return (
+        global_path,
+        _extract_auphonic_section(_load_yaml_mapping(global_path), source=str(global_path)),
+        _extract_auphonic_section(episode_yaml, source="episode.yaml"),
+    )
+
+
+def _resolve_inputs(*, config: Mapping[str, Any], episode_yaml: Mapping[str, Any], workspace: Path) -> dict[str, Any]:
+    if _resolve_mode(config) == PRODUCTION_MODE_MULTITRACK:
+        entries = _resolve_multitrack_inputs(config=config, episode_yaml=episode_yaml, workspace=workspace)
+        return {"is_multitrack": True, "multi_input_files": entries}
+    return {"input_file": _resolve_single_input_file(config=config, workspace=workspace)}
 
 
 def resolve_cleanup_superseded(episode_yaml: Mapping[str, Any]) -> bool:

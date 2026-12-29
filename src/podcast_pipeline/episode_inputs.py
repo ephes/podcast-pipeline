@@ -10,8 +10,8 @@ import yaml
 
 from podcast_pipeline.file_inputs import read_workspace_utf8
 from podcast_pipeline.prompting import render_episode_context
-from podcast_pipeline.summary_inputs import EpisodeSummaryInputError, load_workspace_episode_summary
-from podcast_pipeline.workspace_store import EpisodeWorkspaceLayout
+from podcast_pipeline.summary_inputs import EpisodeSummaryInputError, read_workspace_episode_summary_unlocked
+from podcast_pipeline.workspace_store import EpisodeWorkspaceLayout, EpisodeWorkspaceStore
 
 MAX_CHAPTER_BYTES = 1024 * 1024
 MAX_CHAPTER_LINES = 200
@@ -35,33 +35,39 @@ def load_episode_context_from_workspace(layout: EpisodeWorkspaceLayout) -> str |
 
     Every part is optional and left out when it is missing or unreadable. Returns None without any part.
     """
-    summary, key_points = _read_episode_summary(layout)
-    metadata = _read_episode_metadata(layout)
-    raw_inputs = metadata.get("inputs")
-    inputs = raw_inputs if isinstance(raw_inputs, dict) else {}
+    # A transcription publishes transcript, chapters and references under this lock, so all parts belong together.
+    with EpisodeWorkspaceStore(layout.root).publication_lock():
+        summary, key_points, omitted = _read_episode_summary(layout)
+        metadata = _read_episode_metadata(layout)
+        raw_inputs = metadata.get("inputs")
+        inputs = raw_inputs if isinstance(raw_inputs, dict) else {}
+        chapters = _read_input_file(layout.root, inputs, "chapters")
+        transcript = _read_input_file(layout.root, inputs, "transcript")
+    if omitted is not None:
+        # Only now: in the dashboard, reporting takes a lock whose holders may wait for the publication lock.
+        typer.echo(f"Review: optional episode summary omitted ({omitted}).", err=True)
     hosts = metadata.get("hosts")
     named_hosts = isinstance(hosts, list) and all(isinstance(host, str) for host in hosts)
 
     context = render_episode_context(
         summary=summary,
         key_points=key_points,
-        chapters=_read_input_file(layout.root, inputs, "chapters"),
-        transcript_excerpt=_read_input_file(layout.root, inputs, "transcript"),
+        chapters=chapters,
+        transcript_excerpt=transcript,
         hosts=hosts if named_hosts else None,
     )
     return context if context else None
 
 
-def _read_episode_summary(layout: EpisodeWorkspaceLayout) -> tuple[str | None, list[str] | None]:
-    """Load optional review context from an admitted episode summary."""
+def _read_episode_summary(layout: EpisodeWorkspaceLayout) -> tuple[str | None, list[str] | None, str | None]:
+    """Load summary and key points of an admitted episode summary, or the reason why it is left out."""
     try:
-        summary = load_workspace_episode_summary(layout)
+        summary = read_workspace_episode_summary_unlocked(layout)
     except FileNotFoundError:
-        return None, None
+        return None, None, None
     except EpisodeSummaryInputError as exc:
-        typer.echo(f"Review: optional episode summary omitted ({exc}).", err=True)
-        return None, None
-    return summary.summary_markdown, summary.key_points
+        return None, None, str(exc)
+    return summary.summary_markdown, summary.key_points, None
 
 
 def _read_episode_metadata(layout: EpisodeWorkspaceLayout) -> dict[str, Any]:

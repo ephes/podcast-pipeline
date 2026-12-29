@@ -27,7 +27,9 @@ No audio: Cleo joined without recording anything
 
 - **Gap**: the recorder noticed that sound is missing. The time is the time in the WAV. Silence that stands in for the
   missing sound keeps the rest in place. Without silence everything after the gap comes too early by up to the
-  length given. Silence after a reloaded recording page is not listed as a gap. If a recording has very many gaps, the
+  length given. For gaps the recorder did not fill, the command also names silence that the export inserted shortly
+  before that place. It cannot tell whether that silence stands for the gap or for a reloaded page nearby, so listen
+  there before you move anything. Silence after a reloaded recording page is not listed as a gap. If a recording has very many gaps, the
   recorder lists the longest and gives the number of the others.
 - **Omitted silence**: the recordings lay so far apart that the recorder left out the time in which nobody
   recorded, in all files alike. They still line up.
@@ -53,10 +55,10 @@ stems](reaper-ingest.md) instead. Two people who share a name need nothing but a
 **Without an edit in Reaper**, only two things are left before `podcast produce`: a transcript and the Auphonic preset.
 
 `podcast transcribe` needs one audio file. With a single track it takes that. With several, mix them, only for the
-transcript:
+transcript. Use the directory that the ingest printed; it is also `sources.recorder_dir` in `episode.yaml`:
 
 ```bash
-cd ./workspaces/ep_001/recorder/recording-*/
+cd ./workspaces/ep_001/recorder/recording-1f2e3d4c5b6a
 ffmpeg $(printf -- '-i %s ' *.wav) \
   -filter_complex "amix=inputs=$(ls *.wav | wc -l | tr -d ' '):duration=longest:normalize=0,alimiter" \
   -b:a 128k ../../transcription.mp3
@@ -82,8 +84,8 @@ The recording stays in the workspace.
 
 | ZIP | What happens |
 | --- | --- |
-| the same | Nothing changes. Files you deleted from the recording's directory are unpacked again; files you edited stay. |
-| a new export of the same session | Its tracks replace the old ones. `track_id`, `label`, `role` and your own fields stay, matched by the recorder's take ID. So do tracks you added yourself. The files of the old export are deleted, unless `episode.yaml` still refers to them. |
+| the same | Nothing changes. Files you deleted from the recording's directory are unpacked again; files you edited stay. The command compares the audio with the ZIP and names files that differ. If a file has the audio of another track, it asks whether they were swapped. |
+| a new export of the same session | Its tracks replace the old ones. `track_id`, `label`, `role` and your own fields stay, matched by the recorder's take ID. So do tracks you added yourself. The files of the old export stay in their directory, because you may have cut them or use them in a project. The command names the directory; delete it yourself if you no longer need it. Until then both take up space. |
 | another session | Refused. Use a workspace per recording, or pass `--replace-tracks`. |
 | any, after you ingested stems from a folder | Refused, because it would replace the edited stems. Pass `--replace-tracks` if you want that. |
 
@@ -92,6 +94,11 @@ yourself if you no longer need them.
 
 If a production already exists, start a new one with `podcast produce --restart` after the tracks have changed. Plain
 `produce` follows the stored one, which has the old tracks.
+
+If `auphonic.tracks` or `auphonic.mode: single_track` is set in `episode.yaml` or in the global configuration,
+`produce` uploads those files instead of the ingested tracks. The ingest then names the files and the setting, and does
+not recommend the restart. Remove the setting, or put `tracks: null` under `auphonic` in `episode.yaml` to ignore a
+global list. `podcast produce --dry-run` shows the files without starting anything.
 
 ## When it fails
 

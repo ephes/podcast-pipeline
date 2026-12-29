@@ -126,6 +126,15 @@ an earlier transcript until the next draft; the dashboard marks both, too. **Gen
 deleted: old candidates and your selected texts stay, so check the selection after the draft. Summaries without a
 recorded transcript digest, such as those from old versions, stay usable.
 
+Each candidate from `podcast draft` and **Generate More** records which transcript its summary was built from. After
+the new draft, `podcast pick` suggests the first candidate of the current transcript and marks the others as `earlier
+transcript`, as do the dashboard and `podcast pick --web`. You can still choose them. If all candidates of a text are
+from an earlier transcript, for example after a stopped draft, `podcast pick` suggests none and Enter selects nothing.
+A text you already selected stays the suggestion. Refined texts, the template texts of `podcast draft-candidates` and
+`podcast draft --dry-run`, and candidates from old versions record no transcript: they are not marked, but a candidate
+known to be current goes first. The dashboard marks the candidates of an unfinished draft as `draft unfinished`. The
+tag suggestions in the browser still combine the tags of all candidates.
+
 ### Selection commit failures
 
 Candidate and custom-text saves reload current state under the stable workspace state lock, prepare and

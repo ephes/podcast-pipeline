@@ -372,7 +372,8 @@ function _renderMain() {
     html += `<div class="${cls}" id="card-${cid}">
       <div class="card-header">
         <span class="card-label">Candidate ${i + 1} (${esc(c.format)})${
-          c.instruction ? ` · refined: ${esc(c.instruction)}` : ""}</span>
+          c.instruction ? ` · refined: ${esc(c.instruction)}` : ""}${
+          c.current_transcript === false ? " · earlier transcript" : ""}</span>
         <span class="card-actions">
           <button class="edit-btn" data-candidate="${cid}" aria-label="Edit candidate ${i + 1}"
             title="Copy this candidate into the custom text editor">Edit</button>
@@ -427,8 +428,10 @@ function _renderMain() {
 }
 
 function refineSourceOptions(asset, draft) {
-  // Default source: the editor if it has text, else the selected candidate, else the first one.
-  const fallback = draft.text.trim() ? "editor" : (asset.selected_candidate_id || asset.candidates[0]?.candidate_id);
+  // Default source: the editor if it has text, else the selected candidate, else the first one of this transcript.
+  const suggested = asset.candidates.find(c => c.current_transcript) ||
+    asset.candidates.find(c => c.current_transcript !== false) || asset.candidates[0];
+  const fallback = draft.text.trim() ? "editor" : (asset.selected_candidate_id || suggested?.candidate_id);
   const chosen = draft.refineSource || fallback;
   let html = `<option value="editor"${chosen === "editor" ? " selected" : ""}>Custom text (editor)</option>`;
   asset.candidates.forEach((c, i) => {

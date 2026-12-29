@@ -14,6 +14,7 @@ class AssetCandidateOut(_DashboardApiModel):
     format: str
     tags: list[str] | None = None
     instruction: str | None = None
+    current_transcript: bool | None = None  # None: unknown origin
 
 
 class TagPoolEntryOut(_DashboardApiModel):
@@ -53,6 +54,8 @@ class StatusStagesOut(_DashboardApiModel):
     summary: bool
     summary_outdated: bool
     candidates: int
+    candidates_outdated: bool
+    draft_unfinished: bool
     candidate_assets: int
     selected: int
     total_assets: int

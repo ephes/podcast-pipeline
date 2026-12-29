@@ -11,9 +11,13 @@ from podcast_pipeline.domain.models import AssetKind, Candidate, ProvenanceRef, 
 from podcast_pipeline.draft_checkpoint import DraftCheckpoint  # noqa: TC001
 from podcast_pipeline.drafter_runner import DrafterRunner, workspace_drafter
 from podcast_pipeline.episode_inputs import chapter_lines, read_chapter_text
-from podcast_pipeline.pick_core import custom_selection_format, normalize_custom_selection_text
+from podcast_pipeline.pick_core import TRANSCRIPT_KEY, custom_selection_format, normalize_custom_selection_text
 from podcast_pipeline.prompting import PromptRenderer, default_prompt_registry, render_asset_candidates_prompt
-from podcast_pipeline.summary_inputs import EpisodeSummaryInputError, load_workspace_episode_summary
+from podcast_pipeline.summary_inputs import (
+    EpisodeSummaryInputError,
+    read_workspace_episode_summary_unlocked,
+    summary_transcript_sha256,
+)
 from podcast_pipeline.tag_assets import (
     TAG_ASSET_IDS,
     TagSettings,
@@ -124,6 +128,7 @@ def _parse_raw_candidates(
     provenance_prefix: str,
     tag_settings: TagSettings,
     hosts: Sequence[str] | None,
+    transcript_sha256: str | None = None,
 ) -> list[Candidate]:
     """Validate and parse raw candidate dicts from a drafter response.
 
@@ -169,6 +174,7 @@ def _parse_raw_candidates(
                 kind="llm_drafter",
                 ref=f"{provenance_prefix}:{idx + 1:02d}",
                 created_at=candidate.created_at,
+                metadata={TRANSCRIPT_KEY: transcript_sha256} if transcript_sha256 is not None else {},
             )
         ]
         candidates.append(candidate)
@@ -186,20 +192,20 @@ def _drop_empty_tag_candidates(asset_id: str, candidates: list[Candidate]) -> li
 
 def _load_workspace_context(
     workspace: Path,
-) -> tuple[EpisodeSummary, list[str], Sequence[str] | None]:
-    """Load episode summary, chapters, and hosts from a workspace."""
+) -> tuple[EpisodeSummary, list[str], Sequence[str] | None, str | None]:
+    """Load episode summary, chapters, hosts, and the digest of the summary's transcript from a workspace."""
     store = EpisodeWorkspaceStore(workspace)
     layout = store.layout
 
-    try:
-        episode_summary = load_workspace_episode_summary(layout)
-    except FileNotFoundError:
-        raise RuntimeError("Episode summary not found. Run the draft pipeline first.") from None
-    except EpisodeSummaryInputError as exc:
-        raise RuntimeError(str(exc)) from None
-
-    # Read the reference and its file together, as draft --chapters publishes both under this lock.
+    # Everything under one lock: a transcription in between would mix the texts of two recordings.
     with store.publication_lock():
+        try:
+            episode_summary = read_workspace_episode_summary_unlocked(layout)
+        except FileNotFoundError:
+            raise RuntimeError("Episode summary not found. Run the draft pipeline first.") from None
+        except EpisodeSummaryInputError as exc:
+            raise RuntimeError(str(exc)) from None
+        transcript_sha256 = summary_transcript_sha256(layout)
         episode_yaml = store.read_episode_yaml(max_bytes=MAX_EPISODE_METADATA_BYTES)
         chapters: list[str] = []
         raw_inputs = episode_yaml.get("inputs")
@@ -222,7 +228,7 @@ def _load_workspace_context(
     if isinstance(raw_hosts, list) and all(isinstance(h, str) for h in raw_hosts):
         hosts = raw_hosts
 
-    return episode_summary, chapters, hosts
+    return episode_summary, chapters, hosts, transcript_sha256
 
 
 def generate_single_asset_candidates_llm(
@@ -237,7 +243,7 @@ def generate_single_asset_candidates_llm(
 
     Used by the dashboard for per-asset regeneration with editorial notes.
     """
-    episode_summary, chapters, hosts = _load_workspace_context(workspace)
+    episode_summary, chapters, hosts, transcript_sha256 = _load_workspace_context(workspace)
     tag_settings = load_tag_settings(workspace=workspace)
 
     runner = workspace_drafter(workspace, timeout_seconds=timeout_seconds)
@@ -269,6 +275,7 @@ def generate_single_asset_candidates_llm(
         provenance_prefix="regen_v1",
         tag_settings=tag_settings,
         hosts=hosts,
+        transcript_sha256=transcript_sha256,
     )
 
 
@@ -282,6 +289,7 @@ def generate_draft_candidates_llm(
     hosts: Sequence[str] | None = None,
     tag_settings: TagSettings | None = None,
     checkpoint: DraftCheckpoint | None = None,
+    transcript_sha256: str | None = None,
 ) -> dict[str, list[Candidate]]:
     """Generate draft candidates for all asset types via LLM calls.
 
@@ -324,6 +332,7 @@ def generate_draft_candidates_llm(
             provenance_prefix="asset_v1",
             tag_settings=settings,
             hosts=hosts,
+            transcript_sha256=transcript_sha256,
         )
 
         if checkpoint is not None:

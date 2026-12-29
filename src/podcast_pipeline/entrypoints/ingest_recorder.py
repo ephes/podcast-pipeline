@@ -13,6 +13,7 @@ from typing import Any
 
 import typer
 
+from podcast_pipeline.auphonic_payload import AuphonicConfigError, configured_input_files
 from podcast_pipeline.entrypoints.ingest import (
     _TRACK_ID_RE,
     _ensure_track_prefix,
@@ -28,13 +29,11 @@ from podcast_pipeline.recorder_zip import (
     RecorderZipError,
     check_free_space,
     open_recorder_zip,
-    remove_unpacked,
     unpack,
 )
 from podcast_pipeline.workspace_store import EpisodeWorkspaceStore, WorkspaceStoreError, exclusive_lock
 
 _RECORDER_DIR = "recorder"
-_RECORDING_DIR_RE = re.compile(rf"{_RECORDER_DIR}/recording-[0-9a-f]{{12}}")
 _SHOWN_GAPS = 10  # per track; recording.md lists all
 _UMLAUTS = str.maketrans({"ä": "ae", "ö": "oe", "ü": "ue", "Ä": "Ae", "Ö": "Oe", "Ü": "Ue", "ß": "ss"})
 
@@ -42,8 +41,10 @@ _UMLAUTS = str.maketrans({"ä": "ae", "ö": "oe", "ü": "ue", "Ä": "Ae", "Ö": 
 @dataclass(frozen=True)
 class _Plan:
     tracks: list[dict[str, Any]]
+    sources: dict[str, Any]
     current: bool  # episode.yaml already describes this very export
     notes: list[str]
+    upload_problem: str | None = None  # why `podcast produce` would not upload these tracks
 
 
 def run_recorder_ingest(
@@ -65,7 +66,7 @@ def _ingest(store: EpisodeWorkspaceStore, export: RecorderExport, *, replace_tra
     root = store.layout.root
     recorder_dir = f"{_RECORDER_DIR}/{export.dir_name}"
     target = root / recorder_dir
-    plan = _plan(store.read_episode_yaml(), export, recorder_dir, replace=replace_tracks)
+    plan = _plan(store.read_episode_yaml(), export, root, recorder_dir, replace=replace_tracks)
     typer.echo(f"Workspace: {_printable(root)}")
 
     if dry_run:
@@ -78,24 +79,31 @@ def _ingest(store: EpisodeWorkspaceStore, export: RecorderExport, *, replace_tra
     # Shared with `podcast produce`, which reads the tracks while it uploads them.
     busy = WorkspaceStoreError(f"An Auphonic production or another recorder ingest is running for {root}")
     with exclusive_lock(store.layout.auphonic_dir / ".produce.lock", busy=busy):
+        changed = export.changed_in(target)
         if missing := export.missing_from(target):
             typer.echo(f"Unpacking {export.size_of(missing) / 1e6:,.0f} MB ...")
             unpack(export, target, missing, notes=_recording_notes(export, plan))
-        old_dir = None
+        previous_dir = None
         if not plan.current:
             # The tracks change here and nowhere else, after all files are in place.
             with store.update_episode_yaml() as episode_yaml:
-                plan = _plan(episode_yaml, export, recorder_dir, replace=replace_tracks)
-                old_dir = _apply(episode_yaml, plan, export, recorder_dir)
+                plan = _plan(episode_yaml, export, root, recorder_dir, replace=replace_tracks)
+                previous_dir = _sources(episode_yaml).get("recorder_dir")
+                episode_yaml["sources"] = plan.sources
+                episode_yaml["tracks"] = plan.tracks
         _print_result(export, plan, recorder_dir)
-        for name in export.changed_in(target):
-            typer.echo(f"Changed since it was unpacked, left as it is: {name}")
+        for name, other in changed.items():
+            swapped = f" (it has the audio of {other}; were the files swapped?)" if other else ""
+            typer.echo(f"Changed since it was unpacked, left as it is: {name}{swapped}")
         if plan.current:
             typer.echo("episode.yaml is unchanged." + (" Missing files were unpacked again." if missing else ""))
-        elif old_dir is not None:
-            _remove_old(store, old_dir)
+        elif isinstance(previous_dir, str) and previous_dir != recorder_dir and (root / previous_dir).is_dir():
+            # People may have cut its files or use them elsewhere, so only they can decide to delete them.
+            typer.echo(
+                _printable(f"The previous recording stays in {previous_dir}. Delete it if you no longer need it.")
+            )
     if not plan.current:
-        _warn_stored_production(store)
+        _warn_stored_production(store, plan)
 
 
 def _sources(episode_yaml: Mapping[str, Any]) -> dict[str, Any]:
@@ -103,7 +111,7 @@ def _sources(episode_yaml: Mapping[str, Any]) -> dict[str, Any]:
     return dict(sources) if isinstance(sources, dict) else {}
 
 
-def _plan(data: Mapping[str, Any], export: RecorderExport, recorder_dir: str, *, replace: bool) -> _Plan:
+def _plan(data: Mapping[str, Any], export: RecorderExport, root: Path, recorder_dir: str, *, replace: bool) -> _Plan:
     saved: list[dict[str, Any]] = data.get("tracks") or []
     sources = _sources(data)
     same_session = sources.get("recorder_session_id") == export.manifest.session_id
@@ -111,7 +119,7 @@ def _plan(data: Mapping[str, Any], export: RecorderExport, recorder_dir: str, *,
     if not replace:
         _check_replaceable(saved, sources, from_recorder=from_recorder, same_session=same_session)
         if from_recorder and sources.get("recorder_dir") == recorder_dir:
-            return _Plan(tracks=saved, current=True, notes=[])
+            return _Plan(tracks=saved, sources=sources, current=True, notes=[])
 
     takes = {file.track.take_id for file in export.files}
     updated = {
@@ -125,10 +133,29 @@ def _plan(data: Mapping[str, Any], export: RecorderExport, recorder_dir: str, *,
         for track in saved
         if track not in kept and track not in updated.values()
     ]
-    auphonic = data.get("auphonic")
-    if isinstance(auphonic, dict) and auphonic.get("tracks") is not None:
-        notes.append("Note: `podcast produce` uses the list auphonic.tracks in episode.yaml, not these tracks.")
-    return _Plan(tracks=tracks, current=False, notes=notes)
+    # Track paths would be relative to the Reaper folder; these belong to the workspace.
+    sources = {key: value for key, value in sources.items() if key not in ("reaper_media_dir", "tracks_glob")}
+    sources |= {"recorder_session_id": export.manifest.session_id, "recorder_dir": recorder_dir}
+    problem = _upload_problem({**data, "tracks": tracks, "sources": sources}, root)
+    if problem is not None:
+        notes.append(f"Note: {problem}")
+    return _Plan(tracks=tracks, sources=sources, current=False, notes=notes, upload_problem=problem)
+
+
+def _upload_problem(episode_yaml: Mapping[str, Any], root: Path) -> str | None:
+    """Why `podcast produce` would not upload the recorder tracks of ``episode_yaml``, or None if it would."""
+    try:
+        files, setting = configured_input_files(episode_yaml=episode_yaml, workspace=root)
+    except AuphonicConfigError as exc:
+        return f"`podcast produce` cannot upload these tracks yet: {exc}"
+    if setting is None:
+        return None
+    wanted = {
+        str((root / track["path"]).resolve()) for track in episode_yaml["tracks"] if track.get("recorder_take_id")
+    }
+    if wanted <= set(files):
+        return None
+    return f"`podcast produce` uploads the files from {setting}, not these tracks: {', '.join(files)}"
 
 
 def _check_replaceable(
@@ -175,45 +202,16 @@ def _new_names(export: RecorderExport) -> Iterator[tuple[RecorderFile, str, str]
         yield file, name, track_id
 
 
-def _apply(episode_yaml: dict[str, Any], plan: _Plan, export: RecorderExport, recorder_dir: str) -> str | None:
-    """Enter the tracks; return the directory of the same session's previous export if nothing uses it any more."""
-    sources = _sources(episode_yaml)
-    old_dir = sources.get("recorder_dir")
-    same_session = sources.get("recorder_session_id") == export.manifest.session_id
-    sources.pop("reaper_media_dir", None)  # Track paths are relative to it; these belong to the workspace.
-    sources.pop("tracks_glob", None)
-    sources |= {"recorder_session_id": export.manifest.session_id, "recorder_dir": recorder_dir}
-    episode_yaml["sources"] = sources
-    episode_yaml["tracks"] = plan.tracks
-    if not same_session or not isinstance(old_dir, str) or old_dir == recorder_dir:
-        return None
-    if not _RECORDING_DIR_RE.fullmatch(old_dir) or _mentions(episode_yaml, old_dir):
-        return None
-    return old_dir
-
-
-def _mentions(value: object, text: str) -> bool:
-    if isinstance(value, Mapping):
-        return any(_mentions(item, text) for item in value.values())
-    if isinstance(value, list):
-        return any(_mentions(item, text) for item in value)
-    return isinstance(value, str) and text in value
-
-
-def _remove_old(store: EpisodeWorkspaceStore, old_dir: str) -> None:
-    if remove_unpacked(store.layout.root / old_dir):
-        typer.echo(f"Removed the previous export of this session: {old_dir}")
-    else:
-        typer.echo(f"The directory of the previous export still holds other files: {old_dir}")
-
-
-def _warn_stored_production(store: EpisodeWorkspaceStore) -> None:
+def _warn_stored_production(store: EpisodeWorkspaceStore, plan: _Plan) -> None:
     with suppress(FileNotFoundError, WorkspaceStoreError):  # The tracks are in; `produce` reports a broken state.json.
         if store.read_state().auphonic_production_uuid is not None:
-            typer.echo(
-                "Note: the stored Auphonic production still has the previous tracks. "
+            advice = (
                 "`podcast produce --restart` starts a new (paid) one with these."
+                if plan.upload_problem is None
+                else "Do not restart it yet: a new (paid) production would not get these tracks, see the note above. "
+                "`podcast produce --dry-run` shows what it would get."
             )
+            typer.echo(f"Note: the stored Auphonic production still has the previous tracks. {advice}")
 
 
 # --- what people read ------------------------------------------------------------
@@ -280,12 +278,17 @@ def _gap_findings(file: RecorderFile, label: str, limit: int | None) -> Iterator
 def _gap_text(file: RecorderFile, gap: AudioGap) -> str:
     place = "an unknown place" if gap.export_frame is None else _clock(gap.export_frame)
     text = f"{place}: up to {_seconds(gap.estimated_loss_frames * 1_000_000_000 // SAMPLE_RATE)} of sound missing, "
-    filled, by_export = file.track.filled_nanos(gap)
-    if not filled:
-        return text + "not filled with silence"
-    if by_export:
-        return text + f"about {_seconds(filled)} of silence inserted, up to a second or two before this place"
-    return text + f"filled with {_seconds(filled)} of silence"
+    if gap.filled_frames:
+        return text + f"filled with {_seconds(gap.filled_frames * 1_000_000_000 // SAMPLE_RATE)} of silence"
+    text += "not filled with silence"
+    silence, distance = file.track.silence_before(gap)
+    if silence:
+        text += (
+            f" by the recorder; the export inserted about {_seconds(silence)} of silence "
+            f"{_seconds(distance * 1_000_000_000 // SAMPLE_RATE)} before this place, "
+            "for this gap or for another break such as a reloaded page"
+        )
+    return text
 
 
 def _recording_notes(export: RecorderExport, plan: _Plan) -> str:

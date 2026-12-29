@@ -1,13 +1,17 @@
+import fcntl
 import hashlib
+import os
+import threading
 from functools import partial
 from pathlib import Path
 from typing import Any
 
 import pytest
+from click.testing import Result
 from typer.testing import CliRunner
 
 import podcast_pipeline.entrypoints.transcribe as module
-from podcast_pipeline import workspace_store
+from podcast_pipeline import asset_candidates_llm, episode_inputs, summary_inputs, workspace_store
 from podcast_pipeline.asset_candidates_llm import generate_single_asset_candidates_llm
 from podcast_pipeline.asset_refine_llm import RefineRequest, refine_asset_text
 from podcast_pipeline.dashboard_context import DashboardContext
@@ -16,6 +20,7 @@ from podcast_pipeline.domain.models import TextFormat
 from podcast_pipeline.entrypoints.cli import app
 from podcast_pipeline.entrypoints.draft_pipeline import run_llm_pipeline
 from podcast_pipeline.episode_inputs import load_episode_context_from_workspace
+from podcast_pipeline.pick_core import load_candidates
 from podcast_pipeline.summary_artifacts import write_episode_summary_artifacts
 from podcast_pipeline.summary_inputs import load_workspace_episode_summary
 from podcast_pipeline.transcript_chunker import ChunkerConfig, write_transcript_chunks
@@ -409,6 +414,130 @@ def test_texts_of_an_earlier_transcript_are_not_treated_as_current(
     assert "summaries/episode: ok" in status and "earlier transcript" not in status
     assert own_text.read_text() == "My own text"
     assert generate_single_asset_candidates_llm(workspace=tmp_path, asset_id="description", candidates_per_asset=1)
+
+
+def test_review_reports_an_omitted_summary_without_holding_the_workspace_lock(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store, output = _setup(tmp_path, monkeypatch)
+    _cache(store)
+    output[:] = ["source B", None]
+    _run(store)
+    reported = []
+
+    def echo(message: str, **kwargs: Any) -> None:
+        # The dashboard's progress output waits for requests that wait for this lock.
+        fd = os.open(tmp_path, os.O_RDONLY)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        finally:
+            os.close(fd)
+        reported.append(message)
+
+    monkeypatch.setattr(episode_inputs.typer, "echo", echo)
+    assert "source B" in (load_episode_context_from_workspace(store.layout) or "")
+    assert len(reported) == 1 and "earlier transcript" in reported[0]
+
+
+class _FailingRunner(_FakeRunner):
+    """Fails at the last text, like an agent that stops during a draft."""
+
+    def run(self, prompt_text: str) -> dict[str, Any]:
+        if "youtube_description" in prompt_text:
+            raise RuntimeError("synthetic failure")
+        return super().run(prompt_text)
+
+
+def _pick(store: EpisodeWorkspaceStore, answer: str) -> Result:
+    args = ["pick", "--workspace", str(store.layout.root), "--asset-id", "description"]
+    return CliRunner().invoke(app, args, input=answer)
+
+
+@pytest.mark.parametrize("recorded", [True, False], ids=["recorded origin", "candidates of an old version"])
+def test_texts_of_an_earlier_transcript_are_not_preselected(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, recorded: bool
+) -> None:
+    import podcast_pipeline.drafter_runner as runner_module
+
+    store, output = _setup(tmp_path, monkeypatch)
+    fake = _FakeRunner()
+    monkeypatch.setattr(runner_module, "DrafterCliRunner", lambda **kwargs: fake)
+    draft = partial(
+        run_llm_pipeline, store=store, candidates_per_asset=1, chunker_config=ChunkerConfig(), timeout_seconds=None
+    )
+    draft()
+    (old,) = load_candidates(layout=store.layout, asset_id="description")["description"]
+    if not recorded:
+        for candidates in load_candidates(layout=store.layout, asset_id=None).values():
+            for candidate in candidates:
+                candidate.provenance[0].metadata.clear()
+                store.write_candidate(candidate)
+
+    output[:] = ["source B", None]
+    _run(store)
+    fake = _FailingRunner()
+    with pytest.raises(RuntimeError, match="synthetic failure"):
+        draft()
+
+    # The summary is new, all candidates are old.
+    stages = DashboardContext(workspace=tmp_path).get_status_json()["stages"]
+    assert not stages["summary_outdated"]
+    assert stages["candidates_outdated"] is recorded and stages["draft_unfinished"]
+    if recorded:
+        result = _pick(store, "\n")
+        assert result.exit_code == 1 and "All candidates are from an earlier transcript" in result.output
+        assert not store.layout.copy_selected_dir.exists()
+
+    fake = _FakeRunner()
+    draft(resume=True)
+    new = load_candidates(layout=store.layout, asset_id="description")["description"][1]
+    dashboard = DashboardContext(workspace=tmp_path)
+    stages = dashboard.get_status_json()["stages"]
+    assert not stages["candidates_outdated"] and not stages["draft_unfinished"]
+    (asset,) = (asset for asset in dashboard.get_assets_json() if asset["asset_id"] == "description")
+    origin = [candidate["current_transcript"] for candidate in asset["candidates"]]
+    assert origin == [False if recorded else None, True]
+
+    result = _pick(store, "\n")
+    assert result.exit_code == 0, result.output
+    assert (f"{old.candidate_id} (earlier transcript)" in result.output) is recorded
+    assert f"candidate={new.candidate_id}" in result.output
+    # The producer can still choose the old text, and then it stays the default.
+    assert f"candidate={old.candidate_id}" in _pick(store, "1\n").output
+    assert f"candidate={old.candidate_id}" in _pick(store, "\n").output
+
+
+@pytest.mark.parametrize("reader", ["candidates", "review"])
+def test_prompt_context_does_not_mix_two_transcripts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, reader: str
+) -> None:
+    store, output = _setup(tmp_path, monkeypatch)
+    _cache(store)
+    output[:] = ["source B", "00:00:00 New chapter"]
+    module_, name = {
+        "candidates": (summary_inputs, "_read_summary"),
+        "review": (episode_inputs, "_read_episode_metadata"),
+    }[reader]
+    read = getattr(module_, name)
+    publications: list[threading.Thread] = []
+
+    def publish_meanwhile(*args: Any) -> Any:
+        result = read(*args)
+        publications.append(threading.Thread(target=_run, args=(store,)))
+        publications[0].start()
+        publications[0].join(0.3)  # It has to wait until the rest of the context is read.
+        return result
+
+    monkeypatch.setattr(module_, name, publish_meanwhile)
+    if reader == "candidates":
+        context = str(asset_candidates_llm._load_workspace_context(tmp_path))
+    else:
+        context = load_episode_context_from_workspace(store.layout) or ""
+        assert "source A" in context
+    publications[0].join()
+
+    assert "summary A" in context and "Old chapter" in context
+    assert store.layout.transcript_path.read_text() == "source B"
 
 
 def test_refining_leaves_out_the_summary_of_an_earlier_transcript(

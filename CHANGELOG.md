@@ -19,7 +19,17 @@
 - `podcast ingest --recorder-zip session.zip` takes the ZIP of the podcast recorder directly. It unpacks the tracks into
   the workspace, enters them in `episode.yaml` with the names of the people, and reports gaps in the recording, several
   takes of one person and people without audio. A new export of the same session replaces the tracks and keeps your
-  changes. See `docs/how-to/recorder-ingest.md`.
+  changes. The files of the previous export stay until you delete them. If `episode.yaml` or the global configuration
+  names other files for Auphonic, the command says so and does not recommend a paid restart. Ingesting the same ZIP
+  again names files whose audio was edited or swapped. See `docs/how-to/recorder-ingest.md`.
+
+- `podcast pick` no longer suggests a text of an earlier transcript. After a new transcription and draft, Enter still
+  selected the first old candidate. Now drafted candidates record their transcript, the first current one is
+  suggested, and older ones are marked there and in the dashboard. After a stopped draft, the dashboard no longer shows
+  the old candidates as ready.
+
+- **Generate More** and reviews read summary, chapters and transcript in one step. A transcription that finished in between
+  could mix the texts of two recordings in one request.
 
 - Texts from an earlier transcript no longer count as current. After a new transcription, `podcast status` and the
   dashboard still called the old summary and candidates ready, and "Generate More" wrote about the previous recording.

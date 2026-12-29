@@ -18,6 +18,7 @@ from podcast_pipeline.entrypoints.summarize_demo import run_summarize_demo
 from podcast_pipeline.entrypoints.workspace_import import new_workspace
 from podcast_pipeline.summarization_stub import StubSummarizerConfig
 from podcast_pipeline.summary_artifacts import load_complete_episode_summary
+from podcast_pipeline.summary_inputs import summary_transcript_sha256
 from podcast_pipeline.transcript_chunker import (
     ChunkerConfig,
     chunk_transcript_text,
@@ -218,6 +219,7 @@ def run_llm_pipeline(
             hosts=hosts,
             tag_settings=tag_settings,
             checkpoint=checkpoint,
+            transcript_sha256=summary_transcript_sha256(store.layout),
         )
 
         written = 0

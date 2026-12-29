@@ -15,9 +15,12 @@ from podcast_pipeline.pick_core import (
     find_candidate_by_id,
     load_candidates,
     load_workspace,
+    matches_transcript,
     save_candidate_selection,
     selection_complete,
+    suggested_candidate,
 )
+from podcast_pipeline.summary_inputs import current_transcript_sha256
 from podcast_pipeline.terminal_text import terminal_text
 from podcast_pipeline.workspace_store import EpisodeWorkspaceStore
 
@@ -75,6 +78,7 @@ def run_pick(
                 candidates=candidates,
                 candidate_id=candidate_id,
                 selected_candidate_id=existing.selected_candidate_id if existing else None,
+                transcript_sha256=current_transcript_sha256(layout),
             )
             workspace_state = save_candidate_selection(
                 store=store,
@@ -107,6 +111,7 @@ def _choose_candidate(
     candidates: list[Candidate],
     candidate_id: UUID | None,
     selected_candidate_id: UUID | None,
+    transcript_sha256: str | None,
 ) -> Candidate:
     if candidate_id is not None:
         match = find_candidate_by_id(candidates, candidate_id)
@@ -117,21 +122,24 @@ def _choose_candidate(
         return match
 
     typer.echo(f"Asset: {terminal_text(asset_id)}")
-    if len(candidates) == 1:
+    suggested = suggested_candidate(candidates, transcript_sha256)
+    if len(candidates) == 1 and suggested is not None:
         typer.echo("Only one candidate found.")
         return candidates[0]
 
-    default_index = _candidate_index(candidates, selected_candidate_id)
-    if selected_candidate_id is not None and default_index is None:
-        typer.echo("Previously selected candidate missing; defaulting to 1.", err=True)
+    default_index = _default_index(candidates, selected_candidate_id, suggested)
 
     while True:
         for idx, candidate in enumerate(candidates, start=1):
             marker = "*" if candidate.candidate_id == selected_candidate_id else " "
             preview = _candidate_preview(candidate)
-            typer.echo(f"{marker} [{idx}] {preview} ({candidate.format.value}) {candidate.candidate_id}")
+            earlier = " (earlier transcript)" if matches_transcript(candidate, transcript_sha256) is False else ""
+            typer.echo(f"{marker} [{idx}] {preview} ({candidate.format.value}) {candidate.candidate_id}{earlier}")
 
-        answer = typer.prompt("Select candidate (v N to view, d N M to compare)", default=str(default_index or 1))
+        answer = typer.prompt(
+            "Select candidate (v N to view, d N M to compare)",
+            default=str(default_index) if default_index is not None else None,
+        )
         try:
             choice = _handle_choice(str(answer), candidates)
         except ValueError:
@@ -139,6 +147,22 @@ def _choose_candidate(
             continue
         if choice is not None:
             return choice
+
+
+def _default_index(
+    candidates: list[Candidate], selected_candidate_id: UUID | None, suggested: Candidate | None
+) -> int | None:
+    """The present selection, else the suggested candidate; None leaves the choice to the producer."""
+    if suggested is None:
+        typer.echo("All candidates are from an earlier transcript. Run `podcast draft` for new ones.", err=True)
+    selected_index = _candidate_index(candidates, selected_candidate_id)
+    if selected_index is not None:
+        return selected_index
+    index = _candidate_index(candidates, suggested.candidate_id) if suggested is not None else None
+    if selected_candidate_id is not None:
+        fallback = f"; defaulting to {index}" if index is not None else ""
+        typer.echo(f"Previously selected candidate missing{fallback}.", err=True)
+    return index
 
 
 def _handle_choice(answer: str, candidates: list[Candidate]) -> Candidate | None:

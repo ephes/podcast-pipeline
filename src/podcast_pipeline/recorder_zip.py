@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import contextlib
 import hashlib
 import os
 import re
@@ -83,10 +82,12 @@ class RecorderTrack(EmptyTake):
     omitted_silence: tuple[OmittedSilence, ...] = ()
     segments: tuple[Segment, ...] = ()
 
-    def filled_nanos(self, gap: AudioGap) -> tuple[int, bool]:
-        """The silence at a gap, and whether the export put it (up to about a second early) instead of the recorder."""
-        if gap.filled_frames:
-            return gap.filled_frames * 1_000_000_000 // SAMPLE_RATE, False
+    def silence_before(self, gap: AudioGap) -> tuple[int, int]:
+        """Nanoseconds of silence the export inserted shortly before a gap, and how many frames before it.
+
+        The manifest does not say what the silence is for: a gap too long for the recorder to fill, or a break of
+        its own nearby, for example a reloaded page.
+        """
         start = offset = step = 0
         for segment in self.segments:
             if segment.start_frame > gap.start_frame:
@@ -94,14 +95,14 @@ class RecorderTrack(EmptyTake):
             step = segment.wall_offset_nanos - offset
             start, offset = segment.start_frame, segment.wall_offset_nanos
         if gap.start_frame - start > _CHUNK_TOLERANCE_FRAMES:
-            return 0, False
+            return 0, 0
         if gap.export_frame is not None:
             step -= sum(
                 silence.duration_nanos
                 for silence in self.omitted_silence
                 if 0 <= gap.export_frame - silence.export_frame <= _CHUNK_TOLERANCE_FRAMES
             )
-        return max(step, 0), True
+        return max(step, 0), gap.start_frame - start
 
 
 class RecorderManifest(_ManifestModel):
@@ -140,10 +141,20 @@ class RecorderExport:
         names = {MANIFEST_NAME, NOTES_NAME, *(file.entry.filename for file in self.files)}
         return frozenset(name for name in names if not (target / name).exists())
 
-    def changed_in(self, target: Path) -> list[str]:
-        """Names of the WAVs in ``target`` that somebody cut or replaced since they were unpacked."""
-        paths = {target / file.entry.filename: file.entry.file_size for file in self.files}
-        return [path.name for path, size in paths.items() if path.exists() and path.stat().st_size != size]
+    def changed_in(self, target: Path) -> dict[str, str | None]:
+        """The WAVs in ``target`` that differ from the ZIP, each with the track whose audio it holds, if any."""
+        names = {(file.entry.file_size, file.entry.CRC): file.entry.filename for file in self.files}
+        sizes = {size for size, _ in names}
+        changed = {}
+        for file in self.files:
+            path = target / file.entry.filename
+            if not path.exists():
+                continue
+            size = path.stat().st_size
+            content = (size, _crc(path)) if size in sizes else None
+            if content != (file.entry.file_size, file.entry.CRC):
+                changed[path.name] = names.get(content) if content else None
+        return changed
 
     def size_of(self, names: frozenset[str]) -> int:
         return sum(file.entry.file_size for file in self.files if file.entry.filename in names)
@@ -293,22 +304,14 @@ def _copy(source: IO[bytes], target: IO[bytes]) -> None:
     os.fsync(target.fileno())
 
 
+def _crc(path: Path) -> int:
+    crc = 0
+    with path.open("rb") as source:
+        while data := source.read(_COPY_BYTES):
+            crc = zlib.crc32(data, crc)
+    return crc
+
+
 def _damaged(cause: object, name: str | None = None) -> RecorderZipError:
     where = f" at {name}" if name else ""
     return RecorderZipError(f"The recorder ZIP is damaged{where}: {cause}. Save it again in the recorder.")
-
-
-def remove_unpacked(directory: Path) -> bool:
-    """Remove the files an ingest put into ``directory``; anything else in it stays. Return whether it is gone."""
-    try:
-        manifest = parse_manifest((directory / MANIFEST_NAME).read_bytes())
-    except (OSError, RecorderZipError):
-        return not directory.exists()
-    take_ids = tuple(f"-{track.take_id}.wav" for track in manifest.tracks)
-    with contextlib.suppress(OSError):
-        for path in list(directory.iterdir()):
-            if path.name == NOTES_NAME or (_ENTRY_NAME_RE.fullmatch(path.name) and path.name.endswith(take_ids)):
-                path.unlink()
-        (directory / MANIFEST_NAME).unlink()
-        directory.rmdir()
-    return not directory.exists()

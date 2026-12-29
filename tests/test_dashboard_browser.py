@@ -83,7 +83,10 @@ def pick(page: Page, asset: str = "title_detail") -> None:
 def test_status_marks_texts_of_an_earlier_transcript(page: Page) -> None:
     grid = page.locator("#status-grid")
     show = """outdated => {
-        state.statusData = {stages: {summary: true, summary_outdated: outdated, candidates: 3}};
+        state.statusData = {stages: {
+            summary: true, summary_outdated: outdated, candidates: 3,
+            candidates_outdated: outdated, draft_unfinished: false,
+        }};
         renderStatus();
     }"""
     page.evaluate(show, False)
@@ -92,6 +95,12 @@ def test_status_marks_texts_of_an_earlier_transcript(page: Page) -> None:
     expect(grid.locator(".status-ok")).to_have_count(0)
     expect(grid).to_contain_text("Outdated: run the draft again")
     expect(grid).to_contain_text("3 total (earlier transcript)")
+    page.evaluate(
+        "state.statusData.stages.summary_outdated = state.statusData.stages.candidates_outdated = false;"
+        "state.statusData.stages.draft_unfinished = true; renderStatus()"
+    )
+    expect(grid.locator(".status-ok .value")).to_have_text(["Ready"])
+    expect(grid).to_contain_text("3 total (draft unfinished)")
 
 
 def test_render_generation(page: Page) -> None:

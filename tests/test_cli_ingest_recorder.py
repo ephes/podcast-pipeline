@@ -280,29 +280,46 @@ def test_new_export_of_the_session_keeps_manual_changes(tmp_path: Path, store: E
     assert "Gap: Ada at 0:00:00.010" in output
     assert f"Removed: ben  {old_dir}/Ben-{BEN}.wav" in output
     assert "Kept: ben_02  jingle.wav" in output
-    assert not (store.layout.root / old_dir).exists()
 
 
-@pytest.mark.parametrize("referenced", [False, True])
-def test_new_export_keeps_other_files_of_the_old_directory(
-    tmp_path: Path, store: EpisodeWorkspaceStore, referenced: bool
-) -> None:
+def test_new_export_leaves_the_old_directory_alone(tmp_path: Path, store: EpisodeWorkspaceStore) -> None:
     _ingested(store, "--recorder-zip", _export(tmp_path / "old.zip"))
     old_dir = store.read_episode_yaml()["sources"]["recorder_dir"]
-    mix = store.layout.root / old_dir / "mix.mp3"
-    mix.write_bytes(b"mix")
-    if referenced:
-        with store.update_episode_yaml() as episode:
-            episode["inputs"] = {"transcription_audio": f"{old_dir}/Ada-M-ller-{ADA}.wav"}
+    directory = store.layout.root / old_dir
+    (directory / f"Schnitt-Ada-M-ller-{ADA}.wav").write_bytes(b"own cut")  # named like a file of the export
+    (directory / f"Ben-{BEN}.wav").write_bytes(b"cut in place")
+    (store.layout.root / "reference.wav").symlink_to(directory / f"Ada-M-ller-{ADA}.wav")
+    before = {path.name: path.read_bytes() for path in directory.iterdir()}
 
-    def change(manifest: Manifest) -> None:
-        manifest["tracks"][0]["driftPpm"] = 2.51
+    new = _export(tmp_path / "new.zip", lambda manifest: manifest["tracks"][0].update(driftPpm=2.51))
+    output = _ingested(store, "--recorder-zip", new)
 
-    _ingested(store, "--recorder-zip", _export(tmp_path / "new.zip", change))
+    assert {path.name: path.read_bytes() for path in directory.iterdir()} == before
+    assert (store.layout.root / "reference.wav").read_bytes() == _wav(PCM[ADA])
+    assert f"The previous recording stays in {old_dir}. Delete it" in output
+    assert "previous recording" not in _ingested(store, "--recorder-zip", new)
 
-    left = {path.name for path in (store.layout.root / old_dir).iterdir()}
-    assert "mix.mp3" in left
-    assert (f"Ada-M-ller-{ADA}.wav" in left) is referenced
+
+def test_same_zip_reports_swapped_and_edited_files(tmp_path: Path, store: EpisodeWorkspaceStore) -> None:
+    source = tmp_path / "session.zip"
+    manifest = _manifest()
+    files = _files(manifest)
+    ada, ben, ben_again = f"Ada-M-ller-{ADA}.wav", f"Ben-{BEN}.wav", f"Ben-{BEN_AGAIN}.wav"
+    files[ben] = _wav(b"\x04\x05\x06" * 4801)  # as long as Ada's
+    _write_zip(source, manifest, files)
+    assert "Changed since" not in _ingested(store, "--recorder-zip", source)
+    directory = store.layout.root / store.read_episode_yaml()["sources"]["recorder_dir"]
+    (directory / ada).write_bytes(files[ben])
+    (directory / ben).write_bytes(files[ada])
+    louder = bytes(len(files[ben_again]))
+    (directory / ben_again).write_bytes(louder)
+
+    output = _ingested(store, "--recorder-zip", source)
+
+    assert f"left as it is: {ada} (it has the audio of {ben}; were the files swapped?)" in output
+    assert f"left as it is: {ben} (it has the audio of {ada}; were the files swapped?)" in output
+    assert f"left as it is: {ben_again}\n" in output
+    assert (directory / ben_again).read_bytes() == louder
 
 
 def test_other_session_is_refused_unless_requested(tmp_path: Path, store: EpisodeWorkspaceStore) -> None:
@@ -455,6 +472,7 @@ def test_interrupted_unpacking_leaves_the_workspace_alone(
     tmp_path: Path, store: EpisodeWorkspaceStore, monkeypatch: pytest.MonkeyPatch, error: BaseException
 ) -> None:
     _ingested(store, "--recorder-zip", _export(tmp_path / "old.zip"))
+    old_dir = store.read_episode_yaml()["sources"]["recorder_dir"]
     before = _snapshot(store)
     source = _export(tmp_path / "new.zip", lambda manifest: manifest["tracks"][0].update(driftPpm=2.51))
     copied: list[IO[bytes]] = []
@@ -473,8 +491,8 @@ def test_interrupted_unpacking_leaves_the_workspace_alone(
     monkeypatch.undo()
     (store.layout.root / "recorder" / ".incoming-killed").mkdir()  # kill -9 leaves its directory behind
     _ingested(store, "--recorder-zip", source)
-    new_dir = Path(store.read_episode_yaml()["sources"]["recorder_dir"]).name
-    assert [path.name for path in (store.layout.root / "recorder").iterdir()] == [new_dir]
+    assert Path(store.read_episode_yaml()["sources"]["recorder_dir"]) != Path(old_dir)
+    assert not list((store.layout.root / "recorder").glob(".*"))
 
 
 @pytest.mark.parametrize("dry_run", [False, True])
@@ -530,7 +548,7 @@ def test_rf64_and_many_gaps(tmp_path: Path, store: EpisodeWorkspaceStore) -> Non
 
     episode = store.read_episode_yaml()
     assert [(track["track_id"], track["label"]) for track in episode["tracks"]] == [("track", "李")]
-    assert "about 15.000 s of silence inserted" in output
+    assert "the export inserted about 15.000 s of silence 0.002 s before this place" in output
     assert output.count("Gap: 李") == 10
     assert "李 has 2 more, see recording.md" in output
     notes = (store.layout.root / episode["sources"]["recorder_dir"] / "recording.md").read_text(encoding="utf-8")
@@ -549,18 +567,69 @@ def test_findings_tell_equal_labels_apart(tmp_path: Path, store: EpisodeWorkspac
     assert "Omitted silence: Ben (ben) from" in output
 
 
-def test_notes_point_to_settings_that_bypass_the_tracks(tmp_path: Path, store: EpisodeWorkspaceStore) -> None:
+def test_silence_of_a_reload_is_not_counted_for_a_gap_nearby(tmp_path: Path, store: EpisodeWorkspaceStore) -> None:
+    second = 48_000
+
+    def change(manifest: Manifest) -> None:
+        # The page was reloaded at 10 s. Two seconds of sound later, 40 ms are missing.
+        manifest["tracks"][1] |= {
+            "audioGaps": [
+                {"startFrame": 12 * second, "estimatedLossFrames": 1920, "filledFrames": 0, "exportFrame": 14 * second}
+            ],
+            "segments": [
+                {"startFrame": 0, "wallOffsetNanos": 0},
+                {"startFrame": 10 * second, "wallOffsetNanos": 2_000_000_000},
+            ],
+        }
+
+    output = _ingested(store, "--recorder-zip", _export(tmp_path / "session.zip", change))
+
+    assert (
+        "Ada Müller at 0:00:14.000: up to 0.040 s of sound missing, not filled with silence by the recorder; "
+        "the export inserted about 2.000 s of silence 2.000 s before this place, "
+        "for this gap or for another break such as a reloaded page"
+    ) in output
+
+
+@pytest.mark.parametrize("where", ["global", "episode", "single", "broken", "own"])
+def test_restart_is_only_recommended_if_it_uploads_the_tracks(
+    tmp_path: Path, store: EpisodeWorkspaceStore, monkeypatch: pytest.MonkeyPatch, where: str
+) -> None:
+    config = tmp_path / "config.yaml"
+    monkeypatch.setenv("PODCAST_PIPELINE_CONFIG", str(config))
+    old = {"tracks": [{"id": "old", "path": "old.wav"}]}
+    cases: dict[str, tuple[Manifest, Manifest, str]] = {
+        "global": (old, {}, f"auphonic.tracks in {config}"),
+        "episode": ({}, old, "auphonic.tracks in episode.yaml"),
+        "single": ({"mode": "single_track"}, {"input_file": "old.wav"}, f"auphonic.mode in {config}"),
+        "broken": ({}, {"input_file": "old.wav"}, "auphonic.input_file is set"),
+        "own": (old, {"tracks": None}, ""),
+    }
+    global_section, episode_section, setting = cases[where]
+    config.write_text(json.dumps({"auphonic": {"preset": "multi", **global_section}}), encoding="utf-8")
     with store.update_episode_yaml() as episode:
-        episode["auphonic"] = {"tracks": [{"id": "old", "path": "old.flac"}]}
+        episode["auphonic"] = episode_section
     atomic_write_text(
         store.layout.state_json,
         json.dumps({"schema_version": 1, "episode_id": "ep_001", "root_dir": ".", "auphonic_production_uuid": "abc"}),
     )
+    source = _export(tmp_path / "session.zip")
 
-    output = _ingested(store, "--recorder-zip", _export(tmp_path / "session.zip"))
+    preview = _ingested(store, "--recorder-zip", source, "--dry-run")
+    output = _ingested(store, "--recorder-zip", source)
 
-    assert "uses the list auphonic.tracks" in output
-    assert "podcast produce --restart" in output
+    assert "still has the previous tracks" in output
+    if where == "own":
+        assert "`podcast produce --restart` starts a new (paid) one with these." in output
+        payload = build_auphonic_payload(episode_yaml=store.read_episode_yaml(), workspace=store.layout.root)
+        assert [entry["id"] for entry in payload["multi_input_files"]] == ["ada_mueller", "ben", "ben_take_2"]
+        return
+    assert "--restart" not in output
+    assert "Do not restart it yet" in output
+    for text in (preview, output):
+        assert setting in text
+    if where != "broken":
+        assert f"not these tracks: {store.layout.root.resolve() / 'old.wav'}" in output
 
 
 @pytest.mark.parametrize(

@@ -39,6 +39,7 @@ from podcast_pipeline.pick_core import (
     custom_selection_format,
     load_candidates,
     load_workspace,
+    matches_transcript,
     normalize_custom_selection_text,
     read_current_selection,
     requested_asset_candidates,
@@ -50,6 +51,7 @@ from podcast_pipeline.pick_core import (
     validate_asset_id,
     write_selected_tags,
 )
+from podcast_pipeline.summary_inputs import current_transcript_sha256
 from podcast_pipeline.tag_assets import (
     TAG_ASSET_IDS,
     load_episode_tag_settings,
@@ -279,6 +281,7 @@ class _ServerContext:
                     )
                 )
 
+        transcript = current_transcript_sha256(self.store.layout)
         result: list[dict[str, object]] = []
         for snapshot in snapshots:
             asset_key = snapshot.asset_id
@@ -296,6 +299,7 @@ class _ServerContext:
                         "content_html": _candidate_preview_html(c.content),
                         "format": c.format.value,
                         "instruction": asset_refine_llm.refine_instruction(c),
+                        "current_transcript": matches_transcript(c, transcript),
                     }
                 )
 
@@ -713,6 +717,7 @@ class _PickWebHandler(BaseHTTPRequestHandler):
                     "content_html": preview,
                     "format": candidate.format.value,
                     "instruction": prepared.instruction,
+                    "current_transcript": None,  # A refined text records no transcript.
                 },
             },
         )

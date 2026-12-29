@@ -37,6 +37,7 @@ from podcast_pipeline.tag_parsing import itunes_keyword_delimiter_error, normali
 from podcast_pipeline.workspace_store import EpisodeWorkspaceLayout, EpisodeWorkspaceStore
 
 MANUAL_SELECTION_PROVENANCE_KIND = "manual_selection"
+TRANSCRIPT_KEY = "transcript_sha256"  # in the provenance metadata of generated candidates
 MAX_CATALOG_ENTRIES = 4096
 MAX_CATALOG_BYTES = 32 * 1024 * 1024
 _MAX_CANDIDATE_BYTES = 8 * 1024 * 1024
@@ -308,6 +309,25 @@ def write_selected_tags(
         return update_workspace_assets(current, assets_by_id)
 
     return store.update_state(update, default=workspace_state), None
+
+
+def matches_transcript(candidate: Candidate, transcript_sha256: str | None) -> bool | None:
+    """Whether ``candidate`` was generated from this transcript; None if its origin or the transcript is unknown."""
+    recorded = next(
+        (ref.metadata[TRANSCRIPT_KEY] for ref in candidate.provenance if TRANSCRIPT_KEY in ref.metadata), None
+    )
+    if recorded is None or transcript_sha256 is None:
+        return None
+    return bool(recorded == transcript_sha256)
+
+
+def suggested_candidate(candidates: Sequence[Candidate], transcript_sha256: str | None) -> Candidate | None:
+    """The first candidate of this transcript, else the first of unknown origin; never one of another transcript."""
+    for wanted in (True, None):
+        for candidate in candidates:
+            if matches_transcript(candidate, transcript_sha256) is wanted:
+                return candidate
+    return None
 
 
 def find_candidate_by_id(candidates: list[Candidate], candidate_id: UUID) -> Candidate | None:

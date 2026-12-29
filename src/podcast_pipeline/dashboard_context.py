@@ -22,6 +22,7 @@ from podcast_pipeline.dashboard_api_models import (
     TagPoolEntryOut,
 )
 from podcast_pipeline.domain.models import Candidate, EpisodeWorkspace, TextFormat
+from podcast_pipeline.draft_checkpoint import has_interrupted_draft
 from podcast_pipeline.markdown_html import markdown_to_deterministic_html
 from podcast_pipeline.pick_core import (
     MANUAL_SELECTION_PROVENANCE_KIND,
@@ -33,17 +34,19 @@ from podcast_pipeline.pick_core import (
     find_candidate_by_id,
     load_candidates,
     load_workspace,
+    matches_transcript,
     read_current_selection,
     requested_asset_candidates,
     requested_candidate,
     save_candidate_selection,
     save_requested_custom_text,
+    suggested_candidate,
     tag_pool_json,
     update_workspace_assets,
     validate_asset_id,
     write_selected_tags,
 )
-from podcast_pipeline.summary_inputs import is_summary_outdated
+from podcast_pipeline.summary_inputs import current_transcript_sha256, is_summary_outdated
 from podcast_pipeline.tag_assets import (
     TAG_ASSET_IDS,
     load_episode_tag_settings,
@@ -239,6 +242,8 @@ class DashboardContext:
 
         transcript_ok = (layout.transcript_dir / "transcript.txt").exists()
         summary_ok = layout.episode_summary_json_path().exists()
+        summary_outdated = summary_ok and is_summary_outdated(layout)
+        transcript = current_transcript_sha256(layout)
         candidate_count = sum(len(v) for v in candidates.values())
         candidate_assets = len(candidates)
         selected_ids = {
@@ -270,8 +275,11 @@ class DashboardContext:
                 transcript=transcript_ok,
                 chunks=chunk_count,
                 summary=summary_ok,
-                summary_outdated=summary_ok and is_summary_outdated(layout),
+                summary_outdated=summary_outdated,
                 candidates=candidate_count,
+                candidates_outdated=bool(candidates)
+                and (summary_outdated or any(suggested_candidate(c, transcript) is None for c in candidates.values())),
+                draft_unfinished=has_interrupted_draft(layout.root),
                 candidate_assets=candidate_assets,
                 selected=selected_count,
                 total_assets=len(asset_ids),
@@ -323,6 +331,7 @@ class DashboardContext:
         candidates = self._pickable_assets(self._ensure_candidates(), ws)
         assets_by_id = {asset.asset_id: asset for asset in ws.assets}
         tag_settings, hosts = load_episode_tag_settings(self.workspace)
+        transcript = current_transcript_sha256(self.layout)
 
         result: list[AssetOut] = []
         for asset_key in sorted(candidates):
@@ -345,6 +354,7 @@ class DashboardContext:
                     content_html=markdown_to_deterministic_html(c.content),
                     format=c.format.value,
                     instruction=refine_instruction(c),
+                    current_transcript=matches_transcript(c, transcript),
                 )
                 if _is_tag_asset(asset_key):
                     candidate_data = candidate_data.model_copy(update={"tags": parse_tag_list(c.content)})
