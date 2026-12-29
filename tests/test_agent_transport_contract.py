@@ -23,6 +23,27 @@ def test_early_stdin_close_refuses_success() -> None:
         run("import os; os.close(0); print('{\"done\": true}')", "x" * 1_000_000)
 
 
+def test_agent_that_fails_before_reading_a_large_prompt_reports_its_exit_code() -> None:
+    config = AgentCliConfig(role="drafter", command=sys.executable, args=("-c", "raise SystemExit(2)"))
+    with pytest.raises(cli_process.AgentRunnerError, match="Drafter CLI failed with exit code 2"):
+        agent_runners.run_agent_cli(
+            config=config, prompt_text="x" * 200_000, cwd=None, timeout_seconds=10, label="Drafter"
+        )
+
+
+def test_agent_that_refuses_the_prompt_and_keeps_running_is_stopped(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(cli_process, "CLI_TERMINATE_SECONDS", 0.3)
+    started = time.monotonic()
+    with pytest.raises(cli_process.AgentRunnerError, match="stdin delivery failed"):
+        cli_process.run_cli_process(
+            [sys.executable, "-c", "import os, time; os.close(0); time.sleep(30)"],
+            input="x" * 1_000_000,
+            cwd=None,
+            timeout=20,
+        )
+    assert time.monotonic() - started < 10
+
+
 def test_surrogate_input_never_launches(monkeypatch: pytest.MonkeyPatch) -> None:
     def forbidden(*args: Any, **kwargs: Any) -> None:
         pytest.fail("must admit encoding before launch")

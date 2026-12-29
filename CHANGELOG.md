@@ -11,6 +11,9 @@
 - Auphonic gets the whole `summary_short`, joined into one line like the search description in the CMS. It got only
   the first line.
 
+- When an agent fails before it has read a prompt of more than about 64 KB, the message names its exit code. It said
+  "CLI stdin delivery failed".
+
 - The dashboard stays usable while many texts are generated at once. With six jobs running, every click waited
   until one of them had ended.
 

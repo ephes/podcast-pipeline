@@ -20,6 +20,10 @@ class AgentRunnerError(RuntimeError):
     pass
 
 
+class _StdinDeliveryError(AgentRunnerError):
+    """The command did not read its whole input. Its exit code, if it failed, says more."""
+
+
 CLI_STDOUT_LIMIT = 8 * 1024 * 1024
 CLI_STDERR_LIMIT = 1024 * 1024
 CLI_INPUT_LIMIT = 1024 * 1024
@@ -202,7 +206,7 @@ def _feed_cli_pipe(pipe: BinaryIO, data: bytes, failures: list[BaseException], d
                 raise OSError("stdin write made no progress")
             remaining = remaining[written:]
     except BaseException:
-        failures.append(AgentRunnerError("CLI stdin delivery failed"))
+        failures.append(_StdinDeliveryError("CLI stdin delivery failed"))
     finally:
         try:
             pipe.close()
@@ -222,6 +226,16 @@ def _observe_cli_exit(pid: int, *, block: bool = False) -> Any:
     return waitid(os.P_PID, pid, flags)
 
 
+def _undelivered_input(failures: list[BaseException]) -> _StdinDeliveryError | None:
+    """Return the failure to deliver stdin, if any. Every other failure is raised at once."""
+    undelivered = None
+    for failure in list(failures):
+        if not isinstance(failure, _StdinDeliveryError):
+            raise failure
+        undelivered = failure
+    return undelivered
+
+
 def _wait_for_cli(
     process: subprocess.Popen[bytes],
     failures: list[BaseException],
@@ -230,17 +244,23 @@ def _wait_for_cli(
     timeout: float,
     deadline: float,
 ) -> None:
+    undelivered_until: float | None = None
     while True:
-        if failures:
-            raise failures[0]
+        undelivered = _undelivered_input(failures)
+        if undelivered is not None:
+            # Usually the command is just exiting with an error, for example over a wrong option.
+            undelivered_until = undelivered_until or time.monotonic() + CLI_TERMINATE_SECONDS
+            if time.monotonic() >= undelivered_until:
+                raise undelivered
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             raise subprocess.TimeoutExpired(command, timeout)
         # WNOWAIT reserves the leader identity until the entire group is retired.
         exited = _observe_cli_exit(process.pid)
         if exited is not None and all(event.is_set() for event in done):
-            if failures:
-                raise failures[0]
+            undelivered = _undelivered_input(failures)
+            if undelivered is not None and exited.si_status == 0:
+                raise undelivered
             return
         _check_not_stopped()
         time.sleep(min(0.01, remaining))
