@@ -48,7 +48,7 @@ Errors found on the way are fixed in separate commits with their own test.
 - **Download and publication in `auphonic_api`** (about 220 lines), host linking in `cms_draft` and text
   normalisation in `rss_examples`. Each already has one home and one caller. Moving them to files of
   their own would shorten the modules without removing a rule or a dependency.
-- The dashboard timeout, the "Generate Candidates Only" button and a review replacing custom text.
+- The "Generate Candidates Only" button and a review replacing custom text.
   These are open product decisions.
 
 ## Next
