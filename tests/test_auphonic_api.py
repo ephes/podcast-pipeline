@@ -1044,6 +1044,37 @@ def test_run_produce_resumes_a_stored_multitrack_production(
     assert fake.started == ["prod-1"]
 
 
+@pytest.mark.parametrize("update", [False, True])
+def test_run_produce_survives_an_outage_when_it_follows_a_stored_production(
+    tmp_path: Path,
+    fake_api: Callable[[list[tuple[int, str]]], _FakeAuphonic],
+    monkeypatch: pytest.MonkeyPatch,
+    update: bool,
+) -> None:
+    fake = fake_api([(3, "Done")])
+    workspace = _workspace(tmp_path)
+    produce.run_produce(workspace=workspace, dry_run=False)
+    _poll_clock(monkeypatch)
+    reads = 0
+
+    def outage(request: httpx.Request) -> httpx.Response | None:
+        nonlocal reads
+        if request.method != "GET" or not request.url.path.startswith("/api/production/"):
+            return None
+        reads += 1
+        if reads >= auphonic_api.MAX_POLL_FAILURES:
+            return None
+        assert request.extensions["timeout"]["read"] == 30
+        return httpx.Response(503)
+
+    monkeypatch.setattr(fake, "_handle_fixed", outage)
+    if update:
+        fake.script = [(4, "Audio Processing"), (3, "Done")]
+    produce.run_produce(workspace=workspace, dry_run=False, update=update)
+    assert fake.created == ["prod-1"]
+    assert fake.started == ["prod-1"] * (2 if update else 1)
+
+
 @pytest.mark.parametrize("duplicate", ["root", "production"])
 def test_run_produce_refuses_duplicate_control_members(
     tmp_path: Path,

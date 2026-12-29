@@ -437,10 +437,11 @@ class AuphonicClient:
 
     async def _fetch_with_deadline(self, url: str, seconds: float) -> dict[str, Any]:
         assert self._transport is None or isinstance(self._transport, httpx.AsyncBaseTransport)
+        limit = min(self._timeout_seconds, seconds, _POLL_REQUEST_TIMEOUT_SECONDS)
         try:
-            async with asyncio.timeout(seconds):
+            async with asyncio.timeout(limit):
                 async with httpx.AsyncClient(
-                    timeout=min(self._timeout_seconds, seconds, _POLL_REQUEST_TIMEOUT_SECONDS),
+                    timeout=limit,
                     follow_redirects=True,
                     transport=self._transport,
                     event_hooks={"request": [self._authorize_async]},
@@ -448,6 +449,8 @@ class AuphonicClient:
                     status_code, body = await _send_control_async(client, url, max_bytes=self._control_max_bytes)
                     return _check_response(status_code, body)
         except TimeoutError as exc:
+            if limit < seconds:
+                raise AuphonicUnavailableError(f"Auphonic did not answer within {limit:g} seconds.") from exc
             raise AuphonicApiError("Auphonic production polling timed out.") from exc
         except httpx.RequestError as exc:
             raise AuphonicUnavailableError(f"Auphonic API request failed: {exc}") from exc
@@ -517,6 +520,12 @@ class AuphonicClient:
             if status != "running":
                 raise AuphonicProductionFailedError(_terminal_message(uuid, status, production))
             time.sleep(min(poll_interval, _poll_remaining(uuid, deadline, timeout_seconds)))
+
+    def fetch_stored_production(
+        self, uuid: str, *, poll_interval: float, timeout_seconds: float
+    ) -> AuphonicProduction:
+        """Fetch the status once, surviving the same outages as :meth:`wait_for_production`."""
+        return self._poll_production(uuid, poll_interval, time.monotonic() + timeout_seconds, timeout_seconds)
 
     def _poll_production(
         self, uuid: str, poll_interval: float, deadline: float, timeout_seconds: float

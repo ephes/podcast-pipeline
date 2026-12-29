@@ -342,6 +342,9 @@ class _FakeAuphonicClient:
     def fetch_production(self, uuid: str) -> _FakeProduction:
         return _FakeProduction(uuid)
 
+    def fetch_stored_production(self, uuid: str, **_kwargs: object) -> _FakeProduction:
+        return _FakeProduction(uuid)
+
     def wait_for_production(self, uuid: str, **_kwargs: object) -> _FakeProduction:
         _FakeAuphonicClient.waited.append(uuid)
         return _FakeProduction(uuid)

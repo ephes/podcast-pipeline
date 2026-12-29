@@ -327,7 +327,8 @@ outcome in Wagtail before retrying a write whose response was refused.
 directly on a running event loop raises `CmsApiError` before starting transport work.
 
 Auphonic polling requires finite positive `poll_interval` and `timeout_seconds` values.
-One monotonic deadline covers fetches, sleeps and start/rerun grace periods. Fetch timeouts
+One monotonic deadline covers fetches, sleeps and start/rerun grace periods. Each fetch, including the whole
+response body, may take 30 seconds and is then retried like an outage. Fetch timeouts
 and the final sleep are capped by the remaining budget; the configured per-request timeout is never increased; late terminal responses are rejected.
 
 Injected Auphonic test transports must support both synchronous and asynchronous requests

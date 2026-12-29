@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `podcast produce` also retries the first status request for a stored Auphonic production. A single HTTP 503 ended the
+  run. A status answer that takes longer than 30 seconds in total is requested again; before, a slow one could
+  hold up the run for as long as the production was allowed to take.
+
 - The README has a "Getting started" section: installation, a first try without any account, and what each step needs.
   The tutorial uses one episode throughout, and its commands can be pasted into zsh, the default shell of macOS. There,
   the comments after the commands caused errors, and one command made `episode.yaml` invalid.

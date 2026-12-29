@@ -189,3 +189,24 @@ def test_cms_response_budget_does_not_limit_upload_phase(monkeypatch: pytest.Mon
         transport=httpx.MockTransport(handler),
     ) as client:
         assert client.create_episode({}) == {"id": 1, "latest_revision_id": 9}
+
+
+class DrippingStream(httpx.AsyncByteStream):
+    """Every part arrives well within the read timeout; the whole answer takes longer than one request may."""
+
+    async def __aiter__(self) -> AsyncIterator[bytes]:
+        while True:
+            await asyncio.sleep(0.01)
+            yield b" "
+
+
+def test_slow_poll_answer_is_asked_again(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(auphonic_api, "time", Clock())
+    monkeypatch.setattr(auphonic_api, "_POLL_REQUEST_TIMEOUT_SECONDS", 0.1)
+    done = httpx.ByteStream(json.dumps({"data": {"uuid": "u1", "status": 3}}).encode())
+    answers = iter([DrippingStream(), done])
+    transport = httpx.MockTransport(lambda _r: httpx.Response(200, stream=next(answers)))
+    with auphonic_api.AuphonicClient(
+        auphonic_api.AuphonicCredentials("https://api.test", api_key="fictional"), transport=transport
+    ) as client:
+        assert client.wait_for_production("u1", poll_interval=1, timeout_seconds=5).status == 3

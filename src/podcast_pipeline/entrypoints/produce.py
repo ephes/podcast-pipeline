@@ -36,6 +36,8 @@ from podcast_pipeline.domain.models import AuphonicProductionRecord, EpisodeWork
 from podcast_pipeline.workspace_store import EpisodeWorkspaceStore, WorkspaceStoreError, exclusive_lock
 
 RESTART_REASON = "replaced by `podcast produce --restart`"
+_POLL_INTERVAL_SECONDS = 15.0
+_POLL_TIMEOUT_SECONDS = 60 * 60.0
 
 
 def run_produce(
@@ -120,8 +122,8 @@ def _produce(
     try:
         production = client.wait_for_production(
             production_uuid,
-            poll_interval=15.0,
-            timeout_seconds=60 * 60,
+            poll_interval=_POLL_INTERVAL_SECONDS,
+            timeout_seconds=_POLL_TIMEOUT_SECONDS,
             not_started_grace_seconds=not_started_grace,
             rerun_grace_seconds=rerun_grace,
         )
@@ -207,7 +209,9 @@ def _fetch_stored(
     production_uuid: str,
 ) -> AuphonicProduction:
     try:
-        return client.fetch_production(production_uuid)
+        return client.fetch_stored_production(
+            production_uuid, poll_interval=_POLL_INTERVAL_SECONDS, timeout_seconds=_POLL_TIMEOUT_SECONDS
+        )
     except AuphonicNotFoundError as exc:
         raise _missing_production(store, workspace_state, production_uuid) from exc
 
