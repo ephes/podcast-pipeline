@@ -644,10 +644,6 @@ def _validate_parent_binding(client: DjangoCastClient, state: CmsDraftState, par
     )
 
 
-def _optional_text(value: object) -> str | None:
-    return value if isinstance(value, str) and value else None
-
-
 class CmsDraftInProgressError(CmsApiError):
     """Another ``cms-draft`` or ``cms-publish`` run holds the workspace's CMS lock."""
 
