@@ -43,6 +43,7 @@ from podcast_pipeline.pick_core import (
     validate_asset_id,
     write_selected_tags,
 )
+from podcast_pipeline.summary_inputs import is_summary_outdated
 from podcast_pipeline.tag_assets import (
     TAG_ASSET_IDS,
     load_episode_tag_settings,
@@ -269,6 +270,7 @@ class DashboardContext:
                 transcript=transcript_ok,
                 chunks=chunk_count,
                 summary=summary_ok,
+                summary_outdated=summary_ok and is_summary_outdated(layout),
                 candidates=candidate_count,
                 candidate_assets=candidate_assets,
                 selected=selected_count,

@@ -15,7 +15,6 @@ from podcast_pipeline.markdown_html import markdown_to_deterministic_html
 from podcast_pipeline.transcript_chunker import CHUNK_MANIFEST_MAX_BYTES
 from podcast_pipeline.workspace_store import EpisodeWorkspaceLayout, atomic_write_text, preserve_files
 
-_SUMMARY_MARKER_BYTES = 4096
 _SUMMARY_MARKDOWN_BYTES = 32 * 1024 * 1024
 _SUMMARY_HTML_BYTES = 64 * 1024 * 1024
 
@@ -120,7 +119,7 @@ def load_complete_episode_summary(
         digest_file = sha256_regular_file
     try:
         marker = load_control_json(
-            read_bytes(layout.episode_summary_dir / "complete.json", max_bytes=_SUMMARY_MARKER_BYTES)
+            read_bytes(layout.episode_summary_dir / "complete.json", max_bytes=summary_inputs.SUMMARY_MARKER_BYTES)
         )
         if not isinstance(marker, dict) or type(marker.get("version")) is not int or marker["version"] != 1:
             return None

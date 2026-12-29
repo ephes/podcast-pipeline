@@ -51,6 +51,7 @@ class StatusStagesOut(_DashboardApiModel):
     transcript: bool
     chunks: int | None
     summary: bool
+    summary_outdated: bool
     candidates: int
     candidate_assets: int
     selected: int

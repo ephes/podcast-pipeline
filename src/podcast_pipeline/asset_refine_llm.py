@@ -221,7 +221,7 @@ def _episode_summary_markdown(workspace: Path) -> str | None:
     except FileNotFoundError:
         return None
     except EpisodeSummaryInputError as exc:
-        _echo_progress(f"  Refinement omitted the optional episode summary. {exc}. Rebuild the summary.")
+        _echo_progress(f"  Refinement omitted the optional episode summary. {exc}.")
         return None
 
 

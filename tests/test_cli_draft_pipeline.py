@@ -470,11 +470,13 @@ class _CountingDrafter:
         self.fake = _FakeRunner()
         self.steps: list[str] = []
         self.fail_at = ""
+        self.count = 1
 
     def run(self, prompt: str) -> dict[str, Any]:
         response = self.fake.run(prompt)
         if "candidates" in response:
             step = str(response["candidates"][0]["asset_id"])
+            response["candidates"] *= self.count
         elif "bullets" in response:
             step = "chunk " + prompt.split("Chunk id: ", 1)[1].split("\n", 1)[0]
         else:
@@ -624,6 +626,78 @@ def test_resume_with_the_same_transcript_keeps_the_summary(
     assert drafter.take_steps() == expected
     assert (summary.read_bytes() == before) == (change in ("none", "copy"))
     assert (workspace / "transcript" / "transcript.txt").read_text() == transcript.read_text()
+
+
+def _draft_steps(workspace: Path) -> list[str]:
+    result = CliRunner().invoke(app, ["status", "--workspace", str(workspace)])
+    assert result.exit_code == 0, result.output
+    steps = result.stdout.split("Next steps:\n")[1].splitlines()
+    return [step for step in steps if "podcast draft" in step]
+
+
+@pytest.mark.parametrize("fail_at", ["episode", _ASSETS[0], _ASSETS[-1]])
+def test_status_continues_an_interrupted_draft(tmp_path: Path, drafter: _CountingDrafter, fail_at: str) -> None:
+    workspace = tmp_path / "workspace"
+    transcript = _write_long_transcript(tmp_path / "transcript.txt")
+    drafter.fail_at = fail_at
+    drafter.count = 2
+    assert _draft(workspace, "--transcript", str(transcript), "--candidates", "2")[0] == 1
+    drafter.take_steps()
+
+    # The count only matters, and is only known, once the first text has its candidates.
+    count = " --candidates 2" if fail_at == _ASSETS[-1] else ""
+    (step,) = _draft_steps(workspace)
+    assert f"`podcast draft --workspace {workspace}{count} --resume`" in step
+    assert "start over" in step
+
+    drafter.fail_at = ""
+    code, output = _draft(workspace, "--candidates", "2", "--resume")
+    assert code == 0, output
+    assert drafter.take_steps() == (["episode"] if fail_at == "episode" else []) + (
+        [fail_at] if fail_at == _ASSETS[-1] else _ASSETS
+    )
+    assert _draft_steps(workspace) == []
+
+
+def test_status_finishes_an_interrupted_draft_before_old_candidates_are_picked(
+    tmp_path: Path, drafter: _CountingDrafter
+) -> None:
+    workspace = tmp_path / "workspace"
+    transcript = _write_long_transcript(tmp_path / "transcript.txt")
+    assert _draft(workspace, "--transcript", str(transcript))[0] == 0
+    drafter.fail_at = _ASSETS[-1]
+    _write_long_transcript(transcript, last="Ein anderes Ende.")
+    assert _draft(workspace, "--transcript", str(transcript))[0] == 1
+
+    # The summary is current again, but every candidate still belongs to the first transcript.
+    result = CliRunner().invoke(app, ["status", "--workspace", str(workspace)])
+    assert "summaries/episode: ok" in result.stdout
+    steps = result.stdout.split("Next steps:\n")[1].splitlines()
+    assert "--resume" in steps[0]
+    assert not any("podcast pick" in step or "podcast review" in step for step in steps)
+
+
+def test_status_survives_an_unusable_draft_checkpoint(tmp_path: Path, drafter: _CountingDrafter) -> None:
+    workspace = tmp_path / "workspace"
+    drafter.fail_at = _ASSETS[-1]
+    _draft(workspace, "--transcript", str(_write_long_transcript(tmp_path / "transcript.txt")))
+    saved = workspace / ".draft-candidates" / f"{_ASSETS[0]}.json"
+    for content in ("{", "[]", '{"candidates": 3}'):
+        saved.write_text(content)
+        (step,) = _draft_steps(workspace)
+        assert f"`podcast draft --workspace {workspace} --resume`" in step
+
+
+def test_draft_points_out_selected_texts(tmp_path: Path, drafter: _CountingDrafter) -> None:
+    workspace = tmp_path / "workspace"
+    code, output = _draft(workspace, "--transcript", str(_write_long_transcript(tmp_path / "transcript.txt")))
+    assert code == 0 and "podcast pick" not in output
+    selected = workspace / "copy" / "selected" / "description.md"
+    selected.parent.mkdir(parents=True, exist_ok=True)
+    selected.write_text("My own text\n")
+    code, output = _draft(workspace)
+    assert code == 0 and "podcast pick" in output
+    assert selected.read_text() == "My own text\n"
 
 
 class _Dashboard:

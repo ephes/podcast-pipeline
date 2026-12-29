@@ -114,11 +114,17 @@ Without an import, a live draft reads the configured chapters, falls back to the
 if the configured file is missing, and can proceed without chapters if both are absent.
 
 
-Draft chunk manifests bind the canonical transcript bytes, so changing those bytes invalidates reuse of
+Draft chunk manifests bind the canonical transcript bytes, so changing those bytes, also by hand, invalidates reuse of
 chunks and their episode summary. The next draft rebuilds them; identical transcription output keeps the
 completed caches. Failed publication preserves the old canonical source and its usable caches. These
 recoveries cover handled errors, not process death between multiple file replacements; see
 `../explanation/text-pipeline.md` for completion validation and retained backup limits.
+
+After a change of the transcript, `podcast status` calls the summary `outdated` and marks the candidates as coming from
+an earlier transcript until the next draft; the dashboard marks both, too. **Generate More** and
+`podcast draft-candidates` stop and ask for a draft; reviews and **Refine** work without the old summary. Nothing is
+deleted: old candidates and your selected texts stay, so check the selection after the draft. Summaries without a
+recorded transcript digest, such as those from old versions, stay usable.
 
 ### Selection commit failures
 

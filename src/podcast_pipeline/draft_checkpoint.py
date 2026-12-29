@@ -144,6 +144,11 @@ def has_interrupted_draft(workspace: Path) -> bool:
     return (workspace / _DIRECTORY / _MARKER).is_file()
 
 
+def first_candidates_path(workspace: Path) -> Path:
+    """The candidate set a draft saves first; its size is the candidate count of the latest attempt."""
+    return workspace / _DIRECTORY / f"{next(iter(AssetKind)).value}.json"
+
+
 def drafter_config(drafter: AgentCliConfig) -> str:
     """The settings that shape the model output; a longer timeout on retry keeps completed work."""
     return json.dumps([drafter.command, list(drafter.args), drafter.kind])

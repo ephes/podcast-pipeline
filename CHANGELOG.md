@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Texts from an earlier transcript no longer count as current. After a new transcription, `podcast status` and the
+  dashboard still called the old summary and candidates ready, and "Generate More" wrote about the previous recording.
+  Now the status marks them and asks for a new draft, and "Generate More" stops until then. Reviews and "Refine" leave
+  out the old summary. Your selected texts stay as they are, and the draft reminds you to check them.
+
+- After a stopped draft, `podcast status` suggests `podcast draft --resume` with the same number of candidates. The
+  command it showed before threw the finished parts away.
+
 - `podcast produce` also retries the first status request for a stored Auphonic production. A single HTTP 503 ended the
   run. A status answer that takes longer than 30 seconds in total is requested again; before, a slow one could
   hold up the run for as long as the production was allowed to take.

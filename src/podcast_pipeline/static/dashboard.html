@@ -616,8 +616,16 @@ function renderStatus() {
       stages.chunks === null ? "Count incomplete" : stages.chunks > 0 ? `${stages.chunks} chunks` : "None",
       stages.chunks === null ? "partial" : stages.chunks > 0 ? "ok" : "missing"
     ),
-    statusCard("Summary", stages.summary ? "Ready" : "Missing", stages.summary ? "ok" : "missing"),
-    statusCard("Candidates", stages.candidates > 0 ? `${stages.candidates} total` : "None", stages.candidates > 0 ? "ok" : "missing"),
+    statusCard(
+      "Summary",
+      stages.summary_outdated ? "Outdated: run the draft again" : stages.summary ? "Ready" : "Missing",
+      stages.summary_outdated ? "partial" : stages.summary ? "ok" : "missing"
+    ),
+    statusCard(
+      "Candidates",
+      stages.candidates > 0 ? `${stages.candidates} total${stages.summary_outdated ? " (earlier transcript)" : ""}` : "None",
+      stages.candidates > 0 ? (stages.summary_outdated ? "partial" : "ok") : "missing"
+    ),
     statusCard(
       "Selected",
       `${stages.selected}/${stages.total_assets}`,

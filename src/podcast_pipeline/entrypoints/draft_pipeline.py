@@ -117,6 +117,17 @@ def _ingest_transcript(*, store: EpisodeWorkspaceStore, transcript: Path, config
         episode_yaml["inputs"] = inputs
 
 
+def _report_draft(store: EpisodeWorkspaceStore, written: int) -> None:
+    typer.echo(f"Workspace: {store.layout.root}")
+    typer.echo(f"Wrote candidates: {written}")
+    typer.echo(f"Episode summary: {store.layout.episode_summary_markdown_path()}")
+    selected = store.layout.copy_selected_dir
+    if selected.is_dir() and any(selected.iterdir()):
+        typer.echo(
+            "The selected texts are unchanged. Compare them with the new candidates in `podcast pick`.", err=True
+        )
+
+
 def run_llm_pipeline(
     *,
     store: EpisodeWorkspaceStore,
@@ -215,9 +226,7 @@ def run_llm_pipeline(
                 store.write_candidate(candidate, immutable=True)
                 written += 1
 
-    typer.echo(f"Workspace: {workspace}")
-    typer.echo(f"Wrote candidates: {written}")
-    typer.echo(f"Episode summary: {store.layout.episode_summary_markdown_path()}")
+    _report_draft(store, written)
 
 
 def run_draft_pipeline(

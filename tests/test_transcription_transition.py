@@ -1,4 +1,5 @@
 import hashlib
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -7,10 +8,16 @@ from typer.testing import CliRunner
 
 import podcast_pipeline.entrypoints.transcribe as module
 from podcast_pipeline import workspace_store
+from podcast_pipeline.asset_candidates_llm import generate_single_asset_candidates_llm
+from podcast_pipeline.asset_refine_llm import RefineRequest, refine_asset_text
+from podcast_pipeline.dashboard_context import DashboardContext
 from podcast_pipeline.domain.intermediate_formats import EpisodeSummary
+from podcast_pipeline.domain.models import TextFormat
 from podcast_pipeline.entrypoints.cli import app
 from podcast_pipeline.entrypoints.draft_pipeline import run_llm_pipeline
+from podcast_pipeline.episode_inputs import load_episode_context_from_workspace
 from podcast_pipeline.summary_artifacts import write_episode_summary_artifacts
+from podcast_pipeline.summary_inputs import load_workspace_episode_summary
 from podcast_pipeline.transcript_chunker import ChunkerConfig, write_transcript_chunks
 from podcast_pipeline.workspace_store import EpisodeWorkspaceStore, WorkspaceStoreError
 from tests.test_draft_pipeline import _FakeRunner
@@ -337,3 +344,107 @@ def test_unconfirmable_selection_refuses_publication_with_a_conflict(
     )
     assert message in result.output
     assert {p: p.read_bytes() for p in previous} == previous
+
+
+def _status(store: EpisodeWorkspaceStore) -> str:
+    result = CliRunner().invoke(app, ["status", "--workspace", str(store.layout.root)])
+    assert result.exit_code == 0, result.output
+    return result.stdout
+
+
+def _refine(store: EpisodeWorkspaceStore, fake: _FakeRunner) -> None:
+    request = RefineRequest(asset_id="description", instruction="shorter", source_text="My own text")
+    refine_asset_text(workspace=store.layout.root, request=request, runner=fake)
+
+
+@pytest.mark.parametrize("interrupted", [False, True])
+def test_texts_of_an_earlier_transcript_are_not_treated_as_current(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, interrupted: bool
+) -> None:
+    import podcast_pipeline.drafter_runner as runner_module
+
+    store, output = _setup(tmp_path, monkeypatch)
+    fake = _FakeRunner()
+    monkeypatch.setattr(runner_module, "DrafterCliRunner", lambda **kwargs: fake)
+    _cache(store)
+    draft = partial(
+        run_llm_pipeline, store=store, candidates_per_asset=1, chunker_config=ChunkerConfig(), timeout_seconds=None
+    )
+    draft()
+    assert "summaries/episode: ok" in _status(store)
+    assert "summary A" in (load_episode_context_from_workspace(store.layout) or "")
+    own_text = store.layout.selected_text_path("description", TextFormat.markdown)
+    own_text.parent.mkdir(parents=True, exist_ok=True)
+    own_text.write_text("My own text")
+
+    output[:] = ["source B", None]
+    _run(store, module.TranscriptionMode.final)
+    if interrupted:
+        # A draft that stopped early has already replaced the chunks, but not the summary.
+        write_transcript_chunks(
+            layout=store.layout, transcript_path=store.layout.transcript_path, config=ChunkerConfig()
+        )
+
+    status = _status(store)
+    assert "summaries/episode: outdated" in status
+    assert "copy/candidates: ok (from an earlier transcript)" in status
+    steps = status.split("Next steps:\n")[1].splitlines()
+    assert steps[0].startswith(f"Run `podcast draft --workspace {tmp_path}")
+    assert "podcast pick" in steps[0]
+    assert not any("podcast review" in step or step.startswith("Run `podcast pick") for step in steps)
+    assert DashboardContext(workspace=tmp_path).get_status_json()["stages"]["summary_outdated"]
+
+    context = load_episode_context_from_workspace(store.layout)
+    assert context is not None and "source B" in context and "summary A" not in context
+    fake.prompts.clear()
+    with pytest.raises(RuntimeError, match="earlier transcript.*podcast draft"):
+        generate_single_asset_candidates_llm(workspace=tmp_path, asset_id="description")
+    assert fake.prompts == []
+    result = CliRunner().invoke(app, ["draft-candidates", "--workspace", str(tmp_path)])
+    assert result.exit_code == 2 and "earlier transcript" in result.output
+
+    # The next draft renews everything and leaves the producer's text alone.
+    draft()
+    status = _status(store)
+    assert "summaries/episode: ok" in status and "earlier transcript" not in status
+    assert own_text.read_text() == "My own text"
+    assert generate_single_asset_candidates_llm(workspace=tmp_path, asset_id="description", candidates_per_asset=1)
+
+
+def test_refining_leaves_out_the_summary_of_an_earlier_transcript(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    store, output = _setup(tmp_path, monkeypatch)
+    _cache(store)
+    fake = _FakeRunner()
+    _refine(store, fake)
+    assert "summary A" in fake.prompts[-1]
+    output[:] = ["source B", None]
+    _run(store)
+    _refine(store, fake)
+    assert "My own text" in fake.prompts[-1] and "summary A" not in fake.prompts[-1]
+    assert "earlier transcript" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("missing", ["manifest", "transcript", "digest"])
+def test_a_summary_of_unknown_origin_stays_usable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, missing: str
+) -> None:
+    store, output = _setup(tmp_path, monkeypatch)
+    _cache(store)
+    output[:] = ["source B", None]
+    if missing == "digest":
+        # Summaries written without chunks record no chunk digest.
+        (store.layout.transcript_chunks_dir / "complete.json").unlink()
+        write_episode_summary_artifacts(
+            layout=store.layout, episode_summary=EpisodeSummary(summary_markdown="summary A")
+        )
+        _run(store)
+        write_transcript_chunks(
+            layout=store.layout, transcript_path=store.layout.transcript_path, config=ChunkerConfig()
+        )
+    else:
+        _run(store)
+        path = store.layout.transcript_path
+        (path if missing == "transcript" else store.layout.transcript_chunks_dir / "complete.json").unlink()
+    assert load_workspace_episode_summary(store.layout).summary_markdown == "summary A"

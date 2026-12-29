@@ -27,6 +27,7 @@ from podcast_pipeline.domain.models import (
     ReviewIssue,
     TextFormat,
 )
+from podcast_pipeline.draft_checkpoint import first_candidates_path, has_interrupted_draft
 from podcast_pipeline.file_inputs import FileByteLimitExceeded, read_workspace_bytes
 from podcast_pipeline.pick_core import (
     custom_selection_format,
@@ -37,6 +38,7 @@ from podcast_pipeline.pick_core import (
 from podcast_pipeline.review_loop_engine import LoopOutcome, parse_loop_protocol_state
 from podcast_pipeline.review_loop_engine import LoopProtocolState as _ProtocolState
 from podcast_pipeline.summary_artifacts import load_complete_episode_summary
+from podcast_pipeline.summary_inputs import is_summary_outdated
 from podcast_pipeline.tag_assets import TAG_ASSET_IDS
 from podcast_pipeline.terminal_text import terminal_text
 from podcast_pipeline.workspace_store import EpisodeWorkspaceLayout, WorkspaceStoreError, parse_yaml_mapping
@@ -44,6 +46,7 @@ from podcast_pipeline.workspace_store import EpisodeWorkspaceLayout, WorkspaceSt
 MAX_STATUS_FILE_BYTES = 8 * 1024 * 1024
 MAX_STATUS_TOTAL_BYTES = 32 * 1024 * 1024
 MAX_STATUS_ENTRIES = 10_000
+_OUTDATED_SUMMARY = "outdated (from an earlier transcript)"
 
 
 class _IncompleteInspection(Exception):
@@ -245,11 +248,16 @@ def _build_checklist(
 
     summary_status = _episode_summary_check(layout, inspection, redirects)
     checklist.append(_format_check("summaries/episode", summary_status))
+    # Only a draft replaces the texts, so without a current summary they belong to the earlier transcript, too.
+    outdated = summary_status == _OUTDATED_SUMMARY
 
     required_assets = _required_asset_ids()
     candidate_assets = _candidate_assets(layout, inspection)
     missing_candidates = sorted(asset for asset in required_assets if asset not in candidate_assets)
-    checklist.append(_format_asset_check("copy/candidates", missing_candidates))
+    candidates_line = _format_asset_check("copy/candidates", missing_candidates)
+    if outdated and candidate_assets:
+        candidates_line += " (from an earlier transcript)"
+    checklist.append(candidates_line)
 
     selected_assets = _selected_assets(layout, inspection, workspace_state)
     missing_selections = sorted(asset for asset in required_assets if asset not in selected_assets)
@@ -278,6 +286,7 @@ def _build_checklist(
     if state_error is not None:
         next_steps.append("Fix invalid state.json before updating selections.")
 
+    resume_options = _resume_options(inspection)
     if redirects:
         labels = ", ".join(sorted({f"`{_workspace_label(layout, path)}`" for path in redirects.values()}))
         next_steps.append(
@@ -291,11 +300,14 @@ def _build_checklist(
                 summary_status=summary_status,
                 missing_candidates=missing_candidates,
                 workspace_arg=workspace_arg,
+                resume_options=resume_options,
             )
         )
-    next_steps.extend(review_steps)
-    if pending_selections:
-        next_steps.append(f"Run `podcast pick --workspace {workspace_arg}` to select final copy.")
+    # Until the draft has finished, all candidates on disk are from before it, maybe from an earlier transcript.
+    if not outdated and resume_options is None:
+        next_steps.extend(review_steps)
+        if pending_selections:
+            next_steps.append(f"Run `podcast pick --workspace {workspace_arg}` to select final copy.")
 
     production, produce_step = _production_status(workspace_state, state_error, workspace_arg)
     checklist.append(_format_check("Auphonic", production))
@@ -308,13 +320,46 @@ def _build_checklist(
     return _dedupe_lines(checklist), _dedupe_lines(next_steps)
 
 
+def _resume_options(inspection: _Inspection) -> str | None:
+    """The options that continue an interrupted draft with its candidate count; None without such a draft."""
+    workspace = inspection.layout.root
+    if not has_interrupted_draft(workspace):
+        return None
+    try:
+        saved = inspection.read_json(first_candidates_path(workspace))
+        return f"--candidates {len(saved['candidates'])} --resume"
+    except (OSError, ValueError, RecursionError, KeyError, TypeError):
+        return "--resume"
+
+
 def _drafting_steps(
-    *, transcript_ok: bool, summary_status: str, missing_candidates: list[str], workspace_arg: str
+    *,
+    transcript_ok: bool,
+    summary_status: str,
+    missing_candidates: list[str],
+    workspace_arg: str,
+    resume_options: str | None,
 ) -> list[str]:
     steps: list[str] = []
     if not transcript_ok:
         steps.append(f"Run `podcast transcribe --workspace {workspace_arg}` to generate the transcript.")
-    if missing_candidates and summary_status in ("ok", "missing"):
+    draft = f"podcast draft --workspace {workspace_arg}"
+    outdated = summary_status == _OUTDATED_SUMMARY
+    check = (
+        f" Your selected texts stay; check them afterwards with `podcast pick --workspace {workspace_arg}`."
+        if outdated
+        else ""
+    )
+    if resume_options is not None:
+        count = "" if "--candidates" in resume_options else " (add `--candidates` if you had set it)"
+        steps.append(
+            f"Run `{draft} {resume_options}`{count} to continue the unfinished draft with its finished parts, "
+            "unless it is still running. "
+            f"To start over and generate all parts again, leave out `--resume`.{check}"
+        )
+    elif outdated:
+        steps.append(f"Run `{draft}` to renew summary and candidates from the current transcript.{check}")
+    elif missing_candidates and summary_status in ("ok", "missing"):
         steps.append(f"Run `podcast draft --workspace {workspace_arg}` to generate copy candidates.")
     elif summary_status != "ok":
         steps.append(f"Run `podcast draft --workspace {workspace_arg}` to regenerate the episode summary.")
@@ -499,9 +544,7 @@ def _episode_summary_check(
     summary = load_complete_episode_summary(
         layout, read_bytes=inspection.summary_bytes, digest_file=inspection.summary_digest
     )
-    if summary is not None:
-        return "ok"
-    if any(
+    if summary is None and not any(
         os.path.lexists(path)
         for path in (
             layout.episode_summary_dir / "complete.json",
@@ -510,8 +553,10 @@ def _episode_summary_check(
             layout.episode_summary_html_path(),
         )
     ):
-        return "inconsistent (completion receipt missing or artifacts do not match)"
-    return "missing"
+        return "missing"
+    if is_summary_outdated(layout, read_bytes=inspection.summary_bytes):
+        return _OUTDATED_SUMMARY
+    return "ok" if summary is not None else "inconsistent (completion receipt missing or artifacts do not match)"
 
 
 def _chunk_checks(layout: EpisodeWorkspaceLayout, inspection: _Inspection) -> list[str]:

@@ -130,6 +130,8 @@ If an LLM draft stops, retry with the same candidate count, for example:
 podcast draft --workspace ./workspaces/ep_001 --candidates 3 --resume
 ```
 
+`podcast status` shows this command, with the number of candidates once the first text has its set.
+
 The workspace keeps finished summaries and validated sets in `.draft-candidates/` until publication finishes.
 The summaries appear in `summaries/` once the episode summary is complete. The picker receives
 candidates after all asset types have returned complete sets. A retry reuses each summary and set whose rendered prompt,

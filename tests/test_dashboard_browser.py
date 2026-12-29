@@ -80,6 +80,20 @@ def pick(page: Page, asset: str = "title_detail") -> None:
     expect(page.locator("#pick-notes")).to_have_attribute("data-asset-id", asset)
 
 
+def test_status_marks_texts_of_an_earlier_transcript(page: Page) -> None:
+    grid = page.locator("#status-grid")
+    show = """outdated => {
+        state.statusData = {stages: {summary: true, summary_outdated: outdated, candidates: 3}};
+        renderStatus();
+    }"""
+    page.evaluate(show, False)
+    expect(grid.locator(".status-ok .value")).to_have_text(["Ready", "3 total"])
+    page.evaluate(show, True)
+    expect(grid.locator(".status-ok")).to_have_count(0)
+    expect(grid).to_contain_text("Outdated: run the draft again")
+    expect(grid).to_contain_text("3 total (earlier transcript)")
+
+
 def test_render_generation(page: Page) -> None:
     pick(page)
     page.evaluate("server.holds = ['GET /api/assets/description/notes', 'GET /api/assets/title_detail/notes']")
