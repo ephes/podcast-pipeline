@@ -268,6 +268,7 @@ cms:
 | `contributors` | global and episode (merged) | Host name → Contributor slug (role `host`) or `{slug, role, name, link}` with role `host` or `guest`. The episode's `hosts` are credited in that order; hosts that map to the same slug and role (aliases of one person) are credited once, at the first. A host without an entry, or an episode without `hosts`, is listed as a manual step, and the transcript is not started automatically. Missing profiles are created before credits are attached. |
 | `transcript_diarization` | global or episode | Diarization mode of the uploaded Audio. `enabled` (default) gives speaker labels regardless of the site's Voxhelm settings; `inherit` follows them. The transcript is only started automatically when the Audio reports `enabled`. |
 | `audio_file` | episode only | File to upload as the Audio (relative to the workspace or absolute; `.mp3`, `.m4a`, `.ogg`/`.oga` or `.opus`). Automatic selection uses the preferred MP3 or the only MP3 and same-stem formats from the current download receipt. Without history entries it searches `auphonic/outputs`. An explicit path uses sibling formats beside that file. |
+| `transcript_file` | episode only | Finished transcript of the uploaded audio file (relative to the workspace or absolute; WebVTT, SRT, Podlove or PodcastIndex JSON, at most 10 MiB). Default: the WebVTT with speaker names from the Auphonic download the audio comes from. Only for sites that take finished transcripts; see "Finished transcript" in `tutorials/episode-workflow.md`. |
 
 Episode credits require the exact contributor lookup shipped with django-cast 0.2.68.
 Creating a missing profile also requires the contributor POST introduced in django-cast 0.2.71
@@ -289,7 +290,11 @@ production, download time and MP3 an Audio was uploaded from; with automatic sel
 further formats are added only to an Audio whose value matches the current download and MP3, otherwise a
 `cms-draft --new-audio` step is listed; explicit `cms.audio_file` and workspaces without production history skip
 this check) after each step; ids stored for another `base_url`
-are ignored. For an intentional reset, follow the backup-first instructions under "CMS recovery checkpoints" below; preserve any unattached Audio ID before abandoning reuse. See
+are ignored. It also remembers what the site had after the last own write: `episode_revision` (integer or null),
+`audio_revision` and `transcript_revision` (string or null), and SHA-256 hashes of what was sent: `episode_sent`,
+`audio_sent` (title, subtitle, chapter marks), `audio_sha256` (the uploaded file), `transcript_sha256` and
+`transcript_audio_sha256` (the audio file the transcript was sent for). See "Edits on the site" in
+`tutorials/episode-workflow.md`. For an intentional reset, follow the backup-first instructions under "CMS recovery checkpoints" below; preserve any unattached Audio ID before abandoning reuse. See
 "Create the episode draft on the website" in `tutorials/episode-workflow.md` for the requests and the current API
 limitations.
 
@@ -458,10 +463,11 @@ or already active. If a successful response lacks a valid receipt, the request r
 
 To reset deliberately, move `cms/draft.json` to a backup after recording any unattached Audio ID for manual
 cleanup/recovery. Reset abandons automatic reuse of those IDs. Alternatively clear both IDs to null when
-abandoning them; a stale parent with no IDs is harmless. A missing stored episode under a matching recorded
-parent falls back to slug lookup; a moved stored episode or unverifiable legacy episode requires the explicit reset.
-When falling back to slug lookup, both commands verify the returned episode ID, parent and latest draft slug
-against the lookup before any remote write. If these disagree, check the draft in Wagtail and rerun to rediscover it.
+abandoning them; a stale parent with no IDs is harmless. A stored episode that is missing on the site or belongs to
+another podcast requires the explicit reset; nothing new is created before that. So does an unverifiable legacy
+episode. Without a stored episode, both commands look it up by slug and verify the returned episode ID, parent and
+latest draft slug against the lookup before any remote write. If these disagree, check the draft in Wagtail and rerun
+to rediscover it.
 
 
 ### CMS preview and publication boundaries

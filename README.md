@@ -115,11 +115,13 @@ output set, configurable with `PODCAST_PIPELINE_DOWNLOAD_TOTAL_MAX_BYTES`. The p
 (for example python-podcast.de) through django-cast's editor API: it uploads the Auphonic MP3 as an Audio (title,
 subtitle, chapter marks), creates the episode with the selected copy (overview = description plus an audio player
 block, detail = shownotes), links the hosts, and prints the Wagtail preview and edit URLs. Re-runs update the same
-draft (ids in `cms/draft.json`) and reuse the Audio; `--dry-run` prints the payloads without the token. It never
+draft (ids in `cms/draft.json`) and reuse the Audio. They send only what changed and stop if somebody edited the draft
+on the site (`--overwrite` or `--keep` decides); `--dry-run` prints the payloads without the token. It never
 publishes: `podcast cms-publish` does that after a confirmation. Configure `cms.base_url` (https only), the podcast
 page, the token's environment variable and the host → contributor mapping in the global config. The draft is meant
 to end with a Voxhelm transcript with speaker labels: the Audio gets diarization mode Enabled and the episode its
-contributors before the transcript is started. Current django-cast sites also accept
+contributors before the transcript is started. Sites that take finished transcripts get the one from the Auphonic
+download or `cms.transcript_file` instead. Current django-cast sites also accept
 M4A, Ogg and Opus uploads. Missing contributors are created by slug from the episode's mapped speakers before
 the draft credits are set. The offline dry run shows candidate profiles. Existing profiles are left unchanged.
 Details:
@@ -359,8 +361,8 @@ write. Malformed successful API identities also stop the run; check Wagtail for 
 
 To reset deliberately, move `cms/draft.json` to a backup after recording any unattached Audio ID for manual
 cleanup/recovery. Reset abandons automatic reuse of those IDs. Alternatively clear both IDs to null when
-abandoning them; a stale parent with no IDs is harmless. A missing stored episode under a matching recorded
-parent falls back to slug lookup; a moved episode or unverifiable legacy episode requires the explicit reset.
+abandoning them; a stale parent with no IDs is harmless. A stored episode that is missing on the site or belongs to
+another podcast requires the explicit reset; nothing new is created before that.
 
 
 ### CMS preview and publication boundaries

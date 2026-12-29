@@ -20,6 +20,7 @@ import yaml
 from typer.testing import CliRunner
 
 from podcast_pipeline.cms_api import CmsApiError, DjangoCastClient
+from podcast_pipeline.cms_compare import CmsPart
 from podcast_pipeline.cms_draft import (
     CmsConfig,
     CmsConfigError,
@@ -701,7 +702,16 @@ def test_creates_draft_uploads_one_file_and_lists_manual_steps_in_order(
         "audio_attached": True,
         "transcript_pending": False,
         "audio_generation": None,
+        "audio_sha256": hashlib.sha256(b"ID3 fake mp3").hexdigest(),
+        "audio_revision": None,
+        "audio_sent": state["audio_sent"],
+        "episode_revision": fake.episodes[141]["latest_revision_id"],
+        "episode_sent": state["episode_sent"],
+        "transcript_revision": None,
+        "transcript_sha256": None,
+        "transcript_audio_sha256": None,
     }
+    assert state["audio_sent"] and state["episode_sent"]
     out = capsys.readouterr().out
     assert "Created draft episode 141 (python-315)." in out
     assert "Preview: https://cms.test/cms/pages/141/view_draft/" in out
@@ -785,7 +795,7 @@ def test_lookup_by_slug_finds_draft_without_stored_state(
     assert len(fake.audios) == 1
     (lookup, _) = fake.calls("GET", "/api/editor/posts/")
     assert dict(lookup.url.params) == {"parent": str(PODCAST_ID), "slug": "python-315"}
-    assert len(fake.calls("PATCH", "/api/editor/episodes/141/")) == 1
+    assert fake.calls("PATCH", "/api/editor/episodes/141/") == []  # It already has the workspace copy.
 
 
 def test_failed_create_keeps_uploaded_audio_for_the_rerun(
@@ -965,6 +975,7 @@ def test_contributors_already_set_are_not_patched_again(
     fake.supports_contributors = True
     _run(workspace)
     patches = len(fake.calls("PATCH", "/api/editor/episodes/141/"))
+    _write_selected(workspace, "title_seo.txt", "Neuer SEO-Titel\n")
 
     _run(workspace)
 
@@ -985,7 +996,8 @@ def test_host_without_contributor_mapping_is_a_manual_step(
     assert fake.episodes[141]["contributors"] == [{"slug": "jochen", "role": "host"}]
     out = capsys.readouterr().out
     assert "1. Credit Dominik in the Contributors section of https://cms.test/cms/pages/141/edit/" in out
-    assert '2. Then re-run `podcast cms-draft`, or click "Generate transcript"' in out
+    assert '2. Then click "Generate transcript" in https://cms.test/cms/pages/141/edit/' in out
+    assert "If you completed the workspace instead of the page, re-run `podcast cms-draft`" in out
     assert fake.calls("POST", "/api/editor/episodes/141/transcript/") == []
     assert json.loads((workspace / "cms" / "draft.json").read_text(encoding="utf-8"))["transcript_pending"] is True
 
@@ -999,6 +1011,7 @@ def test_rerun_keeps_a_host_credited_by_hand(
     _run(workspace)
     # The printed step asks for this credit, then for a re-run.
     fake.episodes[141]["contributors"].append({"slug": "dominik", "role": "host"})
+    fake.episodes[141]["latest_revision_id"] += 1
     capsys.readouterr()
 
     _run(workspace)
@@ -1023,9 +1036,10 @@ def test_rerun_adds_missing_contributors_after_the_existing_credits(
         {"slug": "gast", "role": "guest"},
         {"slug": "jochen", "role": "guest"},
     ]
+    fake.episodes[141]["latest_revision_id"] += 1
     capsys.readouterr()
 
-    _run(workspace)
+    _run(workspace, overwrite=[CmsPart.text])
 
     assert fake.episodes[141]["contributors"] == [
         {"slug": "gast", "role": "guest"},
@@ -1036,6 +1050,7 @@ def test_rerun_adds_missing_contributors_after_the_existing_credits(
     assert "Set contributors: gast (guest), jochen (guest), dominik (host)." in out
     assert "Kept the role of jochen from the draft, not host" in out
     patches = len(fake.calls("PATCH", "/api/editor/episodes/141/"))
+    _write_selected(workspace, "title_seo.txt", "Neuer SEO-Titel\n")
 
     _run(workspace)
 

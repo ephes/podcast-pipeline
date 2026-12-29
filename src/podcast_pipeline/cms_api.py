@@ -4,7 +4,7 @@ The token is only ever sent to the configured https base URL: every request URL
 is built from it, and redirects are never followed (a redirect is an error), so
 the ``Authorization`` header cannot leak to another host.
 
-Audio updates and transcript generation are detected with OPTIONS.
+Audio updates, transcript generation and finished transcripts are detected with OPTIONS.
 A file-less upload probes diarization support. When an episode exposes
 contributors, resolve their exact slugs before attaching the credits.
 """
@@ -16,12 +16,14 @@ import math
 import os
 import time
 from collections.abc import Mapping
+from dataclasses import dataclass
 from typing import Any
 from urllib.parse import urlsplit
 
 import httpx
 
 from podcast_pipeline.cms_draft import AudioFile, AudioUpload, validate_base_url
+from podcast_pipeline.cms_transcript import FinishedTranscript
 from podcast_pipeline.control_json import load_control_json
 
 CONTRIBUTORS_PATH = "api/editor/contributors/"
@@ -46,6 +48,9 @@ _ERROR_CODES = frozenset(
         "authentication_failed",
         "page_locked",
         "published_post",
+        "scheduled_post",
+        "revision_conflict",
+        "generation_active",
         "invalid",
         "required",
         "duplicate",
@@ -81,6 +86,9 @@ _ERROR_FIELDS = frozenset(
         "oga",
         "opus",
         "transcript_diarization_mode",
+        "transcript",
+        "base_revision",
+        "base_metadata_revision",
         "non_field_errors",
     }
 )
@@ -91,7 +99,25 @@ class CmsApiError(RuntimeError):
 
 
 class CmsRevisionConflictError(CmsApiError):
-    """The draft changed (for example in Wagtail) since its revision was read."""
+    """The draft, its Audio or its transcript changed (for example in Wagtail) since its revision was read."""
+
+
+class CmsGenerationActiveError(CmsApiError):
+    """The site is generating a transcript for this Audio, so it takes no finished one now."""
+
+
+class CmsOutcomeUnknownError(CmsApiError):
+    """No usable answer arrived: the site may or may not have carried out the request."""
+
+
+@dataclass(frozen=True)
+class SiteTranscript:
+    """The transcript the site has for an Audio."""
+
+    revision: str = ""
+    """Empty without a transcript."""
+    unknown_speakers: tuple[str, ...] = ()
+    """Speakers the site could not assign to a contributor of the episode by name."""
 
 
 def load_cms_token(env_name: str) -> str:
@@ -230,20 +256,26 @@ class DjangoCastClient:
         )
 
     def supports(self, method: str, path: str) -> bool:
-        """Whether the site serves ``method`` on ``path``, from an ``OPTIONS`` request's ``Allow`` header."""
+        return method.upper() in self.allowed_methods(path)
+
+    def allowed_methods(self, path: str) -> frozenset[str]:
+        """The methods the site serves on ``path``, from an ``OPTIONS`` request's ``Allow`` header."""
         response = self._send("OPTIONS", path)
         if response.status_code in {404, 405, 501}:
-            return False
+            return frozenset()
         if response.status_code >= 400:
             raise _error(response, "OPTIONS", path)
-        allowed = {item.strip().upper() for item in response.headers.get("Allow", "").split(",")}
-        return method.upper() in allowed
+        return frozenset(item.strip().upper() for item in response.headers.get("Allow", "").split(","))
 
     def supports_adding_audio_files(self, audio_id: int) -> bool:
         return self.supports("PATCH", AUDIO_DETAIL_PATH.format(id=audio_id))
 
-    def add_audio_file(self, audio_id: int, audio_file: AudioFile) -> dict[str, Any]:
-        return self._upload("PATCH", AUDIO_DETAIL_PATH.format(id=audio_id), audio_file, data={})
+    def add_audio_file(
+        self, audio_id: int, audio_file: AudioFile, *, base_revision: str | None = None
+    ) -> dict[str, Any]:
+        return self._upload(
+            "PATCH", AUDIO_DETAIL_PATH.format(id=audio_id), audio_file, data=_metadata_condition(base_revision)
+        )
 
     def supports_upload_diarization_mode(self, mode: str, *, collection: int | None) -> bool:
         """Whether an audio upload accepts ``transcript_diarization_mode=mode``, probed without a file.
@@ -278,12 +310,40 @@ class DjangoCastClient:
             "Check the editor API and audio collection configuration."
         )
 
-    def set_audio_diarization_mode(self, audio_id: int, mode: str) -> dict[str, Any]:
+    def update_audio(
+        self, audio_id: int, fields: Mapping[str, str], *, base_revision: str | None = None
+    ) -> dict[str, Any]:
+        """PATCH an Audio's metadata; ``base_revision`` (only for sites that report one) refuses newer edits."""
         path = AUDIO_DETAIL_PATH.format(id=audio_id)
-        return self._dict("PATCH", path, data={"transcript_diarization_mode": mode})
+        return self._dict("PATCH", path, data={**fields, **_metadata_condition(base_revision)})
 
-    def supports_transcript_generation(self, episode_id: int) -> bool:
-        return self.supports("POST", EPISODE_TRANSCRIPT_PATH.format(id=episode_id))
+    def transcript_methods(self, episode_id: int) -> frozenset[str]:
+        """``POST`` generates a transcript on the site, ``PUT`` takes a finished one."""
+        return self.allowed_methods(EPISODE_TRANSCRIPT_PATH.format(id=episode_id))
+
+    def get_transcript(self, episode_id: int, *, audio_id: int) -> SiteTranscript:
+        """What the site has for the draft's Audio now."""
+        path = EPISODE_TRANSCRIPT_PATH.format(id=episode_id)
+        return _site_transcript(self._json("GET", path), "GET", path, episode_id=episode_id, audio_id=audio_id)
+
+    def put_transcript(
+        self, episode_id: int, transcript: FinishedTranscript, *, audio_id: int, base_revision: str
+    ) -> tuple[SiteTranscript, bool]:
+        """Send a finished transcript; return what the site has now and whether that changed anything.
+
+        The site refuses the file when it has another transcript than ``base_revision`` (empty: none).
+        """
+        path = EPISODE_TRANSCRIPT_PATH.format(id=episode_id)
+        files = {"transcript": (transcript.path.name, transcript.content, transcript.content_type)}
+        data = self._json(
+            "PUT", path, data={"base_revision": base_revision}, files=files, timeout=self._upload_timeout
+        )
+        stored = _site_transcript(data, "PUT", path, episode_id=episode_id, audio_id=audio_id)
+        if not stored.revision or type(data.get("changed")) is not bool:
+            raise CmsOutcomeUnknownError(
+                f"PUT {path} returned an invalid transcript receipt; a re-run checks what the site has."
+            )
+        return stored, data["changed"]
 
     def start_transcript_generation(self, episode_id: int) -> dict[str, Any]:
         path = EPISODE_TRANSCRIPT_PATH.format(id=episode_id)
@@ -386,9 +446,9 @@ class DjangoCastClient:
                             request=response.request,
                         )
         except TimeoutError as exc:
-            raise CmsApiError(f"{method} {path}: response deadline exceeded") from exc
+            raise CmsOutcomeUnknownError(f"{method} {path}: response deadline exceeded") from exc
         except httpx.HTTPError as exc:
-            raise CmsApiError(f"{method} {path} failed: transport error") from exc
+            raise CmsOutcomeUnknownError(f"{method} {path} failed: transport error") from exc
 
 
 def _checked(response: httpx.Response, method: str, path: str) -> Any:
@@ -400,9 +460,9 @@ def _checked(response: httpx.Response, method: str, path: str) -> Any:
         return load_control_json(response.content)
     except ValueError:
         message = f"{method} {path} returned invalid JSON (HTTP {response.status_code})"
-        if method in {"POST", "PATCH"}:
+        if method in {"POST", "PATCH", "PUT"}:
             message += "; check Wagtail for the remote outcome before retrying."
-        raise CmsApiError(message) from None
+        raise CmsOutcomeUnknownError(message) from None
 
 
 def _expect_dict(data: Any, method: str, path: str) -> dict[str, Any]:
@@ -429,6 +489,30 @@ def _identity(
     return result
 
 
+def _metadata_condition(base_revision: str | None) -> dict[str, str]:
+    return {} if base_revision is None else {"base_metadata_revision": base_revision}
+
+
+def _site_transcript(data: Any, method: str, path: str, *, episode_id: int, audio_id: int) -> SiteTranscript:
+    match data:
+        case {"episode": {"id": int(episode)}, "audio": {"id": int(audio)}, "transcript": transcript} if (
+            episode == episode_id
+        ):
+            if audio != audio_id:
+                raise CmsApiError(f"{method} {path}: the draft now uses Audio {audio}, not {audio_id}; re-run.")
+            if transcript is None:
+                return SiteTranscript()
+            if isinstance(transcript, dict) and isinstance(transcript.get("revision"), str):
+                mappings = transcript.get("speaker_mappings")
+                unknown = tuple(
+                    str(item.get("speaker_label"))
+                    for item in (mappings if isinstance(mappings, list) else [])
+                    if isinstance(item, dict) and item.get("contributor") is None and not item.get("display_name")
+                )
+                return SiteTranscript(transcript["revision"], unknown)
+    raise CmsOutcomeUnknownError(f"{method} {path} returned invalid transcript details")
+
+
 def _redirect_origin(location: str) -> str:
     try:
         parsed = urlsplit(location)
@@ -450,13 +534,15 @@ def _error(response: httpx.Response, method: str, path: str) -> CmsApiError:
         body = None
     prefix = f"{method} {path} failed with HTTP {response.status_code}"
     if not isinstance(body, dict):
-        return CmsApiError(prefix)
+        return CmsOutcomeUnknownError(prefix) if response.status_code >= 500 else CmsApiError(prefix)
     code = body.get("code")
     if code == "revision_conflict":
         return CmsRevisionConflictError(
-            f"{prefix}: the draft changed since it was read. Check the edit in Wagtail; a re-run "
-            "replaces it with the workspace copy."
+            f"{prefix}: the draft changed since it was read, so this request changed nothing. "
+            "Check the edit in Wagtail; a re-run names the changed part."
         )
+    if code == "generation_active":
+        return CmsGenerationActiveError(f"{prefix}: the site is generating a transcript for this episode")
     message = f"{prefix}: {code}" if isinstance(code, str) and code in _ERROR_CODES else prefix
     errors = body.get("errors")
     if isinstance(errors, Mapping):
@@ -468,7 +554,7 @@ def _error(response: httpx.Response, method: str, path: str) -> CmsApiError:
                 if isinstance(category, str) and category in _ERROR_CODES:
                     categories.add(category)
             message += f"\n  {field}: {', '.join(sorted(categories)) or 'invalid'}"
-    return CmsApiError(message)
+    return CmsOutcomeUnknownError(message) if response.status_code >= 500 else CmsApiError(message)
 
 
 def audio_file_label(audio_file: AudioFile) -> str:

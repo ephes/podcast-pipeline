@@ -307,18 +307,6 @@ def test_reset_ids_allows_parent_rebinding(tmp_path: Path, monkeypatch: pytest.M
     assert json.loads(path.read_text())["parent_id"] == PODCAST_ID
 
 
-def test_deleted_bound_episode_falls_back_to_slug(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fake: FakeCast
-) -> None:
-    workspace = _workspace(tmp_path)
-    _config(tmp_path, monkeypatch)
-    _run(workspace)
-    fake.episodes.clear()
-    _run(workspace)
-    assert len(fake.audios) == len(fake.episodes) == 1
-    assert fake.episodes[142]["podcast_audio"] == {"id": 83}
-
-
 @pytest.mark.parametrize("publish", [False, True], ids=["draft", "publish"])
 @pytest.mark.parametrize("changed", ["parent", "slug"])
 def test_slug_lookup_refuses_changed_episode_detail(

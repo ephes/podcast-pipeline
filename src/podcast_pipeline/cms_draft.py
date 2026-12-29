@@ -13,7 +13,7 @@ import re
 import stat
 from bisect import bisect_right
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from html.entities import html5
 from html.parser import HTMLParser
 from pathlib import Path
@@ -25,9 +25,10 @@ import httpx
 from podcast_pipeline.agent_cli_config import global_config_path
 from podcast_pipeline.auphonic_history import current_record
 from podcast_pipeline.auphonic_outputs import local_output_problem
+from podcast_pipeline.cms_transcript import FinishedTranscript, read_transcript
 from podcast_pipeline.copy_text import value_lines
 from podcast_pipeline.domain.models import EpisodeWorkspace, TextFormat
-from podcast_pipeline.file_inputs import read_workspace_utf8
+from podcast_pipeline.file_inputs import read_workspace_utf8, sha256_regular_file
 from podcast_pipeline.markdown_html import markdown_to_deterministic_html
 from podcast_pipeline.pick_core import read_current_selection, validate_slug
 from podcast_pipeline.tag_parsing import itunes_keyword_delimiter_error, parse_tag_list
@@ -80,6 +81,7 @@ class CmsConfig:
     detail_intro_html: str = DEFAULT_DETAIL_INTRO_HTML
     host_links: Mapping[str, str] | None = None
     audio_file: str | None = None
+    transcript_file: str | None = None
     transcript_diarization: str = DEFAULT_TRANSCRIPT_DIARIZATION
     contributors: Mapping[str, ContributorRef] | None = None
 
@@ -137,6 +139,10 @@ class CmsDraftPlan:
     """Whether episode.yaml names the episode's speakers (``hosts``); without them contributors cannot be checked."""
     audio_generation: str | None = None
     """The Auphonic download the automatic audio comes from (production and download time); None otherwise."""
+    transcript: FinishedTranscript | None = None
+    """A transcript with times of the audio file, sent to sites that take one instead of generating it there."""
+    transcript_note: str | None = None
+    """Why a transcript of the Auphonic download is not used."""
 
     def contributors_payload(self) -> list[dict[str, str]]:
         """The episode's ``contributors`` field for a django-cast editor API that accepts it."""
@@ -195,6 +201,7 @@ def load_cms_config(episode_yaml: Mapping[str, Any]) -> CmsConfig:
         detail_intro_html=detail_intro,
         host_links=host_links,
         audio_file=_optional_str(episode_section.get("audio_file"), key="cms.audio_file"),
+        transcript_file=_optional_str(episode_section.get("transcript_file"), key="cms.transcript_file"),
         transcript_diarization=diarization or DEFAULT_TRANSCRIPT_DIARIZATION,
         contributors=contributors,
     )
@@ -271,6 +278,13 @@ def build_cms_draft_plan(
     raw_chapters = auphonic.get("chapters") if isinstance(auphonic, Mapping) else None
     state = _read_workspace_state(layout) if config.audio_file is None or raw_chapters is None else None
     audio_file, extra_audio_files, audio_generation = _resolve_audio_files(episode_yaml, layout, config, state)
+    transcript, transcript_note = _finished_transcript(
+        layout,
+        config,
+        (audio_file, *extra_audio_files),
+        state if audio_generation is not None else None,
+        names=_track_names(episode_yaml, config),
+    )
     subtitle = _first_line(selected_text.get("subtitle_auphonic")) or _first_line(selected_text.get("summary_short"))
     audio = AudioUpload(
         file=audio_file,
@@ -310,6 +324,8 @@ def build_cms_draft_plan(
         selected_copy=tuple(selections.values()),
         hosts_listed=bool(hosts),
         audio_generation=audio_generation,
+        transcript=transcript,
+        transcript_note=transcript_note,
     )
 
 
@@ -357,6 +373,81 @@ def _resolve_audio_files(
         mp3 = primary.path.relative_to(layout.root).as_posix()
         generation = f"{current.uuid}@{current.outputs_downloaded_at}:{mp3}"
     return primary, extras, generation
+
+
+def _track_names(episode_yaml: Mapping[str, Any], config: CmsConfig) -> dict[str, str]:
+    """Track ID -> the person's name on the site, by which django-cast finds the contributor."""
+    tracks = episode_yaml.get("tracks")
+    names: dict[str, str] = {}
+    for track in tracks if isinstance(tracks, list) else []:
+        if not isinstance(track, Mapping):
+            continue
+        track_id, label = track.get("track_id"), track.get("label")
+        if isinstance(track_id, str) and isinstance(label, str) and label.strip():
+            # The recorder ingest names further tracks of one person "Ada (take 2)".
+            person = re.sub(r" \(take [0-9]+\)$", "", label.strip())
+            ref = (config.contributors or {}).get(person)
+            names[track_id] = (ref.name if ref is not None else None) or person
+    return names
+
+
+def _finished_transcript(
+    layout: EpisodeWorkspaceLayout,
+    config: CmsConfig,
+    audio: Sequence[AudioFile],
+    state: EpisodeWorkspace | None,
+    *,
+    names: Mapping[str, str],
+) -> tuple[FinishedTranscript | None, str | None]:
+    """``cms.transcript_file``, else the WebVTT with speaker names from the audio's own Auphonic download.
+
+    ``audio`` is the uploaded file and its other formats; ``state`` is given when they come from the current download.
+    The plain text of ``podcast transcribe`` has no times, and its source is usually a mix from before the production,
+    so it is never picked by itself.
+    """
+    current = current_record(state) if state is not None else None
+    recorded = {layout.root / relative for relative in current.output_receipt} if current is not None else set()
+    if config.transcript_file is not None:
+        path = (layout.root / Path(config.transcript_file).expanduser()).resolve()
+        source = f"cms.transcript_file {path}"
+        same_download = path in {item.resolve() for item in recorded}
+        try:
+            transcript = read_transcript(path, same_download=same_download, names=names)
+            mismatch = None
+            # `podcast transcribe` files its results under a hash of the audio it transcribed.
+            made_from = re.search(r"/\.podcast-transcript/([0-9a-f]{16})/", path.as_posix())
+            if (
+                current is not None
+                and not same_download
+                and path.is_relative_to(layout.auphonic_outputs_dir.resolve())
+            ):
+                mismatch = "it is not part of the Auphonic download the audio comes from"
+            elif made_from and not any(
+                sha256_regular_file(item.path.resolve(), max_bytes=1 << 40).startswith(made_from[1]) for item in audio
+            ):
+                mismatch = f"it was not made from {audio[0].path.name} or another format of it"
+        except (OSError, ValueError) as exc:
+            raise CmsConfigError(f"Cannot use {source}: {exc}") from exc
+        return replace(transcript, mismatch=mismatch), None
+
+    found = sorted(path for path in recorded if path.suffix.lower() == ".vtt")
+    same_stem = [path for path in found if path.stem.casefold() == audio[0].path.stem.casefold()]
+    found = same_stem if len(same_stem) == 1 else found
+    if not found:
+        return None, None
+    if len(found) > 1:
+        listed = ", ".join(path.name for path in found)
+        return None, f"The Auphonic download has several transcripts ({listed}); name one in cms.transcript_file."
+    try:
+        transcript = read_transcript(found[0], same_download=True, names=names)
+    except (OSError, ValueError) as exc:
+        return None, f"The transcript {found[0].name} of the Auphonic download is not used: {exc}."
+    if not transcript.has_speakers:
+        return None, (
+            f"The transcript {found[0].name} of the Auphonic download has no speaker names and is not used; "
+            "name it in cms.transcript_file to send it anyway."
+        )
+    return transcript, None
 
 
 def _output_mp3(outputs: Path, basename: str, recorded: set[Path] | None) -> AudioFile:

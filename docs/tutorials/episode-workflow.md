@@ -623,8 +623,9 @@ What `cms-draft` sends:
   missing people are added. To remove someone or change a role on an existing draft, edit it in Wagtail as well.
   Without a mapping for every speaker, the transcript waits. Add the missing entries and rerun, or credit the
   speakers in Wagtail and start the transcript there.
-- **Transcript**: Voxhelm transcript generation, but only once diarization is enabled on the Audio and the
-  contributors are set, so the transcript gets speaker labels.
+- **Transcript**: the finished transcript of the audio, if the workspace has one and the site takes it (see
+  "Finished transcript" below). Otherwise Voxhelm transcript generation, but only once diarization is enabled on the
+  Audio and the contributors are set, so the transcript gets speaker labels.
 - It prints the Wagtail preview and edit URLs, says plainly that nothing was published, and ends with the numbered
   list of manual steps that remain, in the order to do them (or "No manual steps remain.").
 
@@ -632,14 +633,16 @@ Re-running it updates the same draft instead of creating a second one:
 
 - The episode and Audio ids are stored in `cms/draft.json` (per `cms.base_url` and resolved podcast parent), so the draft is found again even
   after the slug changed. Without that file the draft is looked up with `GET api/editor/posts/?parent=<id>&slug=<slug>`.
+  If the stored episode was deleted on the site, the command says so and creates nothing.
+- Only what changed in the workspace is sent. Without changes, nothing is written and the page gets no new revision.
 - The update is a `PATCH api/editor/episodes/<id>/` with the draft's `latest_revision_id` as `base_revision_id` and
-  `require_unpublished: true`. It sends every episode field listed above again (not the contributors, whose existing
-  credits are kept), so a re-run replaces edits made to those fields in Wagtail with the workspace copy (make lasting changes in the workspace, or stop re-running `cms-draft` once you
-  edit in Wagtail). django-cast refuses the update when the draft changes between reading and writing it (re-run) and
-  when the episode is already live; `cms-draft` never changes a published episode.
+  `require_unpublished: true`. It sends every episode field listed above (not the contributors, whose existing
+  credits are kept). django-cast refuses the update when the draft changes between reading and writing it (re-run) and
+  when the episode is already live or scheduled; `cms-draft` never changes a published or scheduled episode.
 - The Audio is reused: an Audio uploaded by a run whose episode request then failed (stored in `cms/draft.json`
-  until it is attached), else the draft's `podcast_audio`. On reuse the Audio's title,
-  subtitle, chapter marks and file stay as uploaded. `--new-audio` uploads the file again as a new Audio and points
+  until it is attached), else the draft's `podcast_audio`. Changed titles, subtitles and chapter marks go to that
+  Audio if the site reports a `metadata_revision` for it. Other sites get a manual step with the new values. The
+  sound file stays as uploaded. `--new-audio` uploads the file again as a new Audio and points
   the draft at it; once the draft uses it, `cms-draft` says which old Audio to delete in Wagtail. After a new
   `podcast produce`, run `cms-draft --new-audio`: a reused Audio keeps the MP3 of the earlier production, and
   `cms-draft` adds no formats of the new production to it.
@@ -647,6 +650,75 @@ Re-running it updates the same draft instead of creating a second one:
   still missing: further formats, diarization mode. The steps for them are listed again until they are done. The
   transcript of a new Audio stays pending in `cms/draft.json` until it is started or listed as a manual step, so a
   run that failed after the upload does not lose it.
+
+### Edits on the site
+
+After every write, `cms/draft.json` remembers which revision of the draft, the Audio details and the transcript the
+workspace sent. If the site has another one, somebody may have edited it. Then `cms-draft` sends nothing at all, ends
+with an error and names the part and its link:
+
+```text
+Nothing was sent, because the site has something this workspace did not send:
+  text: episode 141, differs from the workspace in title: https://podcast.example.org/cms/pages/141/edit/
+```
+
+Copy what you want to keep into the workspace. Then decide for each named part:
+
+```bash
+podcast cms-draft --workspace ./workspaces/ep_001 --overwrite text     # replace it with the workspace copy
+podcast cms-draft --workspace ./workspaces/ep_001 --keep text          # leave it, send the rest
+```
+
+| Part | What it covers |
+| --- | --- |
+| `text` | The episode page: title, slug, SEO fields, tags, keywords, explicit flag, overview, detail, contributors. |
+| `audio` | Title, subtitle, chapter marks and speaker separation of the Audio. Needs a site that reports `metadata_revision`. |
+| `transcript` | The transcript of the Audio, also one the site generated. Needs a site that takes finished transcripts. |
+
+Both options can be repeated for several parts. `--keep` is not remembered: the next run asks again.
+
+- A draft from before this check has no remembered revision and counts as possibly edited.
+- If the site has exactly what the workspace would send, there is nothing to replace and the run continues. That also
+  covers a run that ended before the answer of the site arrived. Text whose markup Wagtail rearranged (for example code
+  or paragraphs inside list items) cannot be compared; check it and use `--overwrite text`.
+- If the answer to an audio upload is lost, the next run uploads the file again. An unused Audio can remain in Wagtail.
+- `--new-audio` gives the draft another Audio with the chapter marks of the workspace. Edits to the old Audio and its
+  transcript stay on the old Audio.
+
+### Finished transcript
+
+A finished transcript must have times that fit the uploaded audio file, not the raw tracks or a mix from before the
+cut. `cms-draft` uses:
+
+1. `cms.transcript_file` in `episode.yaml`: WebVTT, SRT, Podlove or PodcastIndex JSON of up to 10 MiB. Podlove JSON or
+   WebVTT with `<v Name>` keeps the speaker names. Naming the file is your statement that it was made from the final
+   audio.
+2. Otherwise the WebVTT file from the same Auphonic download as the uploaded MP3, if it names speakers. To get one,
+   enable speech recognition and a WebVTT output in the Auphonic preset. Where the file has track IDs as speakers,
+   `cms-draft` replaces them with the `label` from `tracks` in `episode.yaml`, or the `name` of that person in
+   `cms.contributors`. The site then finds the contributor by the exact name. Speakers it cannot find are listed as a
+   manual step.
+
+```yaml
+cms:
+  transcript_file: final/ep_001.podlove.json
+```
+
+`podcast transcribe` publishes plain text without times, so its result is not used by itself. The files of
+podcast-transcript below `transcript/<mode>/.podcast-transcript/` have times and can be named if you transcribed the
+final audio file. They usually have no speaker names.
+
+The transcript is not sent, and a manual step says why, if
+
+- the Audio on the site was not uploaded from the current audio file, or `cms/draft.json` does not show it,
+- it lies in the folder of the Auphonic outputs but is not part of the current download,
+- podcast-transcript made it from other audio than the uploaded file or its other formats,
+- it runs on after the end of the audio (checked if `ffprobe` is installed), or
+- it was already sent for another audio file and has not changed since.
+
+After a finished transcript was sent, the site generates none. If a generation is running there, the site refuses the
+file; run `cms-draft` again later, with `--overwrite transcript` once the generated one is there. Sites that take no
+finished transcripts generate one as before.
 
 On current django-cast, a complete configuration can finish with “No manual steps remain.”
 Older servers or incomplete responses can still require action in Wagtail.
@@ -817,7 +889,7 @@ ep_001/
     downloads/
     outputs/
   cms/
-    draft.json        # django-cast podcast parent, episode and Audio ids (podcast cms-draft)
+    draft.json        # django-cast podcast parent, episode and Audio ids and revisions (podcast cms-draft)
 ```
 
 ## Copy/paste HTML into Wagtail
@@ -1024,8 +1096,8 @@ write. Malformed successful API identities also stop the run; check Wagtail for 
 
 To reset deliberately, move `cms/draft.json` to a backup after recording any unattached Audio ID for manual
 cleanup/recovery. Reset abandons automatic reuse of those IDs. Alternatively clear both IDs to null when
-abandoning them; a stale parent with no IDs is harmless. A missing stored episode under a matching recorded
-parent falls back to slug lookup; a moved episode or unverifiable legacy episode requires the explicit reset.
+abandoning them; a stale parent with no IDs is harmless. A stored episode that is missing on the site or belongs to
+another podcast requires the explicit reset; nothing new is created before that.
 
 
 ### CMS preview and publication boundaries

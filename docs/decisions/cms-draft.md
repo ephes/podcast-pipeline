@@ -50,13 +50,34 @@ editor API (DRF token auth). At the time, the API had these limitations:
 ## Consequences
 
 - One command replaces the manual upload, page creation and copy pasting; the command reports any steps still needed on older sites.
-- Re-running `cms-draft` replaces Wagtail edits of the fields it sends (title, slug, SEO fields, tags, keywords,
-  explicit, overview, detail) with the workspace copy.
+- Re-running `cms-draft` does not replace edits made in Wagtail (2026-12-29; before, it replaced them with the
+  workspace copy). See "Edits on the site" below.
 - Contributors are the exception: existing credits on the draft are kept and only missing people are added, because
   guests may be credited by hand in Wagtail. Removing a host from `hosts` or changing a role in `cms.contributors`
   therefore does not change credits already on the draft.
-- Changed Audio metadata (title, subtitle, chapter marks) needs `--new-audio` and leaves the old Audio to be deleted in
-  Wagtail.
+- Changed Audio metadata (title, subtitle, chapter marks) is sent to the same Audio where the site reports a
+  `metadata_revision`. Other sites get a manual step.
+
+### Edits on the site
+
+Decided on 2026-12-29, together with three additions to django-cast's editor API that older sites lack: a
+`metadata_revision` and `chaptermarks` in Audio responses, `base_metadata_revision` in the Audio `PATCH`, and
+`PUT api/editor/episodes/<id>/transcript/` for a finished transcript with `base_revision`.
+
+- `cms/draft.json` remembers the revisions after each own write, and hashes of what was sent. A different revision on
+  the site stops the run before its first write. There is no merging in either direction.
+- The parts text, audio and transcript are decided separately (`--overwrite`, `--keep`). With one switch for
+  everything, sending new shownotes would have cost a corrected transcript.
+- An unknown revision whose content equals the workspace copy is taken over. Without that, every lost answer
+  would look like an edit. For the transcript, the site itself compares: it answers `changed: false` to an identical
+  file, whatever `base_revision` says.
+- A remembered episode that is gone is never replaced by a new one or by a page that happens to have the slug.
+- Whether the site takes finished transcripts comes from `OPTIONS` (`PUT`), whether chapters can be changed safely from
+  the presence of `metadata_revision`.
+- A transcript is sent only if its times are known to fit: it came with the audio file in one Auphonic download, or the
+  user named it in `cms.transcript_file`. The hash of the uploaded file (`audio_sha256`) ties it to the Audio on the
+  site. That Auphonic writes times of the finished, cut file was not checked against a real production; the length
+  comparison with `ffprobe` catches only a transcript that is longer than the audio.
 
 ### CMS recovery checkpoints
 
@@ -78,8 +99,8 @@ write. Malformed successful API identities also stop the run; check Wagtail for 
 
 To reset deliberately, move `cms/draft.json` to a backup after recording any unattached Audio ID for manual
 cleanup/recovery. Reset abandons automatic reuse of those IDs. Alternatively clear both IDs to null when
-abandoning them; a stale parent with no IDs is harmless. A missing stored episode under a matching recorded
-parent falls back to slug lookup; a moved episode or unverifiable legacy episode requires the explicit reset.
+abandoning them; a stale parent with no IDs is harmless. A stored episode that is missing on the site or belongs to
+another podcast requires the explicit reset; nothing new is created before that.
 
 
 ### CMS preview and publication boundaries

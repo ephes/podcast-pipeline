@@ -1,4 +1,5 @@
-"""``cms/draft.json``: the remote IDs that let ``cms-draft`` update a draft instead of duplicating it."""
+"""``cms/draft.json``: the remote IDs and revisions that let ``cms-draft`` update a draft without duplicating it
+or replacing edits made on the site."""
 
 from __future__ import annotations
 
@@ -13,6 +14,16 @@ from podcast_pipeline.file_inputs import read_regular_utf8
 from podcast_pipeline.workspace_store import EpisodeWorkspaceStore, atomic_write_text
 
 CMS_RECOVERY_MAX_BYTES = 64 * 1024
+_TEXT_FIELDS = (
+    "audio_generation",
+    "audio_sha256",
+    "episode_sent",
+    "audio_revision",
+    "audio_sent",
+    "transcript_revision",
+    "transcript_sha256",
+    "transcript_audio_sha256",
+)
 
 
 @dataclass(frozen=True)
@@ -30,6 +41,21 @@ class CmsDraftState:
     """A transcript request still awaiting confirmation or manual handoff."""
     audio_generation: str | None = None
     """The Auphonic download ``audio_id`` was uploaded from (``CmsDraftPlan.audio_generation``)."""
+    audio_sha256: str | None = None
+    """Hash of the file ``audio_id`` was uploaded from."""
+    episode_revision: int | None = None
+    """The page's revision after the last own write; a newer one means somebody else changed the draft."""
+    episode_sent: str | None = None
+    """Hash of the episode fields sent last, so an unchanged workspace writes no new revision."""
+    audio_revision: str | None = None
+    """The Audio's ``metadata_revision`` after the last own write (sites that report one)."""
+    audio_sent: str | None = None
+    """Hash of the title, subtitle and chapter marks sent last."""
+    transcript_revision: str | None = None
+    """The revision of the transcript this workspace sent for ``audio_id``."""
+    transcript_sha256: str | None = None
+    transcript_audio_sha256: str | None = None
+    """Hashes of the transcript file sent last and of the audio file it was sent for."""
 
 
 def read_cms_draft_state(store: EpisodeWorkspaceStore, config: CmsConfig) -> CmsDraftState:
@@ -57,7 +83,7 @@ def parse_cms_draft_state(data: Any, *, base_url: str | None = None) -> CmsDraft
         raise CmsApiError("Invalid CMS recovery state in cms/draft.json: expected an object with base_url.")
     if base_url is not None and data["base_url"] != base_url:
         return CmsDraftState(base_url=base_url)
-    for field in ("parent_id", "episode_id", "audio_id"):
+    for field in ("parent_id", "episode_id", "audio_id", "episode_revision"):
         value = data.get(field)
         if value is not None and (type(value) is not int or value < 1):
             raise CmsApiError(
@@ -66,9 +92,9 @@ def parse_cms_draft_state(data: Any, *, base_url: str | None = None) -> CmsDraft
     for field in ("audio_attached", "transcript_pending"):
         if field in data and type(data[field]) is not bool:
             raise CmsApiError(f"Invalid CMS recovery state in cms/draft.json: {field} must be a boolean.")
-    generation = data.get("audio_generation")
-    if generation is not None and type(generation) is not str:
-        raise CmsApiError("Invalid CMS recovery state in cms/draft.json: audio_generation must be a string or null.")
+    for field in _TEXT_FIELDS:
+        if data.get(field) is not None and type(data[field]) is not str:
+            raise CmsApiError(f"Invalid CMS recovery state in cms/draft.json: {field} must be a string or null.")
     return CmsDraftState(
         base_url=data["base_url"],
         parent_id=data.get("parent_id"),
@@ -77,7 +103,8 @@ def parse_cms_draft_state(data: Any, *, base_url: str | None = None) -> CmsDraft
         audio_edit_url=_optional_text(data.get("audio_edit_url")),
         audio_attached=data.get("audio_attached") is not False,
         transcript_pending=data.get("transcript_pending") is True,
-        audio_generation=generation,
+        episode_revision=data.get("episode_revision"),
+        **{field: data.get(field) for field in _TEXT_FIELDS},
     )
 
 
@@ -92,7 +119,8 @@ def write_cms_draft_state(store: EpisodeWorkspaceStore, state: CmsDraftState) ->
         "audio_edit_url": state.audio_edit_url,
         "audio_attached": state.audio_attached,
         "transcript_pending": state.transcript_pending,
-        "audio_generation": state.audio_generation,
+        "episode_revision": state.episode_revision,
+        **{field: getattr(state, field) for field in _TEXT_FIELDS},
     }
     text = json.dumps(data, indent=2) + "\n"
     if len(text) > CMS_RECOVERY_MAX_BYTES and state.audio_edit_url is not None:

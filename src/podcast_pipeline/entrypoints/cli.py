@@ -10,6 +10,7 @@ from pydantic import ValidationError
 from typer.core import TyperGroup
 
 from podcast_pipeline.asset_candidates_stub import MAX_CANDIDATES_PER_ASSET
+from podcast_pipeline.cms_compare import CmsPart
 
 
 class _Commands(TyperGroup):
@@ -523,7 +524,7 @@ def cms_draft(
         typer.Option(
             help=(
                 "Upload the audio file again as a new Audio even if the draft already has one "
-                "(the API cannot change an existing Audio)."
+                "(needed after a new `podcast produce`: an Audio keeps its sound file)."
             ),
         ),
     ] = False,
@@ -533,11 +534,28 @@ def cms_draft(
             help="Also start transcript generation when the Audio is reused (it starts after every new upload).",
         ),
     ] = False,
+    overwrite: Annotated[
+        list[CmsPart] | None,
+        typer.Option(
+            help="Replace this part with the workspace copy even if it was edited on the site (can be repeated).",
+        ),
+    ] = None,
+    keep: Annotated[
+        list[CmsPart] | None,
+        typer.Option(help="Leave this part as it is on the site and send the rest (can be repeated)."),
+    ] = None,
 ) -> None:
     """Create or update the episode draft on a django-cast site through its editor API (never publishes)."""
     from podcast_pipeline.entrypoints.cms_draft import run_cms_draft
 
-    run_cms_draft(workspace=workspace, dry_run=dry_run, new_audio=new_audio, transcript=transcript)
+    run_cms_draft(
+        workspace=workspace,
+        dry_run=dry_run,
+        new_audio=new_audio,
+        transcript=transcript,
+        overwrite=overwrite or (),
+        keep=keep or (),
+    )
 
 
 @app.command()

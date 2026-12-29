@@ -43,8 +43,8 @@ def test_dry_run_reports_options_without_side_effects(
     monkeypatch.setattr(entry, "_cms_lock", forbidden)
     before = {p.relative_to(tmp_path): p.read_bytes() for p in tmp_path.rglob("*") if p.is_file()}
     plans = []
-    for options in [{}, {"new_audio": True}, {"transcript": True}]:
-        entry.run_cms_draft(workspace=workspace, dry_run=True, **options)
+    for new_audio, transcript in [(False, False), (True, False), (False, True)]:
+        entry.run_cms_draft(workspace=workspace, dry_run=True, new_audio=new_audio, transcript=transcript)
         plans.append(json.loads(capsys.readouterr().out))
     assert plans[0] != plans[1] != plans[2] != plans[0]
     assert plans[1]["intent"]["audio"] == "force_upload"
@@ -353,6 +353,7 @@ def test_wrong_episode_identity_stops_workflow(
     state_path = workspace / "cms/draft.json"
     checkpoint = state_path.read_bytes()
     fake.episodes[142] = {**fake.episodes[141], "id": 142}
+    _write_selected(workspace, "title_seo.txt", "Changed\n")
     fake.requests.clear()
     capsys.readouterr()
     original = fake.handle
@@ -497,7 +498,7 @@ def test_unreadable_cms_json_has_safe_diagnostic(status: int, kind: str) -> None
                 client.supports_upload_diarization_mode("enabled", collection=None)
             else:
                 client.list_parents()
-    assert type(exc.value) is CmsApiError
+    assert not isinstance(exc.value, CmsRevisionConflictError)
     if status == 200:
         assert str(exc.value) == "GET api/editor/parents/ returned invalid JSON (HTTP 200)"
     elif status == 502:

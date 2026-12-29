@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+- `podcast cms-draft` no longer replaces what somebody edited on the site. Before, a second run wrote the workspace copy
+  over texts changed in Wagtail. Now the workspace remembers what it sent. If the draft, the Audio details or the
+  transcript changed since, nothing is sent and the command names the part with its link. `--overwrite text`, `audio`
+  or `transcript` replaces that part, `--keep` leaves it and sends the rest. Drafts from before this version count as
+  possibly edited, unless the site has exactly the workspace copy.
+
+- A second `podcast cms-draft` without changes writes nothing, so no new page revision appears. A draft that was
+  deleted on the site is reported and no longer created again. Scheduled episodes are refused like published ones.
+
+- `podcast cms-draft` sends changed chapter marks, title and subtitle to the Audio the draft already uses, and sends a
+  finished transcript with times and speaker names instead of having the site generate one. It takes the WebVTT of the
+  Auphonic download the audio comes from, or the file in `cms.transcript_file`. A transcript that does not fit the
+  uploaded audio is not sent. Both need a django-cast version that is not released yet. Older sites work as before.
+
 - `podcast ingest --recorder-zip session.zip` takes the ZIP of the podcast recorder directly. It unpacks the tracks into
   the workspace, enters them in `episode.yaml` with the names of the people, and reports gaps in the recording, several
   takes of one person and people without audio. A new export of the same session replaces the tracks and keeps your
