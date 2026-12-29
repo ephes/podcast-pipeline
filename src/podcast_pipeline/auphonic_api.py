@@ -57,8 +57,10 @@ _DEFAULT_DOWNLOAD_MAX_BYTES = 4 * 1024**3
 # Control responses are decoded here, under the ceiling, never by httpx: only these encodings are accepted.
 _CONTROL_HEADERS = {"Accept-Encoding": "gzip, deflate"}
 
-# Failed status polls in a row that end the wait: about two minutes at the interval `podcast produce` uses.
+# Failed status polls in a row that end the wait: at the interval `podcast produce` uses, about two minutes,
+# or six when every request runs into its timeout.
 MAX_POLL_FAILURES = 8
+_POLL_REQUEST_TIMEOUT_SECONDS = 30.0
 
 # Auphonic production UUIDs are URL-safe; anything else never reaches a request URL.
 _PRODUCTION_UUID_RE = re.compile(r"^[A-Za-z0-9_-]+$")
@@ -438,7 +440,7 @@ class AuphonicClient:
         try:
             async with asyncio.timeout(seconds):
                 async with httpx.AsyncClient(
-                    timeout=min(self._timeout_seconds, seconds),
+                    timeout=min(self._timeout_seconds, seconds, _POLL_REQUEST_TIMEOUT_SECONDS),
                     follow_redirects=True,
                     transport=self._transport,
                     event_hooks={"request": [self._authorize_async]},

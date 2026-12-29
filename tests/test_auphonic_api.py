@@ -730,6 +730,8 @@ def test_polling_gives_up_on_a_long_outage(monkeypatch: pytest.MonkeyPatch) -> N
     with _client(recorder) as client, pytest.raises(AuphonicApiError, match="request failed: offline"):
         client.wait_for_production("u1", poll_interval=15, timeout_seconds=3600)
     assert len(recorder.requests) == auphonic_api.MAX_POLL_FAILURES
+    # A request without an answer must not stretch the outage to the client's five-minute timeout.
+    assert {request.extensions["timeout"]["read"] for request in recorder.requests} == {30}
 
 
 def test_polling_does_not_repeat_a_refused_request() -> None:

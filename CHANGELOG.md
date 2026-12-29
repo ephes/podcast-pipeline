@@ -7,7 +7,8 @@
   minutes after their start: a running job was stopped and unsaved text could no longer be saved.
 
 - `podcast produce` and the dashboard keep waiting for a running Auphonic production when the connection fails or
-  Auphonic answers with a server error for up to about two minutes. The first failed status request ended the run.
+  Auphonic answers with a server error. Eight failed status requests in a row, after two to six minutes, end the run.
+  Before, the first one did.
 
 - When "Generate More" fails in the dashboard, the reason stays visible. The page refreshed at once and removed it.
 
