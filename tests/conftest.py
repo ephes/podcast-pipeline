@@ -2,12 +2,16 @@ from __future__ import annotations
 
 import urllib.request
 from collections.abc import Iterator
+from typing import TYPE_CHECKING
 
 import pytest
 
 from podcast_pipeline import local_web_guard
 from podcast_pipeline.local_web_guard import SESSION_HEADER
 from tests.session_support import SESSION_TOKEN
+
+if TYPE_CHECKING:
+    from playwright.sync_api import Browser
 
 
 @pytest.fixture(autouse=True)
@@ -34,3 +38,17 @@ def _urllib_sends_session_token() -> Iterator[None]:
         yield
     finally:
         urllib.request.install_opener(previous)  # type: ignore[arg-type]
+
+
+@pytest.fixture(scope="module")
+def browser() -> Iterator[Browser]:
+    """One Chromium per test module; every ``new_page()`` still gets a browser context of its own.
+
+    Not one per session: while Playwright's sync API is open, ``asyncio.run`` fails in the main thread.
+    """
+    from playwright.sync_api import sync_playwright
+
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch()
+        yield browser
+        browser.close()

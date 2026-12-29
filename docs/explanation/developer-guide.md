@@ -100,3 +100,8 @@ uv run ruff format --check .
 uv run mypy src tests
 uv run pytest
 ```
+
+Tests have to pass on a busy machine, too. Check an order of events, not a duration: hold the slow part with an event and
+release it after the check. Use the helpers in `tests/session_support.py`: `IdleClock` for idle timeouts, `time_out_once`
+for a CLI deadline, and `HANG_GUARD_SECONDS` for waits that only end a hanging test. Measure "renders quickly" with
+`time.thread_time()`. The `browser` fixture starts Chromium once per test module and gives every page its own context.

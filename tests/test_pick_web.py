@@ -2,11 +2,10 @@ from __future__ import annotations
 
 import json
 import threading
-import time
 import urllib.error
 import urllib.request
 import webbrowser
-from collections.abc import Generator
+from collections.abc import Callable, Generator
 from concurrent.futures import ThreadPoolExecutor
 from functools import partial
 from http.server import HTTPServer, ThreadingHTTPServer
@@ -24,7 +23,7 @@ from podcast_pipeline.entrypoints.pick_web import _PickWebHandler, _ServerContex
 from podcast_pipeline.local_web_guard import SESSION_HEADER
 from podcast_pipeline.pick_core import has_manual_selection_provenance
 from podcast_pipeline.workspace_store import EpisodeWorkspaceLayout, EpisodeWorkspaceStore
-from tests.session_support import SESSION_TOKEN, launch_target
+from tests.session_support import HANG_GUARD_SECONDS, SESSION_TOKEN, IdleClock, launch_target
 
 
 def _setup_workspace(tmp_path: Path) -> tuple[EpisodeWorkspaceStore, dict[str, list[Candidate]]]:
@@ -72,7 +71,7 @@ def pick_server(
     port = int(server.server_address[1])
     base_url = f"http://{host}:{port}"
 
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
     thread.start()
 
     yield server, base_url, ctx, candidates_by_asset
@@ -158,7 +157,7 @@ def test_over_budget_refresh_refuses_assets_and_cached_selection(
     monkeypatch.setattr(pick_core, "MAX_CATALOG_ENTRIES", 1, raising=False)
 
     with pytest.raises(urllib.error.HTTPError) as failure:
-        urllib.request.urlopen(f"{base_url}/api/assets", timeout=5)
+        urllib.request.urlopen(f"{base_url}/api/assets", timeout=HANG_GUARD_SECONDS)
     assert failure.value.code == 409
     assert "directory entries" in json.load(failure.value)["error"]
 
@@ -168,15 +167,15 @@ def test_over_budget_refresh_refuses_assets_and_cached_selection(
         headers={"Content-Type": "application/json"},
     )
     with pytest.raises(urllib.error.HTTPError) as refusal:
-        urllib.request.urlopen(request, timeout=5)
+        urllib.request.urlopen(request, timeout=HANG_GUARD_SECONDS)
     assert refusal.value.code == 409
     assert selected.read_bytes() == before
     assert not ctx.store.layout.state_json.exists()
 
     monkeypatch.setattr(pick_core, "MAX_CATALOG_ENTRIES", 100)
-    with urllib.request.urlopen(f"{base_url}/api/assets", timeout=5) as response:
+    with urllib.request.urlopen(f"{base_url}/api/assets", timeout=HANG_GUARD_SECONDS) as response:
         assert response.status == 200
-    with urllib.request.urlopen(request, timeout=5) as response:
+    with urllib.request.urlopen(request, timeout=HANG_GUARD_SECONDS) as response:
         assert response.status == 200
 
 
@@ -370,7 +369,7 @@ def pick_server_with_tags(
     )
     server = HTTPServer(("127.0.0.1", 0), partial(_PickWebHandler, ctx))
     base_url = f"http://127.0.0.1:{int(server.server_address[1])}"
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
     thread.start()
 
     yield server, base_url, ctx, candidates_by_asset
@@ -433,7 +432,7 @@ def test_picker_tag_snapshot_uses_the_selected_text_generation(
         return selection
 
     monkeypatch.setattr(pick_web, "read_current_selection", replace_after_read)
-    with urllib.request.urlopen(f"{base_url}/api/assets", timeout=5) as response:
+    with urllib.request.urlopen(f"{base_url}/api/assets", timeout=HANG_GUARD_SECONDS) as response:
         assets = json.load(response)
     keywords = next(asset for asset in assets if asset["asset_id"] == asset_id)
     assert reads == 1
@@ -450,7 +449,7 @@ def test_picker_refuses_oversized_selected_tags_without_format_fallback(
     fallback = ctx.store.layout.selected_text_path(asset_id, TextFormat.plain)
     fallback.parent.mkdir(parents=True, exist_ok=True)
     fallback.write_text("fallback", encoding="utf-8")
-    with urllib.request.urlopen(f"{base_url}/api/assets", timeout=5) as response:
+    with urllib.request.urlopen(f"{base_url}/api/assets", timeout=HANG_GUARD_SECONDS) as response:
         keywords = next(asset for asset in json.load(response) if asset["asset_id"] == asset_id)
     assert keywords["selected_text"] == "fallback"
     assert keywords["selected_tags"] == ["fallback"]
@@ -458,7 +457,7 @@ def test_picker_refuses_oversized_selected_tags_without_format_fallback(
     markdown = ctx.store.layout.selected_text_path(asset_id, TextFormat.markdown)
     markdown.write_bytes(b"x" * (8 * 1024 * 1024 + 1))
     with pytest.raises(urllib.error.HTTPError) as failure:
-        urllib.request.urlopen(f"{base_url}/api/assets", timeout=5)
+        urllib.request.urlopen(f"{base_url}/api/assets", timeout=HANG_GUARD_SECONDS)
     assert failure.value.code == 500
     assert fallback.read_text(encoding="utf-8") == "fallback"
 
@@ -896,7 +895,7 @@ def test_post_api_refine_rejects_concurrent_refine_of_same_asset(
 
     def slow(*, workspace: Path, request: RefineRequest) -> Candidate:
         started.set()
-        release.wait(timeout=5)
+        release.wait(HANG_GUARD_SECONDS)
         return cast(Candidate, fake(workspace=workspace, request=request))
 
     monkeypatch.setattr(asset_refine_llm, "refine_asset_text", slow)
@@ -904,14 +903,14 @@ def test_post_api_refine_rejects_concurrent_refine_of_same_asset(
     body = {"asset_id": "description", "instruction": "x", "text": "y"}
     first = threading.Thread(target=lambda: results.append(_post_json(f"{base_url}/api/refine", body)[0]))
     first.start()
-    assert started.wait(timeout=5)
+    assert started.wait(HANG_GUARD_SECONDS)
 
     # The UI stays responsive while the drafter runs, but a second refine of the same asset is refused.
-    assert urllib.request.urlopen(f"{base_url}/api/assets", timeout=5).status == 200
+    assert urllib.request.urlopen(f"{base_url}/api/assets", timeout=HANG_GUARD_SECONDS).status == 200
     assert _post_json(f"{base_url}/api/refine", body)[0] == 409
 
     release.set()
-    first.join(timeout=5)
+    first.join(HANG_GUARD_SECONDS)
     assert results == [200]
 
 
@@ -983,7 +982,7 @@ def test_body_framing_refused(pick_server: _PickServerTuple, framing: str) -> No
         "signed": f"Content-Length: +{length}",
         "eof": f"Content-Length: {length + 1}",
     }
-    with socket.create_connection(("127.0.0.1", server.server_port), timeout=2) as sock:
+    with socket.create_connection(("127.0.0.1", server.server_port), timeout=HANG_GUARD_SECONDS) as sock:
         sock.sendall(
             f"POST /api/select HTTP/1.0\r\nHost: 127.0.0.1:{server.server_port}\r\n"
             f"{SESSION_HEADER}: {SESSION_TOKEN}\r\n"
@@ -998,12 +997,18 @@ def test_body_framing_refused(pick_server: _PickServerTuple, framing: str) -> No
 
 def test_handler_capacity_and_absolute_deadline(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     import socket
-    import time
 
     from podcast_pipeline.entrypoints import pick_web
 
-    monkeypatch.setattr(pick_web, "_REQUEST_TIMEOUT_SECONDS", 0.2, raising=False)
-    server_class = getattr(pick_web, "_PickHTTPServer", ThreadingHTTPServer)
+    monkeypatch.setattr(pick_web, "_REQUEST_TIMEOUT_SECONDS", 0.2)
+    full = threading.Event()
+    setup = _PickWebHandler.setup
+
+    def setup_when_full(handler: _PickWebHandler) -> None:
+        assert full.wait(HANG_GUARD_SECONDS)  # No deadline runs before all slots are taken.
+        setup(handler)
+
+    monkeypatch.setattr(_PickWebHandler, "setup", setup_when_full)
     store, candidates = _setup_workspace(tmp_path)
     ctx = _ServerContext(
         store=store,
@@ -1011,23 +1016,27 @@ def test_handler_capacity_and_absolute_deadline(tmp_path: Path, monkeypatch: pyt
         workspace_state=EpisodeWorkspace(episode_id="test_ep", root_dir="."),
         session_token=SESSION_TOKEN,
     )
-    server = server_class(("127.0.0.1", 0), partial(_PickWebHandler, ctx))
-    thread = threading.Thread(target=server.serve_forever)
+    server = pick_web._PickHTTPServer(("127.0.0.1", 0), partial(_PickWebHandler, ctx))
+    thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01})
     thread.start()
     sockets = []
     try:
         for _ in range(8):
-            sock = socket.create_connection(("127.0.0.1", server.server_port), timeout=2)
+            sock = socket.create_connection(("127.0.0.1", server.server_port), timeout=HANG_GUARD_SECONDS)
             sock.sendall(b"P")
             sockets.append(sock)
-        with socket.create_connection(("127.0.0.1", server.server_port), timeout=2) as busy:
+        with socket.create_connection(("127.0.0.1", server.server_port), timeout=HANG_GUARD_SECONDS) as busy:
             assert b"503" in busy.recv(4096)
-        time.sleep(0.4)
+        full.set()
         for sock in sockets:
             while sock.recv(4096):
                 pass  # Timeout may send 400, but always reaches EOF within the read deadline.
+        monkeypatch.setattr(pick_web, "_REQUEST_TIMEOUT_SECONDS", HANG_GUARD_SECONDS)
+        assert server.slots.acquire(timeout=HANG_GUARD_SECONDS)  # A handler frees its slot just after the EOF.
+        server.slots.release()
         assert urllib.request.urlopen(f"http://127.0.0.1:{server.server_port}/api/assets").status == 200
     finally:
+        full.set()
         for sock in sockets:
             sock.close()
         server.shutdown()
@@ -1073,7 +1082,7 @@ def test_assets_release_workspace_snapshot_before_rendering(
 
     def render_paused(content: str) -> str:
         started.set()
-        assert release.wait(10)
+        assert release.wait(HANG_GUARD_SECONDS)
         return render(content)
 
     monkeypatch.setattr(pick_web, "markdown_to_deterministic_html", render_paused)
@@ -1086,11 +1095,11 @@ def test_assets_release_workspace_snapshot_before_rendering(
     with ThreadPoolExecutor(max_workers=2) as executor:
         response = executor.submit(_assets_by_id, url)
         try:
-            assert started.wait(5)
-            executor.submit(update).result(timeout=3)
+            assert started.wait(HANG_GUARD_SECONDS)
+            executor.submit(update).result(timeout=HANG_GUARD_SECONDS)
         finally:
             release.set()
-        snapshot = response.result(timeout=5)["description"]
+        snapshot = response.result(timeout=HANG_GUARD_SECONDS)["description"]
 
     assert snapshot["custom_selected"] is True
     assert snapshot["selected_candidate_id"] is None
@@ -1312,7 +1321,7 @@ def test_done_waits_for_actual_refinement_publication(
 
     def refine(**kwargs: Any) -> Candidate:
         started.set()
-        assert release.wait(5)
+        assert release.wait(HANG_GUARD_SECONDS)
         return candidate
 
     monkeypatch.setattr(asset_refine_llm, "refine_asset_text", refine)
@@ -1324,12 +1333,12 @@ def test_done_waits_for_actual_refinement_publication(
     )
     worker.start()
     try:
-        assert started.wait(5)
+        assert started.wait(HANG_GUARD_SECONDS)
         assert _post_json(f"{url}/api/done", {})[0] == 409
         assert not ctx.store.layout.candidate_json_path("description", candidate.candidate_id).exists()
     finally:
         release.set()
-        worker.join(5)
+        worker.join(HANG_GUARD_SECONDS)
     assert statuses == [200]
     assert ctx.store.read_candidate("description", candidate.candidate_id) == candidate
     assert not ctx.refining
@@ -1348,34 +1357,52 @@ def test_closing_rejects_new_mutations(pick_server: _PickServerTuple) -> None:
 
 
 def test_picker_closes_only_when_idle(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    from podcast_pipeline.entrypoints import pick_web
-
     _setup_workspace(tmp_path)
+    opened, refining, release = threading.Event(), threading.Event(), threading.Event()
     urls: list[str] = []
-    monkeypatch.setattr(webbrowser, "open", lambda launch_uri: urls.append(launch_target(launch_uri)))
-    monkeypatch.setattr(pick_web, "_IDLE_TIMEOUT_SECONDS", 1.0)
+    clock = IdleClock(monkeypatch, pick_web, _ServerContext)
+    limit = pick_web._IDLE_TIMEOUT_SECONDS
+
+    def browser(launch_uri: str) -> None:
+        urls.append(launch_target(launch_uri))
+        opened.set()
 
     def slow_refine(**kwargs: Any) -> Candidate:
-        time.sleep(1.5)
+        refining.set()
+        assert release.wait(HANG_GUARD_SECONDS)
         return Candidate(asset_id="description", content="Refined")
 
+    monkeypatch.setattr(webbrowser, "open", browser)
     monkeypatch.setattr(asset_refine_llm, "refine_asset_text", slow_refine)
-    runner = threading.Thread(target=pick_web.run_pick_web, kwargs={"workspace": tmp_path, "asset_id": None})
+    runner = threading.Thread(
+        target=pick_web.run_pick_web, kwargs={"workspace": tmp_path, "asset_id": None}, daemon=True
+    )
     runner.start()
-    deadline = time.monotonic() + 5
-    while not urls:
-        assert time.monotonic() < deadline
-        time.sleep(0.01)
-    base, _, token = urls[0].partition("?token=")
-    for _ in range(5):  # What an open page does.
-        time.sleep(0.4)
-        request = urllib.request.Request(f"{base}api/alive", headers={SESSION_HEADER: token})
-        assert urllib.request.urlopen(request).status == 200
-    refine = {"asset_id": "description", "instruction": "x", "text": "y"}
-    assert _post_json(f"{base}api/refine", refine, session_token=token)[0] == 200
-    assert _post_json(f"{base}api/select-custom", {}, session_token=token)[0] == 400
-    runner.join(5)
-    assert not runner.is_alive()
+    try:
+        assert opened.wait(HANG_GUARD_SECONDS)
+        base, _, token = urls[0].partition("?token=")
+        for _ in range(2):  # What an open page does.
+            clock.now += 0.9 * limit
+            clock.assert_stays_open()
+            request = urllib.request.Request(f"{base}api/alive", headers={SESSION_HEADER: token})
+            assert urllib.request.urlopen(request).status == 200
+        refine = {"asset_id": "description", "instruction": "x", "text": "y"}
+        with ThreadPoolExecutor() as pool:
+            response = pool.submit(_post_json, f"{base}api/refine", refine, session_token=token)
+            assert refining.wait(HANG_GUARD_SECONDS)
+            clock.now += 1.5 * limit
+            clock.assert_stays_open()
+            release.set()
+            assert response.result(timeout=HANG_GUARD_SECONDS)[0] == 200
+        assert _post_json(f"{base}api/select-custom", {}, session_token=token)[0] == 400
+        assert runner.is_alive()
+        clock.now += limit
+        runner.join(HANG_GUARD_SECONDS)
+        assert not runner.is_alive()
+    finally:
+        release.set()
+        clock.now += 10 * limit
+        runner.join(10)  # Only after a failure is it still running.
 
 
 def test_server_timeout_drains_handler_before_cli_returns(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1404,7 +1431,7 @@ def test_server_timeout_drains_handler_before_cli_returns(tmp_path: Path, monkey
 
     def refine(**kwargs: Any) -> Candidate:
         started.set()
-        assert release.wait(5)
+        assert release.wait(HANG_GUARD_SECONDS)
         return candidate
 
     monkeypatch.setattr(pick_web._PickHTTPServer, "__init__", capture)
@@ -1423,7 +1450,7 @@ def test_server_timeout_drains_handler_before_cli_returns(tmp_path: Path, monkey
     client = None
     statuses: list[int] = []
     try:
-        assert opened.wait(5)
+        assert opened.wait(HANG_GUARD_SECONDS)
         client = threading.Thread(
             target=lambda: statuses.append(
                 _post_json(
@@ -1434,15 +1461,15 @@ def test_server_timeout_drains_handler_before_cli_returns(tmp_path: Path, monkey
             )
         )
         client.start()
-        assert started.wait(5)
+        assert started.wait(HANG_GUARD_SECONDS)
         servers[0].stop_requested.set()  # Closing drains the same way when idle.
-        assert closing.wait(5)
+        assert closing.wait(HANG_GUARD_SECONDS)
         assert not finished.wait(0.1)
     finally:
         release.set()
         if client is not None:
-            client.join(5)
-        runner.join(5)
+            client.join(HANG_GUARD_SECONDS)
+        runner.join(HANG_GUARD_SECONDS)
     assert finished.is_set()
     assert statuses == [200]
     assert store.read_candidate("description", candidate.candidate_id) == candidate
@@ -1456,13 +1483,28 @@ def test_body_deadline_is_absolute_during_trickle(
     from podcast_pipeline.entrypoints import pick_web
 
     server, _, ctx, _ = pick_server
-    monkeypatch.setattr(pick_web, "_REQUEST_TIMEOUT_SECONDS", 0.15)
-    stop = threading.Event()
-    with socket.create_connection(("127.0.0.1", server.server_port), timeout=1) as sock:
+    monkeypatch.setattr(pick_web, "_REQUEST_TIMEOUT_SECONDS", HANG_GUARD_SECONDS)
+    reading, stop = threading.Event(), threading.Event()
+    monkeypatch.setattr(ctx, "touch", reading.set)  # Called when the headers are accepted.
+
+    class BodyTimer(threading.Timer):
+        """The handler's absolute deadline: short, but only once it reads the body."""
+
+        def __init__(self, interval: float, function: Callable[[], None]) -> None:
+            assert interval == HANG_GUARD_SECONDS
+            super().__init__(0.15, function)
+
+        def run(self) -> None:
+            reading.wait(HANG_GUARD_SECONDS)
+            super().run()
+
+    monkeypatch.setattr(threading, "Timer", BodyTimer)
+    with socket.create_connection(("127.0.0.1", server.server_port), timeout=HANG_GUARD_SECONDS) as sock:
+        # At one byte per 0.02 seconds, the body takes far longer than this client waits.
         sock.sendall(
             f"POST /api/select HTTP/1.0\r\nHost: 127.0.0.1:{server.server_port}\r\n"
             f"{SESSION_HEADER}: {SESSION_TOKEN}\r\n"
-            "Content-Type: application/json\r\nContent-Length: 1000\r\n\r\n".encode()
+            "Content-Type: application/json\r\nContent-Length: 60000\r\n\r\n".encode()
         )
 
         def trickle() -> None:
@@ -1480,7 +1522,7 @@ def test_body_deadline_is_absolute_during_trickle(
             pass  # Bytes still arriving at the closed socket can discard the answer. The deadline applied.
         finally:
             stop.set()
-            sender.join(2)
+            sender.join(HANG_GUARD_SECONDS)
     assert not ctx.store.layout.state_json.exists()
 
 
@@ -1504,7 +1546,7 @@ def test_unreadable_state_answers_assets_without_diagnostics(
 
     monkeypatch.setattr(ctx, "get_assets_json", broken)
     with pytest.raises(urllib.error.HTTPError) as error:
-        urllib.request.urlopen(f"{base_url}/api/assets", timeout=5)
+        urllib.request.urlopen(f"{base_url}/api/assets", timeout=HANG_GUARD_SECONDS)
     assert error.value.code == 500
     payload = error.value.read().decode("utf-8")
     assert str(ctx.store.layout.root) not in payload

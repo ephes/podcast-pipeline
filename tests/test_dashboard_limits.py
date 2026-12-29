@@ -21,7 +21,7 @@ from podcast_pipeline.domain.models import Candidate, TextFormat
 from podcast_pipeline.entrypoints import dashboard_jobs
 from podcast_pipeline.entrypoints import dashboard_web as web
 from podcast_pipeline.transcript_chunker import ChunkerConfig, write_transcript_chunks
-from tests.session_support import SESSION_HEADERS, SESSION_TOKEN
+from tests.session_support import HANG_GUARD_SECONDS, SESSION_HEADERS, SESSION_TOKEN
 
 
 @pytest.fixture
@@ -173,7 +173,7 @@ def test_racing_requests_around_launch_failure(
         attempts.append(1)
         if len(attempts) == 1:
             entered.set()
-            assert release.wait(5)
+            assert release.wait(HANG_GUARD_SECONDS)
             raise RuntimeError("synthetic launch failure")
 
     monkeypatch.setattr(web, "_start_daemon_thread", launch)
@@ -184,11 +184,11 @@ def test_racing_requests_around_launch_failure(
 
     first, second = threading.Thread(target=request), threading.Thread(target=request)
     first.start()
-    assert entered.wait(5)
+    assert entered.wait(HANG_GUARD_SECONDS)
     second.start()
     release.set()
-    first.join(5)
-    second.join(5)
+    first.join(HANG_GUARD_SECONDS)
+    second.join(HANG_GUARD_SECONDS)
     assert sorted(responses) == [200, 503]
     assert sorted(job.status for job in ctx.jobs.values()) == ["failed", "running"]
 
@@ -326,7 +326,7 @@ def test_sse_replays_and_follows_progress_when_reconnect_cursor_is_ahead(ctx: co
         response = await web._DashboardApi(ctx=ctx, on_done=None).serve_job_stream(request)
         assert isinstance(response, StreamingResponse)
         iterator = response.body_iterator.__aiter__()
-        first = str(await asyncio.wait_for(anext(iterator), timeout=1))
+        first = str(await asyncio.wait_for(anext(iterator), HANG_GUARD_SECONDS))
         assert 'id: 1\ndata: {"type": "progress", "message": "first"}' in first
         capture.write("later")
         with ctx.lock:
@@ -457,28 +457,31 @@ def test_body_has_one_total_deadline(
 ) -> None:
     monkeypatch.setattr(web, "REQUEST_BODY_TIMEOUT_SECONDS", 0.05, raising=False)
     received = 0
-    cancelled = False
+    waiting = False
 
     async def receive() -> dict[str, Any]:
-        nonlocal received, cancelled
+        nonlocal received, waiting
+        waiting = True
         try:
-            await asyncio.sleep(0.015 if drip else 60)
-        except asyncio.CancelledError:
-            cancelled = True
-            raise
+            await asyncio.sleep(0.015 if drip else 600)
+        finally:
+            waiting = False
         received += 1
         return {"type": "http.request", "body": b" ", "more_body": True}
 
     async def exercise() -> None:
         request = Request({"type": "http", "headers": []}, receive)
-        response = await asyncio.wait_for(web._DashboardApi(ctx=ctx, on_done=None).handle_transcribe(request), 1)
+        response = await asyncio.wait_for(
+            web._DashboardApi(ctx=ctx, on_done=None).handle_transcribe(request), HANG_GUARD_SECONDS
+        )
         assert response.status_code == 408
         after = received
         await asyncio.sleep(0.03)
         assert received == after
+        assert not waiting
+        assert drip or received == 0
 
     asyncio.run(exercise())
-    assert cancelled
     assert not ctx.jobs
     assert not list(ctx.workspace.iterdir())
 

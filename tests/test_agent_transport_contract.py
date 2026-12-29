@@ -12,10 +12,13 @@ import pytest
 
 from podcast_pipeline import agent_runners, cli_process
 from podcast_pipeline.agent_cli_config import AgentCliConfig
+from tests.session_support import HANG_GUARD_SECONDS, assert_process_ends, time_out_once
 
 
 def run(script: str, text: str = "") -> subprocess.CompletedProcess[str]:
-    return cli_process.run_cli_process([sys.executable, "-c", script], input=text, cwd=None, timeout=3)
+    return cli_process.run_cli_process(
+        [sys.executable, "-c", script], input=text, cwd=None, timeout=HANG_GUARD_SECONDS
+    )
 
 
 def test_early_stdin_close_refuses_success() -> None:
@@ -27,7 +30,7 @@ def test_agent_that_fails_before_reading_a_large_prompt_reports_its_exit_code() 
     config = AgentCliConfig(role="drafter", command=sys.executable, args=("-c", "raise SystemExit(2)"))
     with pytest.raises(cli_process.AgentRunnerError, match="Drafter CLI failed with exit code 2"):
         agent_runners.run_agent_cli(
-            config=config, prompt_text="x" * 200_000, cwd=None, timeout_seconds=10, label="Drafter"
+            config=config, prompt_text="x" * 200_000, cwd=None, timeout_seconds=HANG_GUARD_SECONDS, label="Drafter"
         )
 
 
@@ -58,17 +61,15 @@ def test_large_complete_prompt() -> None:
     assert run("import sys; sys.stdout.write(sys.stdin.read())", text).stdout == text
 
 
-def test_success_retires_redirected_descendant(tmp_path: Path) -> None:
-    marker = tmp_path / "survived"
-    helper = f"import time; from pathlib import Path; time.sleep(0.4); Path({str(marker)!r}).touch()"
+def test_success_retires_redirected_descendant() -> None:
     script = (
         "import subprocess,sys; "
-        f"subprocess.Popen([sys.executable, '-c', {helper!r}], stdin=subprocess.DEVNULL, "
-        "stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL); print('{}')"
+        "helper = subprocess.Popen(['sleep', '600'], stdin=subprocess.DEVNULL, "
+        "stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL); print(helper.pid)"
     )
-    assert run(script).returncode == 0
-    time.sleep(0.6)
-    assert not marker.exists()
+    result = run(script)
+    assert result.returncode == 0
+    assert_process_ends(int(result.stdout))
 
 
 def test_group_signal_precedes_reap(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -122,7 +123,7 @@ def test_thread_construction_failure_reaps_child_and_closes_pipes(monkeypatch: p
         for child in children:
             if child.returncode is None:
                 child.kill()
-                child.wait(timeout=3)
+                child.wait(HANG_GUARD_SECONDS)
             for pipe in (child.stdin, child.stdout, child.stderr):
                 if pipe is not None:
                     pipe.close()
@@ -168,7 +169,7 @@ def test_cleanup_is_finite_and_preserves_timeout(monkeypatch: pytest.MonkeyPatch
 
 def test_lost_ownership_never_signals(monkeypatch: pytest.MonkeyPatch) -> None:
     process = subprocess.Popen([sys.executable, "-c", "pass"], start_new_session=True)
-    process.wait(timeout=3)
+    process.wait(HANG_GUARD_SECONDS)
 
     def forbidden(*args: Any) -> None:
         pytest.fail("cannot signal after reaping the reserved leader")
@@ -202,7 +203,7 @@ def test_invalid_stdout_preserves_nonzero_agent_exit() -> None:
 
     with pytest.raises(cli_process.AgentRunnerError, match=r"Drafter CLI failed with exit code 73;") as caught:
         agent_runners.run_agent_cli(
-            config=config, prompt_text="synthetic", cwd=None, timeout_seconds=3, label="Drafter"
+            config=config, prompt_text="synthetic", cwd=None, timeout_seconds=HANG_GUARD_SECONDS, label="Drafter"
         )
     assert "synthetic" not in str(caught.value)
 
@@ -212,7 +213,7 @@ def test_non_protocol_stdout_keeps_replacement_decoding() -> None:
         [sys.executable, "-c", 'import os; os.write(1, b"progress \\xff done")'],
         input="",
         cwd=None,
-        timeout=3,
+        timeout=HANG_GUARD_SECONDS,
         strict_stdout=False,
     )
     assert result.returncode == 0
@@ -227,16 +228,18 @@ def test_split_multibyte_stdout_is_preserved() -> None:
 def test_darwin_permission_fallback_refuses_descendants() -> None:
     script = (
         "import subprocess,sys,time; "
-        "subprocess.Popen([sys.executable,'-c','import time;time.sleep(10)']);time.sleep(10)"
+        "subprocess.Popen([sys.executable,'-c','import time;time.sleep(60)']);print('ready',flush=True);time.sleep(60)"
     )
-    process = subprocess.Popen([sys.executable, "-c", script], start_new_session=True)
+    process = subprocess.Popen([sys.executable, "-c", script], start_new_session=True, stdout=subprocess.PIPE)
+    assert process.stdout is not None
     try:
-        time.sleep(0.15)
+        assert process.stdout.readline() == b"ready\n"
         os.kill(process.pid, 9)
         cli_process._observe_cli_exit(process.pid, block=True)
         assert not cli_process._darwin_leader_only(process.pid)
     finally:
         cli_process._kill_process_group(process)
+        process.stdout.close()
 
 
 def test_interruption_retains_primary_and_cleans(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -344,7 +347,7 @@ def test_stopped_cli_may_clean_up_before_it_is_killed(
         command = [sys.executable, "-c", "import subprocess, sys; subprocess.run(sys.argv[1:])", *command]
 
     def stop_once_ready(*args: Any) -> None:
-        deadline = time.monotonic() + 10
+        deadline = time.monotonic() + HANG_GUARD_SECONDS
         while not ready.exists():
             assert time.monotonic() < deadline
             time.sleep(0.01)
@@ -359,25 +362,33 @@ def test_stopped_cli_may_clean_up_before_it_is_killed(
 
 @pytest.mark.parametrize("second_interrupt", [False, True])
 def test_cli_ignoring_sigterm_is_killed_after_the_grace_period(
-    monkeypatch: pytest.MonkeyPatch, second_interrupt: bool
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, second_interrupt: bool
 ) -> None:
-    monkeypatch.setattr(cli_process, "CLI_TERMINATE_SECONDS", 30.0 if second_interrupt else 0.3)
+    # The second interrupt ends a grace period that would outlast the command itself.
+    monkeypatch.setattr(cli_process, "CLI_TERMINATE_SECONDS", 3600.0 if second_interrupt else 0.3)
     signals: list[int] = []
+    running: list[bool] = []
     real_killpg = os.killpg
 
     def record(pid: int, sig: int) -> None:
         signals.append(sig)
+        running.append(cli_process._observe_cli_exit(pid) is None)
         real_killpg(pid, sig)
         if second_interrupt and sig == signal.SIGTERM:
             raise KeyboardInterrupt
 
     monkeypatch.setattr(cli_process.os, "killpg", record)
-    script = "import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); time.sleep(30)"
-    started = time.monotonic()
+    ready = tmp_path / "ready"
+    script = (
+        "import pathlib, signal, sys, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); "
+        "pathlib.Path(sys.argv[1]).touch(); time.sleep(60)"
+    )
+    time_out_once(monkeypatch, ready.exists)
     with pytest.raises(subprocess.TimeoutExpired) as caught:
-        cli_process.run_cli_process([sys.executable, "-c", script], input="", cwd=None, timeout=1)
+        cli_process.run_cli_process([sys.executable, "-c", script, str(ready)], input="", cwd=None, timeout=0.1)
     assert signals == [signal.SIGTERM, signal.SIGKILL]
-    assert time.monotonic() - started < 10
+    assert running == [True, True]
+    assert caught.value.timeout == 0.1
     assert not getattr(caught.value, "__notes__", [])
 
 
@@ -404,7 +415,7 @@ def test_tool_behind_a_wrapper_may_clean_up_after_too_much_output(
     wrapper = "import subprocess, sys; subprocess.run(sys.argv[1:], stderr=subprocess.DEVNULL)"
     command = [sys.executable, "-c", wrapper, sys.executable, "-c", tool, str(cleaned), str(tmp_path / "ready")]
     with pytest.raises(cli_process.AgentRunnerError, match="stdout exceeded 4096 byte limit"):
-        cli_process.run_cli_process(command, input="", cwd=None, timeout=10)
+        cli_process.run_cli_process(command, input="", cwd=None, timeout=HANG_GUARD_SECONDS)
     assert cleaned.exists()
 
 
@@ -413,10 +424,10 @@ def test_calls_of_a_closing_program_stop_and_do_not_start(tmp_path: Path) -> Non
     command = [sys.executable, "-c", _CLEANUP_ON_SIGTERM, str(cleaned), str(ready)]
     with cli_process.stop_cli_calls_when(ready.exists):
         with pytest.raises(cli_process.AgentRunnerError, match="program is closing"):
-            cli_process.run_cli_process(command, input="", cwd=None, timeout=10)
+            cli_process.run_cli_process(command, input="", cwd=None, timeout=HANG_GUARD_SECONDS)
         assert cleaned.exists()
         cleaned.unlink()
         with pytest.raises(cli_process.AgentRunnerError, match="program is closing"):
-            cli_process.run_cli_process(command, input="", cwd=None, timeout=10)
+            cli_process.run_cli_process(command, input="", cwd=None, timeout=HANG_GUARD_SECONDS)
     assert not cleaned.exists()
     assert run("print('{}')").returncode == 0

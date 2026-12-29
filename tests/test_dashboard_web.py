@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import socket
 import threading
@@ -21,7 +22,7 @@ from podcast_pipeline.entrypoints.dashboard_jobs import ProgressCapture
 from podcast_pipeline.entrypoints.dashboard_web import create_dashboard_app
 from podcast_pipeline.pick_core import has_manual_selection_provenance
 from podcast_pipeline.workspace_store import EpisodeWorkspaceStore
-from tests.session_support import SESSION_TOKEN, launch_target
+from tests.session_support import HANG_GUARD_SECONDS, SESSION_TOKEN, launch_target
 
 
 def _setup_workspace(tmp_path: Path) -> EpisodeWorkspaceStore:
@@ -41,6 +42,14 @@ def _setup_workspace(tmp_path: Path) -> EpisodeWorkspaceStore:
 
 
 _DashboardServerTuple = tuple[uvicorn.Server, str, DashboardContext]
+
+
+class _PromptServer(uvicorn.Server):
+    """Sees ``should_exit`` sooner than uvicorn, which looks every 0.1 seconds."""
+
+    async def main_loop(self) -> None:
+        while not self.should_exit:
+            await asyncio.sleep(0.01)
 
 
 def _start_dashboard_server(ctx: DashboardContext) -> tuple[uvicorn.Server, socket.socket, threading.Thread, str]:
@@ -66,7 +75,7 @@ def _start_dashboard_server(ctx: DashboardContext) -> tuple[uvicorn.Server, sock
         access_log=False,
         log_level="error",
     )
-    server = uvicorn.Server(config=config)
+    server = _PromptServer(config=config)
     holder["server"] = server
 
     thread = threading.Thread(
@@ -76,13 +85,8 @@ def _start_dashboard_server(ctx: DashboardContext) -> tuple[uvicorn.Server, sock
     )
     thread.start()
 
-    deadline = time.time() + 5
-    while time.time() < deadline:
-        try:
-            urllib.request.urlopen(f"{base_url}/api/jobs", timeout=0.25)
-            break
-        except Exception:
-            time.sleep(0.05)
+    # The socket listens already, so the first answer comes as soon as the server runs.
+    urllib.request.urlopen(f"{base_url}/api/jobs", timeout=HANG_GUARD_SECONDS).close()
 
     return server, sock, thread, base_url
 
@@ -99,7 +103,7 @@ def dashboard_server(
     yield server, base_url, ctx
 
     server.should_exit = True
-    thread.join(timeout=5)
+    thread.join(HANG_GUARD_SECONDS)
     sock.close()
 
 
@@ -114,7 +118,7 @@ def bare_dashboard_server(
     yield server, base_url, ctx
 
     server.should_exit = True
-    thread.join(timeout=5)
+    thread.join(HANG_GUARD_SECONDS)
     sock.close()
 
 
@@ -153,7 +157,7 @@ def dashboard_server_with_tags(
     yield server, base_url, ctx
 
     server.should_exit = True
-    thread.join(timeout=5)
+    thread.join(HANG_GUARD_SECONDS)
     sock.close()
 
 
@@ -780,7 +784,7 @@ def test_job_endpoints_serialize_bytes_progress(dashboard_server: _DashboardServ
 
     stream_resp = urllib.request.urlopen(
         f"{base_url}/api/jobs/{job.job_id}/stream",
-        timeout=2,
+        timeout=HANG_GUARD_SECONDS,
     )
     assert stream_resp.status == 200
     stream_lines: list[str] = []
@@ -839,7 +843,7 @@ def test_post_api_draft_creates_job(
     assert resp.status == 200
     data = json.loads(resp.read().decode("utf-8"))
     assert "job_id" in data
-    assert completed.wait(5)
+    assert completed.wait(HANG_GUARD_SECONDS)
 
     with ctx.lock:
         job = ctx.jobs.get(data["job_id"])
@@ -1230,9 +1234,9 @@ def test_refine_job_adds_candidate(dashboard_server: _DashboardServerTuple, monk
     )
     job_id = json.loads(urllib.request.urlopen(req).read().decode("utf-8"))["job_id"]
 
-    deadline = time.time() + 5
+    deadline = time.monotonic() + HANG_GUARD_SECONDS
     job: dict[str, Any] = {}
-    while time.time() < deadline:
+    while time.monotonic() < deadline:
         job = json.loads(urllib.request.urlopen(f"{base_url}/api/jobs/{job_id}").read().decode("utf-8"))
         if job["status"] != "running":
             break

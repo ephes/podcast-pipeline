@@ -19,13 +19,13 @@ from podcast_pipeline.pick_core import (
     write_selected_tags,
 )
 from podcast_pipeline.workspace_store import EpisodeWorkspaceStore
-from tests.session_support import SESSION_TOKEN
+from tests.session_support import HANG_GUARD_SECONDS, SESSION_TOKEN
 
 
 def _custom_process(root: str, asset: str, barrier: Any) -> None:
     store = EpisodeWorkspaceStore(Path(root))
     stale = load_workspace(store)
-    barrier.wait(10)
+    barrier.wait(HANG_GUARD_SECONDS)
     save_custom_selection(store=store, workspace=stale, asset_id=asset, candidates=[], text=f"synthetic {asset}")
 
 
@@ -42,13 +42,13 @@ def test_independent_process_selections_survive(tmp_path: Path) -> None:
         worker.start()
     try:
         for worker in workers:
-            worker.join(15)
+            worker.join(HANG_GUARD_SECONDS)
             assert worker.exitcode == 0
     finally:
         for worker in workers:
             if worker.is_alive():
                 worker.terminate()
-                worker.join(5)
+                worker.join(HANG_GUARD_SECONDS)
     state = store.read_state()
     for asset in ["title_detail", "description"]:
         assert has_manual_selection_provenance(state, asset)
@@ -173,7 +173,7 @@ def test_same_asset_artifacts_and_metadata_share_lock(tmp_path: Path, monkeypatc
     def pause(*args: Any, **kwargs: Any) -> Path:
         path = original(*args, **kwargs)
         published.set()
-        assert release.wait(5)
+        assert release.wait(HANG_GUARD_SECONDS)
         return path
 
     monkeypatch.setattr(stores[0], "write_selected_text", pause)
@@ -186,14 +186,14 @@ def test_same_asset_artifacts_and_metadata_share_lock(tmp_path: Path, monkeypatc
 
     first, second = threading.Thread(target=select, args=(0,)), threading.Thread(target=select, args=(1,))
     first.start()
-    assert published.wait(5)
+    assert published.wait(HANG_GUARD_SECONDS)
     second.start()
     try:
         second_done.wait(0.2)
     finally:
         release.set()
-        first.join(5)
-        second.join(5)
+        first.join(HANG_GUARD_SECONDS)
+        second.join(HANG_GUARD_SECONDS)
     assert errors == [None, None]
     selected = stores[0].read_state().assets[0].selected_candidate_id
     text = stores[0].layout.selected_text_path("title_detail", TextFormat.plain).read_text().strip()
@@ -253,7 +253,7 @@ def test_review_completion_preserves_concurrent_selection(
         snapshot = original(self, *args, **kwargs)
         if threading.current_thread().name == "synthetic-review":
             read.set()
-            assert release.wait(5)
+            assert release.wait(HANG_GUARD_SECONDS)
         return snapshot
 
     monkeypatch.setattr(EpisodeWorkspaceStore, "read_selection_snapshot", pause_after_snapshot)
@@ -290,14 +290,14 @@ def test_review_completion_preserves_concurrent_selection(
     first = threading.Thread(target=review, name="synthetic-review")
     second = threading.Thread(target=select)
     first.start()
-    assert read.wait(5)
+    assert read.wait(HANG_GUARD_SECONDS)
     second.start()
     try:
-        assert selection_done.wait(5)
+        assert selection_done.wait(HANG_GUARD_SECONDS)
     finally:
         release.set()
-        first.join(5)
-        second.join(5)
+        first.join(HANG_GUARD_SECONDS)
+        second.join(HANG_GUARD_SECONDS)
     assert not first.is_alive() and not second.is_alive()
     if concurrent_asset == "description":
         from podcast_pipeline.review_loop_orchestrator import ReviewSelectionConflict

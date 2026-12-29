@@ -15,12 +15,18 @@ from typer.testing import CliRunner
 from podcast_pipeline import cms_examples
 from podcast_pipeline.entrypoints.cli import app
 from tests.cms_support import mock_cms_pages
+from tests.session_support import HANG_GUARD_SECONDS
 
 _REDIRECTS = {
     "/redirect-large": "/list",
     "/redirect-compressed": "/list",
     "/redirect-loop": "/redirect-loop",
 }
+# Far more than socket buffers hold: only a client that reads the whole body lets the server send all of it.
+_LARGE_CHUNKS = 1024
+_LARGE_BYTES = _LARGE_CHUNKS * 65536
+_DRIP_TIMEOUT_SECONDS = 1.0
+_released = threading.Event()  # Set when a test ends: the answers that a client must not wait for.
 
 
 def _send_redirect(handler: BaseHTTPRequestHandler, path: str, sent: dict[str, int]) -> None:
@@ -34,8 +40,7 @@ def _send_redirect(handler: BaseHTTPRequestHandler, path: str, sent: dict[str, i
         if path == "/redirect-compressed":
             handler.wfile.write(gzip.compress(b"x" * (9 * 1024 * 1024)))
         elif path == "/redirect-large":
-            for _ in range(32):
-                time.sleep(0.01)
+            for _ in range(_LARGE_CHUNKS):
                 handler.wfile.write(b"x" * 65536)
                 handler.wfile.flush()
                 sent[path] += 65536
@@ -46,17 +51,17 @@ def _send_redirect(handler: BaseHTTPRequestHandler, path: str, sent: dict[str, i
 def _send_body(handler: BaseHTTPRequestHandler, path: str, sent: dict[str, int]) -> None:
     item = {"id": 42, "title": "Episode", "description": "<p>Notes</p>"}
     if path in {"/large", "/error"}:
-        for _ in range(32):
-            time.sleep(0.01)
+        for _ in range(_LARGE_CHUNKS):
             handler.wfile.write(b"x" * 65536)
             handler.wfile.flush()
             sent[path] += 65536
     elif path == "/stall":
         handler.wfile.write(b"[")
         handler.wfile.flush()
-        time.sleep(0.9)
+        _released.wait(HANG_GUARD_SECONDS)
     elif path == "/drip":
-        for _ in range(30):
+        started = time.monotonic()
+        while time.monotonic() - started < 1.1 * _DRIP_TIMEOUT_SECONDS:
             time.sleep(0.03)
             handler.wfile.write(b" ")
             handler.wfile.flush()
@@ -74,6 +79,7 @@ def _send_body(handler: BaseHTTPRequestHandler, path: str, sent: dict[str, int])
 @pytest.fixture
 def cms_server() -> Iterator[tuple[str, dict[str, int]]]:
     sent: dict[str, int] = {}
+    _released.clear()
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, format: str, *args: object) -> None:
@@ -82,7 +88,7 @@ def cms_server() -> Iterator[tuple[str, dict[str, int]]]:
         def do_GET(self) -> None:
             path = self.path.split("?")[0]
             if path == "/headers":
-                time.sleep(0.6)
+                _released.wait(HANG_GUARD_SECONDS)
             status = 500 if path == "/error" else 200
             if path in _REDIRECTS:
                 _send_redirect(self, path, sent)
@@ -98,14 +104,15 @@ def cms_server() -> Iterator[tuple[str, dict[str, int]]]:
                 pass
 
     server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
     thread.start()
     try:
         yield f"http://127.0.0.1:{server.server_port}", sent
     finally:
+        _released.set()
         server.shutdown()
         server.server_close()
-        thread.join(timeout=2)
+        thread.join(HANG_GUARD_SECONDS)
 
 
 @pytest.mark.parametrize(
@@ -142,7 +149,7 @@ def test_cms_fetch_failure_preserves_export(
             "--limit",
             "1",
             "--timeout-seconds",
-            "0.3",
+            "0.3" if message == "timeout" else str(HANG_GUARD_SECONDS),
         ],
     )
     assert result.exit_code != 0
@@ -150,7 +157,7 @@ def test_cms_fetch_failure_preserves_export(
     assert output.read_bytes() == b"existing corpus\n"
     assert list(tmp_path.iterdir()) == [output]
     if path in {"large", "error"}:
-        assert sent[f"/{path}"] < 32 * 65536
+        assert sent[f"/{path}"] < _LARGE_BYTES
 
 
 @pytest.mark.parametrize("path", ["list", "wagtail"])
@@ -180,17 +187,17 @@ def test_cms_fetch_follows_redirect_without_reading_its_body(
         raise AssertionError("response body must only be read through the bounded stream")
 
     monkeypatch.setattr(httpx.Response, "read", eager_read)
-    examples = cms_examples.fetch_cms_examples(api_url=f"{url}/{path}", limit=1, timeout_seconds=5)
+    examples = cms_examples.fetch_cms_examples(api_url=f"{url}/{path}", limit=1, timeout_seconds=HANG_GUARD_SECONDS)
     assert len(examples) == 1
     assert examples[0].page_id == "42"
     if path == "redirect-large":
-        assert sent[f"/{path}"] < 32 * 65536
+        assert sent[f"/{path}"] < _LARGE_BYTES
 
 
 def test_cms_fetch_timeout_is_per_read_not_whole_request(cms_server: tuple[str, dict[str, int]]) -> None:
     # Documented limit: a slow drip inside the byte limit is not cut off by the timeout.
     url, _ = cms_server
-    examples = cms_examples.fetch_cms_examples(api_url=f"{url}/drip", limit=1, timeout_seconds=0.3)
+    examples = cms_examples.fetch_cms_examples(api_url=f"{url}/drip", limit=1, timeout_seconds=_DRIP_TIMEOUT_SECONDS)
     assert len(examples) == 1
 
 

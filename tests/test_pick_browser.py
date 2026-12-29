@@ -3,7 +3,7 @@
 from collections.abc import Iterator
 
 import pytest
-from playwright.sync_api import Page, expect, sync_playwright
+from playwright.sync_api import Browser, Page, expect
 
 from podcast_pipeline.entrypoints.pick_web import _DEFAULT_REFINE_DEADLINE_MS, _build_html_page
 
@@ -40,18 +40,14 @@ window.alert = message => window.lastAlert = message;
 
 
 @pytest.fixture
-def page() -> Iterator[Page]:
-    with sync_playwright() as playwright:
-        browser = playwright.chromium.launch()
-        page = browser.new_page()
-        page.add_init_script(FAKE_API)
-        page.route(
-            "http://picker.test/", lambda route: route.fulfill(body=_build_html_page(), content_type="text/html")
-        )
-        page.goto("http://picker.test/")
-        expect(page.locator("#custom-text")).to_be_visible()
-        yield page
-        browser.close()
+def page(browser: Browser) -> Iterator[Page]:
+    page = browser.new_page()
+    page.add_init_script(FAKE_API)
+    page.route("http://picker.test/", lambda route: route.fulfill(body=_build_html_page(), content_type="text/html"))
+    page.goto("http://picker.test/")
+    expect(page.locator("#custom-text")).to_be_visible()
+    yield page
+    page.close()
 
 
 @pytest.mark.parametrize("phase", ["hold", "bodyHold"])

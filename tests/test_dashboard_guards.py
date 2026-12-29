@@ -23,12 +23,12 @@ from starlette.testclient import TestClient
 from podcast_pipeline.auphonic_api import AuphonicApiError, OutputDigest
 from podcast_pipeline.dashboard_context import DashboardContext
 from podcast_pipeline.domain.models import Asset, AssetKind, Candidate, EpisodeWorkspace, TextFormat
-from podcast_pipeline.entrypoints import dashboard_jobs, dashboard_web, produce
+from podcast_pipeline.entrypoints import dashboard_jobs, dashboard_web, pick_web, produce
 from podcast_pipeline.entrypoints.pick_web import _PickWebHandler, _ServerContext
 from podcast_pipeline.local_web_guard import check_request
 from podcast_pipeline.transcript_chunker import ChunkerConfig, write_transcript_chunks
 from podcast_pipeline.workspace_store import EpisodeWorkspaceStore
-from tests.session_support import SESSION_HEADERS, SESSION_TOKEN
+from tests.session_support import HANG_GUARD_SECONDS, SESSION_HEADERS, SESSION_TOKEN
 
 _PORT = 8765
 _BASE = f"http://127.0.0.1:{_PORT}"
@@ -492,7 +492,7 @@ def pick_port(tmp_path: Path) -> Generator[int, None, None]:
         session_token=SESSION_TOKEN,
     )
     server = HTTPServer(("127.0.0.1", 0), partial(_PickWebHandler, ctx))
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
     thread.start()
     yield int(server.server_address[1])
     server.shutdown()
@@ -500,7 +500,7 @@ def pick_port(tmp_path: Path) -> Generator[int, None, None]:
 
 
 def _pick_request(port: int, method: str, path: str, headers: dict[str, str], body: bytes | None = None) -> int:
-    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=HANG_GUARD_SECONDS)
     try:
         conn.putrequest(method, path, skip_host=True)
         for name, value in {**SESSION_HEADERS, **headers}.items():
@@ -613,7 +613,7 @@ def test_timed_out_summarize_job_fails_and_frees_the_stage(tmp_path: Path, monke
     assert first.status_code == 200
     job_id = first.json()["job_id"]
 
-    deadline = time.monotonic() + 15
+    deadline = time.monotonic() + HANG_GUARD_SECONDS
     while time.monotonic() < deadline:
         with ctx.lock:
             job = ctx.jobs[job_id]
@@ -679,9 +679,12 @@ def test_valid_tcp_port_is_admitted(host: str, port: str) -> None:
 
 
 @pytest.mark.parametrize("port", ["9" * 5000, "²", "0", "65536"], ids=["long", "unicode", "zero", "range"])
-def test_pick_malformed_port_is_rejected_before_body(pick_port: int, port: str) -> None:
-    # No body is sent: accepting this Host would block reading the declared payload.
-    conn = http.client.HTTPConnection("127.0.0.1", pick_port, timeout=1)
+def test_pick_malformed_port_is_rejected_before_body(
+    pick_port: int, port: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # No body is sent: accepting this Host would block reading the declared payload, longer than this client waits.
+    monkeypatch.setattr(pick_web, "_REQUEST_TIMEOUT_SECONDS", 10 * HANG_GUARD_SECONDS)
+    conn = http.client.HTTPConnection("127.0.0.1", pick_port, timeout=HANG_GUARD_SECONDS)
     try:
         conn.request(
             "POST",
@@ -725,7 +728,7 @@ def test_dashboard_guard_rejections_forbid_framing(ctx: DashboardContext) -> Non
 
 
 def _pick_response_headers(port: int, method: str, path: str, headers: dict[str, str]) -> tuple[int, Any]:
-    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=HANG_GUARD_SECONDS)
     try:
         conn.putrequest(method, path, skip_host=True)
         for name, value in {**SESSION_HEADERS, **headers}.items():

@@ -4,7 +4,7 @@ from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
-from playwright.sync_api import Page, expect, sync_playwright
+from playwright.sync_api import Browser, Page, expect
 
 from podcast_pipeline.entrypoints.pick_web import _build_html_page
 
@@ -57,23 +57,21 @@ window.confirm = () => true;
 
 
 @pytest.fixture
-def page(request: pytest.FixtureRequest) -> Iterator[Page]:
-    with sync_playwright() as playwright:
-        browser = playwright.chromium.launch()
-        page = browser.new_page()
-        held_episode = getattr(request, "param", False)
-        setup = "\nserver.holds = ['GET /api/episode'];" if held_episode else ""
-        page.add_init_script(FAKE_API + setup)
-        page.route(
-            "http://dashboard.test/", lambda route: route.fulfill(body=DASHBOARD.read_text(), content_type="text/html")
-        )
-        page.goto("http://dashboard.test/")
-        if held_episode:
-            page.wait_for_function("server.pending.length === 1")
-        else:
-            page.wait_for_function("state.episodeData !== null")
-        yield page
-        browser.close()
+def page(request: pytest.FixtureRequest, browser: Browser) -> Iterator[Page]:
+    page = browser.new_page()
+    held_episode = getattr(request, "param", False)
+    setup = "\nserver.holds = ['GET /api/episode'];" if held_episode else ""
+    page.add_init_script(FAKE_API + setup)
+    page.route(
+        "http://dashboard.test/", lambda route: route.fulfill(body=DASHBOARD.read_text(), content_type="text/html")
+    )
+    page.goto("http://dashboard.test/")
+    if held_episode:
+        page.wait_for_function("server.pending.length === 1")
+    else:
+        page.wait_for_function("state.episodeData !== null")
+    yield page
+    page.close()
 
 
 def pick(page: Page, asset: str = "title_detail") -> None:
@@ -609,6 +607,7 @@ def posts(page: Page, suffix: str) -> int:
 
 def test_many_jobs_leave_connections_for_other_requests(page: Page) -> None:
     """A browser opens six connections per server; a stream per job would block every further request."""
+    page.clock.install()
     page.evaluate(JOBS_API)
     page.evaluate("""() => {
       window.done = [];
@@ -624,7 +623,8 @@ def test_many_jobs_leave_connections_for_other_requests(page: Page) -> None:
       jobs.job7.status = 'failed';
       jobs.job7.error = 'Synthetic reason';
     }""")
-    expect(page.locator("#draft-log")).to_contain_text("Job failed: Synthetic reason", timeout=8000)
+    page.clock.run_for(2001)  # The other jobs are polled every two seconds.
+    expect(page.locator("#draft-log")).to_contain_text("Job failed: Synthetic reason")
     assert page.evaluate("done") == [[7, "failed"]]
     lines = page.locator("#draft-log .log-line").all_inner_texts()
     assert (lines.count("Line 7"), lines.count("More of 7")) == (1, 1)

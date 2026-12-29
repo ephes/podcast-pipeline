@@ -12,6 +12,7 @@ from podcast_pipeline.asset_candidates_llm import generate_single_asset_candidat
 from podcast_pipeline.domain.intermediate_formats import EpisodeSummary
 from podcast_pipeline.tag_assets import TagConfigError, _load_examples
 from podcast_pipeline.workspace_store import EpisodeWorkspaceStore
+from tests.session_support import HANG_GUARD_SECONDS
 
 
 def test_fifo_corpus_refuses_without_waiting(tmp_path: Path) -> None:
@@ -23,7 +24,9 @@ def test_fifo_corpus_refuses_without_waiting(tmp_path: Path) -> None:
         "\nexcept TagConfigError: raise SystemExit(0)"
         "\nraise SystemExit(1)"
     )
-    result = subprocess.run([sys.executable, "-c", script, str(corpus)], timeout=3, capture_output=True)
+    result = subprocess.run(
+        [sys.executable, "-c", script, str(corpus)], timeout=HANG_GUARD_SECONDS, capture_output=True
+    )
     assert result.returncode == 0, result.stderr.decode()
 
 

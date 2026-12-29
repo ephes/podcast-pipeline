@@ -10,7 +10,7 @@ from podcast_pipeline.dashboard_context import DashboardContext
 from podcast_pipeline.entrypoints.dashboard_web import create_dashboard_app
 from podcast_pipeline.entrypoints.ingest import run_ingest
 from podcast_pipeline.workspace_store import EpisodeWorkspaceStore, WorkspaceStoreError
-from tests.session_support import SESSION_HEADERS, SESSION_TOKEN
+from tests.session_support import HANG_GUARD_SECONDS, SESSION_HEADERS, SESSION_TOKEN
 
 
 @pytest.mark.parametrize("method", ["PUT", "DELETE"])
@@ -86,7 +86,7 @@ def test_concurrent_editorial_updates_survive(tmp_path: Path, monkeypatch: pytes
     (media / "host.flac").write_bytes(b"audio")
 
     def other_update() -> None:
-        assert read_started.wait(2)
+        assert read_started.wait(HANG_GUARD_SECONDS)
         try:
             if ingest:
                 run_ingest(workspace=tmp_path, reaper_media_dir=media, tracks_glob="*.flac")
@@ -98,8 +98,8 @@ def test_concurrent_editorial_updates_survive(tmp_path: Path, monkeypatch: pytes
     with ThreadPoolExecutor(max_workers=2) as pool:
         a = pool.submit(first.set_editorial_notes, "description", "first")
         b = pool.submit(other_update)
-        a.result(timeout=5)
-        b.result(timeout=5)
+        a.result(timeout=HANG_GUARD_SECONDS)
+        b.result(timeout=HANG_GUARD_SECONDS)
     data = store.read_episode_yaml()
     assert data["editorial_notes"]["description"] == "first"
     if ingest:

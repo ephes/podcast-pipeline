@@ -131,7 +131,9 @@ class StalledStream(httpx.AsyncByteStream):
 
 
 @pytest.mark.parametrize("cms", [False, True])
-def test_stalled_io_is_cancelled(cms: bool) -> None:
+def test_stalled_io_is_cancelled(monkeypatch: pytest.MonkeyPatch, cms: bool) -> None:
+    # The modules' own clock stands still: a pause before the stall must not count as the end of the budget.
+    monkeypatch.setattr(cms_api if cms else auphonic_api, "time", Clock())
     stream = StalledStream()
     transport = httpx.MockTransport(lambda request: httpx.Response(200, stream=stream))
     if cms:
@@ -170,9 +172,13 @@ def test_sync_only_auphonic_transport_rejected_before_requests() -> None:
         )
 
 
-def test_cms_response_budget_does_not_limit_upload_phase() -> None:
+def test_cms_response_budget_does_not_limit_upload_phase(monkeypatch: pytest.MonkeyPatch) -> None:
+    clock = Clock()
+    monkeypatch.setattr(cms_api, "time", clock)
+
     async def handler(request: httpx.Request) -> httpx.Response:
         await asyncio.sleep(0.04)
+        clock.now += 0.04
         return httpx.Response(200, json={"id": 1, "latest_revision_id": 9})
 
     with cms_api.DjangoCastClient(

@@ -13,6 +13,7 @@ import pytest
 from podcast_pipeline import transcript_chunker as chunker
 from podcast_pipeline.dashboard_context import DashboardContext
 from podcast_pipeline.workspace_store import EpisodeWorkspaceLayout
+from tests.session_support import HANG_GUARD_SECONDS
 
 
 def _publish(root: str, connection: Connection, max_tokens: int, pause_gap: bool, fail: bool) -> None:
@@ -64,7 +65,7 @@ def _dashboard_count(root: str, connection: Connection) -> None:
 
 
 def _receive(connection: Connection) -> Any:
-    assert connection.poll(10), "child did not reach its barrier"
+    assert connection.poll(HANG_GUARD_SECONDS), "child did not reach its barrier"
     return connection.recv()
 
 
@@ -170,7 +171,7 @@ def test_two_writers_and_reader_share_publication_boundary(tmp_path: Path, faile
             if process.pid is not None:
                 if process.is_alive():
                     process.terminate()
-                process.join(10)
+                process.join(HANG_GUARD_SECONDS)
 
 
 @pytest.mark.parametrize("failed_swap", [False, True])
@@ -202,7 +203,7 @@ def test_dashboard_count_waits_for_chunk_swap(tmp_path: Path, failed_swap: bool)
             if process.pid is not None:
                 if process.is_alive():
                     process.terminate()
-                process.join(10)
+                process.join(HANG_GUARD_SECONDS)
 
 
 def test_killed_publisher_recovers_previous_before_failing_new_stage(
@@ -219,7 +220,7 @@ def test_killed_publisher_recovers_previous_before_failing_new_stage(
         parent.send("continue")
         assert _receive(parent) == "gap"
         publisher.kill()
-        publisher.join(10)
+        publisher.join(HANG_GUARD_SECONDS)
         assert not publisher.is_alive()
         assert not layout.transcript_chunks_dir.exists()
         assert len(list(layout.transcript_dir.glob(".chunks-previous-*"))) == 1
@@ -244,7 +245,7 @@ def test_killed_publisher_recovers_previous_before_failing_new_stage(
     finally:
         if publisher.is_alive():
             publisher.kill()
-        publisher.join(10)
+        publisher.join(HANG_GUARD_SECONDS)
 
 
 @pytest.mark.parametrize(

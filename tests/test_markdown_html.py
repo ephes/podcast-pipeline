@@ -602,9 +602,9 @@ def test_markdown_url_with_underscores_stays_whole_as_autolink() -> None:
     ],
 )
 def test_markdown_long_underscore_and_bracket_runs_render_quickly(markdown: str) -> None:
-    started = time.perf_counter()
+    started = time.thread_time()
     markdown_to_deterministic_html(markdown)
-    assert time.perf_counter() - started < 5
+    assert time.thread_time() - started < 5
 
 
 def test_markdown_bare_urls_become_links_without_trailing_punctuation() -> None:
@@ -796,9 +796,9 @@ def test_backtick_in_autolink_inside_link_label_stays_literal() -> None:
 )
 def test_unclosed_destination_shared_by_many_openers_renders_quickly(markdown: str) -> None:
     # Openers that share a closing bracket must not rescan its unclosed destination each.
-    started = time.perf_counter()
+    started = time.thread_time()
     rendered = markdown_to_deterministic_html(markdown)
-    assert time.perf_counter() - started < 5
+    assert time.thread_time() - started < 5
     assert "<a " not in rendered
 
 
@@ -806,9 +806,9 @@ def test_literal_angle_brackets_in_link_labels_render_quickly() -> None:
     # Each invalid autolink must fail locally, even with a distant closing angle bracket.
     links = "[<](/a) " * 40_000
     code = "x" * 12_000_000
-    started = time.perf_counter()
+    started = time.thread_time()
     rendered = markdown_to_deterministic_html(f"{links}`{code}`>")
-    assert time.perf_counter() - started < 5
+    assert time.thread_time() - started < 5
     assert rendered.count('<a href="/a">&lt;</a>') == 40_000
 
 
@@ -851,9 +851,9 @@ def test_markdown_strikethrough_needs_double_tildes_next_to_text() -> None:
     ],
 )
 def test_markdown_bare_urls_strikethrough_and_breaks_render_quickly(markdown: str) -> None:
-    started = time.perf_counter()
+    started = time.thread_time()
     markdown_to_deterministic_html(markdown)
-    assert time.perf_counter() - started < 5
+    assert time.thread_time() - started < 5
 
 
 def test_explicit_references_share_the_first_document_definition() -> None:
@@ -954,13 +954,13 @@ def test_multiline_code_in_reference_label_keeps_definition_literal(before: bool
 
 def test_document_definitions_and_nested_reference_labels_scale() -> None:
     n = 4000
-    started = time.perf_counter()
+    started = time.thread_time()
     assert (
         _render(*(line for i in range(n) for line in ("[x](unclosed", "", f"[d{i}]: /path")))
         == "<p>[x](unclosed</p>\n" * n
     )
     assert _render("[Label [inner](][doc] " * n, "", "[doc]: /path").count('href="/path"') == n
-    assert time.perf_counter() - started < 5
+    assert time.thread_time() - started < 5
 
 
 def test_only_escaped_backticks_belong_to_reference_ids() -> None:

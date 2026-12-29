@@ -34,7 +34,7 @@ from podcast_pipeline.local_web_guard import (
 )
 from podcast_pipeline.pick_core import load_candidates
 from podcast_pipeline.workspace_store import EpisodeWorkspaceStore
-from tests.session_support import SESSION_TOKEN, launch_target
+from tests.session_support import HANG_GUARD_SECONDS, SESSION_TOKEN, launch_target
 
 _PORT = 8765
 _BASE = f"http://127.0.0.1:{_PORT}"
@@ -200,7 +200,7 @@ def test_run_pick_web_serves_when_no_browser_opens(tmp_path: Path, monkeypatch: 
     monkeypatch.setattr(pick_web, "print", capture_print, raising=False)
     pick_web.run_pick_web(workspace=tmp_path, asset_id=None)
     for client in clients:
-        client.join(5)
+        client.join(HANG_GUARD_SECONDS)
     assert results == {"done": 200}
 
 
@@ -412,7 +412,7 @@ def pick_port(tmp_path: Path) -> Generator[int, None, None]:
     )
     server = ThreadingHTTPServer(("127.0.0.1", 0), partial(_PickWebHandler, ctx))
     server.daemon_threads = True
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
     thread.start()
     yield int(server.server_address[1])
     server.shutdown()
@@ -422,7 +422,7 @@ def pick_port(tmp_path: Path) -> Generator[int, None, None]:
 def _pick(
     port: int, method: str, path: str, headers: dict[str, str] | None = None, body: bytes | None = None
 ) -> tuple[int, Any, bytes]:
-    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=HANG_GUARD_SECONDS)
     try:
         conn.request(method, path, body=body, headers=headers or {})
         response = conn.getresponse()
@@ -481,7 +481,7 @@ def test_pick_guards_every_method_before_dispatch(pick_port: int, method: str) -
 def test_pick_head_rejection_has_no_body(pick_port: int) -> None:
     import socket
 
-    with socket.create_connection(("127.0.0.1", pick_port), timeout=5) as sock:
+    with socket.create_connection(("127.0.0.1", pick_port), timeout=HANG_GUARD_SECONDS) as sock:
         sock.sendall(f"HEAD /api/assets HTTP/1.0\r\nHost: 127.0.0.1:{pick_port}\r\n\r\n".encode())
         raw = b""
         while chunk := sock.recv(4096):
@@ -535,7 +535,7 @@ def test_run_pick_web_opens_tokenized_url(tmp_path: Path, monkeypatch: pytest.Mo
     monkeypatch.setattr("webbrowser.open", open_browser)
     pick_web.run_pick_web(workspace=tmp_path, asset_id=None)
     for client in clients:
-        client.join(5)
+        client.join(HANG_GUARD_SECONDS)
     assert results == {"anonymous": 403, "done": 200}
 
 
@@ -567,7 +567,7 @@ def test_browser_session_flow_against_real_pick_server(chromium: Any, tmp_path: 
     )
     server = ThreadingHTTPServer(("127.0.0.1", 0), partial(_PickWebHandler, ctx))
     server.daemon_threads = True
-    threading.Thread(target=server.serve_forever, daemon=True).start()
+    threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
     port = int(server.server_address[1])
     try:
         stranger = chromium.new_page()
@@ -627,5 +627,5 @@ def test_browser_session_flow_against_real_dashboard_server(chromium: Any, tmp_p
         assert page.evaluate("document.cookie") == ""
     finally:
         server.should_exit = True
-        thread.join(timeout=5)
+        thread.join(HANG_GUARD_SECONDS)
         sock.close()

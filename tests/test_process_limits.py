@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import io
 import itertools
+import os
 import signal
 import subprocess
 import sys
@@ -13,6 +14,7 @@ import typer
 
 from podcast_pipeline import cli_process
 from podcast_pipeline.entrypoints import transcribe
+from tests.session_support import HANG_GUARD_SECONDS, time_out_once
 
 
 @pytest.mark.parametrize("pipe", ["stdout", "stderr"])
@@ -24,7 +26,7 @@ def test_cli_output_limit(pipe: str, monkeypatch: pytest.MonkeyPatch) -> None:
             [sys.executable, "-c", f'import sys; sys.{pipe}.write("x" * 1000000); sys.{pipe}.flush()'],
             input="",
             cwd=None,
-            timeout=5,
+            timeout=HANG_GUARD_SECONDS,
         )
 
 
@@ -33,7 +35,7 @@ def test_valid_protocol_output_unchanged() -> None:
         [sys.executable, "-c", "import sys; sys.stdout.write(sys.stdin.read())"],
         input='{"message": "Grüße"}\n',
         cwd=None,
-        timeout=5,
+        timeout=HANG_GUARD_SECONDS,
     )
     assert result.stdout == '{"message": "Grüße"}\n'
 
@@ -139,7 +141,7 @@ def test_custom_requires_fresh_output(
     assert not list(mode_dir.glob(".transcribe-*"))
 
 
-def test_deadline_returns_when_helper_keeps_pipe_open(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_deadline_returns_when_helper_keeps_pipe_open(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     # Simulate a helper outside our kill boundary: it ignores the group's SIGTERM, and only the leader is killed.
     import time
 
@@ -149,15 +151,19 @@ def test_deadline_returns_when_helper_keeps_pipe_open(monkeypatch: pytest.Monkey
 
     monkeypatch.setattr(cli_process, "_kill_process_group", kill_direct)
     monkeypatch.setattr(cli_process, "CLI_TERMINATE_SECONDS", 0.5)
-    helper = "import time; time.sleep(4)"
+    pid_file = tmp_path / "helper"
     script = (
         "import signal,subprocess,sys,time; signal.signal(signal.SIGTERM, signal.SIG_IGN); "
-        f'subprocess.Popen([sys.executable,"-c",{helper!r}]); time.sleep(30)'
+        "helper = subprocess.Popen(['sleep','600']); print(helper.pid, file=open(sys.argv[1], 'w'), flush=True); "
+        "time.sleep(600)"
     )
+    time_out_once(monkeypatch, lambda: pid_file.exists() and pid_file.read_text().endswith("\n"))
     started = time.monotonic()
     with pytest.raises(subprocess.TimeoutExpired):
-        cli_process.run_cli_process([sys.executable, "-c", script], input="", cwd=None, timeout=0.5)
-    assert 1 <= time.monotonic() - started < 3
+        cli_process.run_cli_process([sys.executable, "-c", script, str(pid_file)], input="", cwd=None, timeout=0.2)
+    assert time.monotonic() - started >= 0.5  # The grace period: the leader ignores SIGTERM.
+    # The helper still holds the pipes. A call that waited for them would have returned after its end.
+    os.kill(int(pid_file.read_text()), signal.SIGKILL)
 
 
 def test_custom_staging_preserves_unrelated_args(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

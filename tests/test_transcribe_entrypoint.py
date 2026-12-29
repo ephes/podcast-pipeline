@@ -30,6 +30,7 @@ from podcast_pipeline.entrypoints.transcribe import (
     _write_transcribe_provenance,
 )
 from podcast_pipeline.workspace_store import EpisodeWorkspaceStore
+from tests.session_support import HANG_GUARD_SECONDS
 
 
 def test_cli_transcribe_rejects_invalid_mode(tmp_path: Path) -> None:
@@ -1171,7 +1172,10 @@ def test_failed_transcriber_names_the_reason(tmp_path: Path, stdout: str, stderr
     script = "import sys; sys.stdout.write(sys.argv[1]); sys.stderr.write(sys.argv[2]); sys.exit(1)"
     with pytest.raises(typer.BadParameter) as caught:
         transcribe._run_transcriber(
-            command=sys.executable, args=["-c", script, stdout, stderr], cwd=tmp_path, timeout_seconds=10
+            command=sys.executable,
+            args=["-c", script, stdout, stderr],
+            cwd=tmp_path,
+            timeout_seconds=HANG_GUARD_SECONDS,
         )
     assert str(caught.value) == f"Transcribe command failed with exit code 1. {reason}".rstrip()
 
@@ -1191,7 +1195,9 @@ def test_successful_transcriber_shows_its_warnings(
     import sys
 
     script = "import sys; print('progress'); sys.stderr.write(sys.argv[1])"
-    transcribe._run_transcriber(command=sys.executable, args=["-c", script, stderr], cwd=tmp_path, timeout_seconds=10)
+    transcribe._run_transcriber(
+        command=sys.executable, args=["-c", script, stderr], cwd=tmp_path, timeout_seconds=HANG_GUARD_SECONDS
+    )
     captured = capsys.readouterr()
     assert captured.err == shown
     assert captured.out == ""
@@ -1204,7 +1210,7 @@ def test_run_transcriber_tolerates_non_utf8_progress_output(tmp_path: Path) -> N
         command=sys.executable,
         args=["-c", 'import os; os.write(1, b"50% \\xe4\\n")'],
         cwd=tmp_path,
-        timeout_seconds=10,
+        timeout_seconds=HANG_GUARD_SECONDS,
     )
 
 
@@ -1286,7 +1292,7 @@ def test_failed_draft_preserves_concurrent_commit(
     provenance = transcribe._write_transcribe_provenance
 
     def other_writer() -> None:
-        assert failing.wait(5)
+        assert failing.wait(HANG_GUARD_SECONDS)
         # If publication already unlocked, finish the other commit before rollback.
         # Otherwise acknowledge contention, then let the real store wait for rollback.
         fd = os.open(tmp_path, os.O_RDONLY)
@@ -1308,7 +1314,7 @@ def test_failed_draft_preserves_concurrent_commit(
     def fail_draft(**kwargs: Any) -> None:
         if kwargs["mode"] == "draft":
             failing.set()
-            assert checked_lock.wait(5)
+            assert checked_lock.wait(HANG_GUARD_SECONDS)
             raise OSError("draft provenance failed")
         provenance(**kwargs)
 
@@ -1317,7 +1323,7 @@ def test_failed_draft_preserves_concurrent_commit(
         other = pool.submit(other_writer)
         with pytest.raises(OSError, match="draft provenance failed"):
             _run_mode(store, draft)
-        other.result(timeout=5)
+        other.result(timeout=HANG_GUARD_SECONDS)
 
     assert all(p.read_bytes() == data for p, data in previous.items())
     episode = store.read_episode_yaml()
@@ -1356,12 +1362,12 @@ def test_staged_chapters_must_be_a_regular_file(tmp_path: Path, monkeypatch: pyt
 
     worker = Thread(target=run, daemon=True)
     worker.start()
-    worker.join(5)
+    worker.join(HANG_GUARD_SECONDS)
     if worker.is_alive():
         # Release the blocked reader before failing so the test run does not hang.
         with open(fifos[0], "w"):
             pass
-        worker.join(5)
+        worker.join(HANG_GUARD_SECONDS)
         pytest.fail("publication blocked on a FIFO chapters output")
     assert not errors
 

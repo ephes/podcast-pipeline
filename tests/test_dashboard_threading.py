@@ -7,7 +7,6 @@ import io
 import socket
 import sys
 import threading
-import time
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager, nullcontext
@@ -22,7 +21,10 @@ from podcast_pipeline import dashboard_context
 from podcast_pipeline.dashboard_context import DashboardContext
 from podcast_pipeline.entrypoints import dashboard_jobs
 from podcast_pipeline.entrypoints import dashboard_web as web
-from tests.session_support import SESSION_HEADERS, SESSION_TOKEN
+from tests.session_support import HANG_GUARD_SECONDS, SESSION_HEADERS, SESSION_TOKEN
+
+# Shorter than the guard, so that a blocked event loop fails the check of the order and not the wait for the storage.
+WATCHDOG_SECONDS = HANG_GUARD_SECONDS / 3
 
 
 @pytest.mark.parametrize("exit_at", ["bind", "serve", "normal", "replacement"])
@@ -82,7 +84,7 @@ def test_job_stderr_capture_ends_when_dashboard_exits(tmp_path: Path, monkeypatc
     def transcribe_job(**kwargs: Any) -> None:
         print("while serving", file=sys.stderr)
         capturing.set()
-        assert resume.wait(5)
+        assert resume.wait(HANG_GUARD_SECONDS)
         print("after restart", file=sys.stderr)
 
     monkeypatch.setattr(transcribe, "run_transcribe", transcribe_job)
@@ -96,11 +98,11 @@ def test_job_stderr_capture_ends_when_dashboard_exits(tmp_path: Path, monkeypatc
 
     def first_serve(*args: Any) -> None:
         assert api._start_job("transcribe", run_job).status_code == 200
-        assert capturing.wait(5)
+        assert capturing.wait(HANG_GUARD_SECONDS)
 
     def second_serve(*args: Any) -> None:
         resume.set()
-        assert finished.wait(5)
+        assert finished.wait(HANG_GUARD_SECONDS)
 
     try:
         monkeypatch.setattr(web, "_run_uvicorn_server", first_serve)
@@ -111,7 +113,7 @@ def test_job_stderr_capture_ends_when_dashboard_exits(tmp_path: Path, monkeypatc
     finally:
         resume.set()
         if ctx.jobs:
-            assert finished.wait(5)
+            assert finished.wait(HANG_GUARD_SECONDS)
 
     job = next(iter(ctx.jobs.values()))
     assert [entry.text for entry in job.progress] == ["while serving"]
@@ -136,7 +138,7 @@ def test_slow_storage_allows_other_requests(
     def slow(*args: Any) -> Any:
         assert ctx.lock.locked() == (operation != "_status_snapshot")
         entered.set()
-        assert release.wait(3)
+        assert release.wait(HANG_GUARD_SECONDS)
         return result
 
     monkeypatch.setattr(ctx, operation, slow)
@@ -149,24 +151,22 @@ def test_slow_storage_allows_other_requests(
             base_url="http://127.0.0.1",
             headers=SESSION_HEADERS,
         ) as client:
-            # An external watchdog makes the old blocking implementation fail without hanging pytest.
-            watchdog = threading.Timer(2, release.set)
+            # A blocked event loop gets no answer until this watchdog releases the storage.
+            watchdog = threading.Timer(WATCHDOG_SECONDS, release.set)
             watchdog.start()
-            started = time.monotonic()
             pending = asyncio.create_task(client.request(method, path, json={"episode_id": "synthetic"}))
             done = None
             try:
-                assert await asyncio.to_thread(entered.wait, 1)
+                assert await asyncio.to_thread(entered.wait, HANG_GUARD_SECONDS)
                 done = asyncio.create_task(client.post("/api/done", json={}))
                 with pytest.raises(TimeoutError):
                     await asyncio.wait_for(client.get("/api/status"), 0.05)
-                assert (await asyncio.wait_for(client.get("/"), 0.5)).status_code == 200
+                assert (await client.get("/")).status_code == 200
                 if operation == "_status_snapshot":
-                    assert (await asyncio.wait_for(done, 0.5)).status_code == 200
+                    assert (await done).status_code == 200
                 else:
                     assert not done.done()
                     assert not shutdown.is_set()
-                assert time.monotonic() - started < 1
                 assert not release.is_set()
             finally:
                 release.set()
@@ -177,7 +177,7 @@ def test_slow_storage_allows_other_requests(
                 watchdog.join()
             assert response.status_code == 200
             assert response.json() == (result if method == "GET" else {"ok": True})
-            assert await asyncio.to_thread(shutdown.wait, 1)
+            assert await asyncio.to_thread(shutdown.wait, HANG_GUARD_SECONDS)
 
     asyncio.run(exercise())
 
@@ -200,11 +200,11 @@ def test_status_waits_for_publication_without_blocking_job_progress(
     with ThreadPoolExecutor() as pool:
         with publication_lock():
             pending = pool.submit(api.serve_status, Request({"type": "http"}))
-            assert waiting.wait(3)
-            assert ctx.lock.acquire(timeout=1), "status blocks publishers from reporting progress"
+            assert waiting.wait(HANG_GUARD_SECONDS)
+            assert ctx.lock.acquire(timeout=HANG_GUARD_SECONDS), "status blocks publishers from reporting progress"
             ctx.lock.release()
             assert not pending.done()
-        assert pending.result(timeout=3).status_code == 200
+        assert pending.result(timeout=HANG_GUARD_SECONDS).status_code == 200
 
 
 @pytest.mark.parametrize("path", ["/api/status", "/api/jobs", "/api/produce", "/api/jobs/test/stream"])
@@ -221,11 +221,11 @@ def test_worker_held_lock_keeps_event_loop_responsive(
     def hold() -> None:
         with ctx.lock:
             entered.set()
-            release.wait(3)
+            release.wait(HANG_GUARD_SECONDS)
 
     worker = threading.Thread(target=hold)
     worker.start()
-    assert entered.wait(1)
+    assert entered.wait(HANG_GUARD_SECONDS)
 
     async def exercise() -> None:
         async with httpx.AsyncClient(
@@ -233,14 +233,13 @@ def test_worker_held_lock_keeps_event_loop_responsive(
             base_url="http://127.0.0.1",
             headers=SESSION_HEADERS,
         ) as client:
-            watchdog = threading.Timer(2, release.set)
+            watchdog = threading.Timer(WATCHDOG_SECONDS, release.set)
             watchdog.start()
-            started = time.monotonic()
             pending = asyncio.create_task(client.post(path, json={}) if path == "/api/produce" else client.get(path))
             try:
                 await asyncio.sleep(0.05)
-                assert (await asyncio.wait_for(client.get("/"), 0.5)).status_code == 200
-                assert time.monotonic() - started < 1
+                assert (await client.get("/")).status_code == 200
+                assert not release.is_set()
                 assert not pending.done()
             finally:
                 release.set()
@@ -252,11 +251,11 @@ def test_worker_held_lock_keeps_event_loop_responsive(
         asyncio.run(exercise())
     finally:
         release.set()
-        worker.join(3)
+        worker.join(HANG_GUARD_SECONDS)
     assert not worker.is_alive()
 
 
-def test_sse_poll_waits_for_lock_off_event_loop(tmp_path: Path) -> None:
+def test_sse_poll_waits_for_lock_off_event_loop(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     from starlette.responses import StreamingResponse
 
     ctx = DashboardContext(workspace=tmp_path)
@@ -274,34 +273,41 @@ def test_sse_poll_waits_for_lock_off_event_loop(tmp_path: Path) -> None:
         assert isinstance(response, StreamingResponse)
         iterator = response.body_iterator.__aiter__()
         assert "first" in str(await anext(iterator))
-        entered, release = threading.Event(), threading.Event()
+        entered, release, polling = threading.Event(), threading.Event(), threading.Event()
+        snapshot = api._progress_snapshot
+
+        def observed_snapshot(*args: Any) -> Any:
+            polling.set()
+            return snapshot(*args)
+
+        monkeypatch.setattr(api, "_progress_snapshot", observed_snapshot)
 
         def finish() -> None:
             last = dashboard_context.ProgressEntry.from_text("last")
             assert last is not None
             with ctx.lock:
                 entered.set()
-                release.wait(3)
+                release.wait(HANG_GUARD_SECONDS)
                 job.append_progress(last)
                 ctx.finish_job(job, "completed")
 
         worker = threading.Thread(target=finish)
         worker.start()
-        assert await asyncio.to_thread(entered.wait, 1)
-        watchdog = threading.Timer(2, release.set)
+        assert await asyncio.to_thread(entered.wait, HANG_GUARD_SECONDS)
+        watchdog = threading.Timer(WATCHDOG_SECONDS, release.set)
         watchdog.start()
-        started = time.monotonic()
         pending = asyncio.ensure_future(anext(iterator))
         try:
-            # The stream polls every 0.5 seconds; inspect it while its next snapshot waits for the lock.
-            await asyncio.sleep(0.6)
+            # Inspect the stream while its next snapshot waits for the lock.
+            assert await asyncio.to_thread(polling.wait, HANG_GUARD_SECONDS)
+            await asyncio.sleep(0.05)
             assert not pending.done()
-            assert time.monotonic() - started < 1.5
+            assert not release.is_set()
         finally:
             release.set()
             watchdog.cancel()
             final = await pending
-            worker.join(3)
+            worker.join(HANG_GUARD_SECONDS)
             watchdog.join()
         assert "last" in str(final)
         assert "completed" in "".join([str(chunk) async for chunk in iterator])

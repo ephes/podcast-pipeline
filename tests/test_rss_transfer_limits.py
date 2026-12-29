@@ -53,7 +53,10 @@ def test_rss_transfer_budget_preserves_export(
     slow: bool,
 ) -> None:
     stream = FeedStream(slow=slow)
-    if not slow:
+    if slow:
+        # Only the stalled read may use up the budget, not a pause before it.
+        monkeypatch.setattr(rss, "monotonic", lambda: 0.0)
+    else:
         monkeypatch.setattr(rss, "MAX_RSS_BYTES", 64, raising=False)
     mock_http(monkeypatch, lambda request: httpx.Response(200, stream=stream))
     output = tmp_path / "examples.jsonl"

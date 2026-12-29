@@ -14,11 +14,11 @@ from podcast_pipeline.dashboard_context import BackgroundJob, DashboardContext
 from podcast_pipeline.domain.models import Candidate
 from podcast_pipeline.entrypoints import dashboard_jobs, dashboard_web
 from podcast_pipeline.workspace_store import EpisodeWorkspaceStore
-from tests.session_support import SESSION_HEADERS, SESSION_TOKEN
+from tests.session_support import HANG_GUARD_SECONDS, SESSION_HEADERS, SESSION_TOKEN
 
 
 def poll_job(client: TestClient, job_id: str) -> dict[str, Any]:
-    deadline = time.monotonic() + 2
+    deadline = time.monotonic() + HANG_GUARD_SECONDS
     while True:
         job: dict[str, Any] = client.get(f"/api/jobs/{job_id}").json()
         if job["status"] != "running" or time.monotonic() >= deadline:
@@ -55,7 +55,7 @@ def test_conflicting_jobs_are_rejected_before_worker_start(
     def worker(context: DashboardContext, job: Any, *args: Any) -> None:
         try:
             entered.set()
-            assert release.wait(5)
+            assert release.wait(HANG_GUARD_SECONDS)
         except BaseException as exc:
             failures.append(exc)
         finally:
@@ -77,7 +77,7 @@ def test_conflicting_jobs_are_rejected_before_worker_start(
         try:
             initial = client.post(first, json=body)
             assert initial.status_code == 200
-            assert entered.wait(5)
+            assert entered.wait(HANG_GUARD_SECONDS)
             blocked_body = (
                 {"asset_id": "description"}
                 if blocked == "/api/review"
@@ -93,12 +93,12 @@ def test_conflicting_jobs_are_rejected_before_worker_start(
         finally:
             release.set()
             for thread in threads:
-                thread.join(5)
+                thread.join(HANG_GUARD_SECONDS)
         assert all(not thread.is_alive() for thread in threads)
         assert not failures
         assert client.post(blocked, json=blocked_body).status_code == 200
     for thread in threads:
-        thread.join(5)
+        thread.join(HANG_GUARD_SECONDS)
 
 
 def test_jobs_with_shared_uuid_prefix_remain_addressable(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -174,7 +174,7 @@ def test_done_waits_for_publication_and_then_closes_admission(tmp_path: Path, mo
 
     def run_produce(**kwargs: Any) -> None:
         publishing.set()
-        assert release.wait(5)
+        assert release.wait(HANG_GUARD_SECONDS)
 
     monkeypatch.setattr(produce, "run_produce", run_produce)
     with TestClient(
@@ -186,7 +186,7 @@ def test_done_waits_for_publication_and_then_closes_admission(tmp_path: Path, mo
         assert first.status_code == 200
         job_id = first.json()["job_id"]
         try:
-            assert publishing.wait(5)
+            assert publishing.wait(HANG_GUARD_SECONDS)
             blocked = client.post("/api/done", json={})
             assert blocked.status_code == 409
             assert blocked.json()["job_id"] == job_id
@@ -198,7 +198,7 @@ def test_done_waits_for_publication_and_then_closes_admission(tmp_path: Path, mo
 
         assert completed["status"] == "completed"
         assert client.post("/api/done", json={}).status_code == 200
-        assert shutdown.wait(5)
+        assert shutdown.wait(HANG_GUARD_SECONDS)
         assert client.post("/api/produce", json={}).status_code == 503
         assert client.get("/api/jobs").json() == [
             {"job_id": job_id, "stage": "produce", "status": "completed", "error": None, "result": None}

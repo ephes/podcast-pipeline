@@ -21,6 +21,7 @@ from podcast_pipeline.asset_refine_llm import (
 )
 from podcast_pipeline.domain.models import Candidate, TextFormat
 from podcast_pipeline.workspace_store import EpisodeWorkspaceLayout, EpisodeWorkspaceStore
+from tests.session_support import HANG_GUARD_SECONDS
 
 
 class _FakeDrafter:
@@ -290,7 +291,7 @@ def test_refine_fifo_summary_does_not_block(tmp_path: Path) -> None:
             f"assert _episode_summary_markdown(Path({str(tmp_path)!r})) is None",
         ],
         capture_output=True,
-        timeout=5,
+        timeout=HANG_GUARD_SECONDS,
     )
     assert result.returncode == 0, result.stderr
     assert b"omitted the optional episode summary" in result.stderr
@@ -509,6 +510,6 @@ def test_regeneration_reads_chapters_only_outside_a_chapter_publication(tmp_path
         store.layout.episode_yaml.write_text(
             "episode_id: synthetic\ninputs:\n  chapters: transcript/edited.txt\n", encoding="utf-8"
         )
-    reader.join(timeout=10)
+    reader.join(HANG_GUARD_SECONDS)
 
     assert loaded == [["New chapter"]]

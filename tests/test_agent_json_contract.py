@@ -71,10 +71,10 @@ def test_excess_work_refused_before_decoder(monkeypatch: pytest.MonkeyPatch) -> 
 def test_unterminated_string_admission_is_linear(raw: str) -> None:
     import time
 
-    started = time.monotonic()
+    started = time.thread_time()
     with pytest.raises(AgentRunnerError, match="JSON"):
         extract_json_payload(raw, label="Synthetic")
-    assert time.monotonic() - started < 2.0
+    assert time.thread_time() - started < 2.0
 
 
 def test_escaped_quotes_inside_strings_still_admitted() -> None:

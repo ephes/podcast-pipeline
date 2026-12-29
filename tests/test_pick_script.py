@@ -10,6 +10,7 @@ import pytest
 
 from podcast_pipeline.entrypoints import pick_web
 from podcast_pipeline.entrypoints.pick_web import _build_html_page
+from tests.session_support import HANG_GUARD_SECONDS
 
 SETUP = r"""
 const assert = require('node:assert/strict');
@@ -49,7 +50,7 @@ def run_script(code: str, html: str | None = None) -> None:
         + "})().then(() => process.exit(0)).catch(e => {console.error(e); process.exit(1)});",
         text=True,
         capture_output=True,
-        timeout=5,
+        timeout=HANG_GUARD_SECONDS,
     )
     assert result.returncode == 0, result.stderr
 

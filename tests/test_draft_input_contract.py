@@ -12,6 +12,7 @@ import yaml
 
 from podcast_pipeline.entrypoints import draft_candidates, draft_demo
 from podcast_pipeline.workspace_store import EpisodeWorkspaceStore
+from tests.session_support import HANG_GUARD_SECONDS
 
 
 def workspace(root: Path) -> EpisodeWorkspaceStore:
@@ -75,7 +76,7 @@ def test_fifo_draft_inputs_do_not_block(tmp_path: Path) -> None:
         f"\ntry: run_draft_candidates(workspace=Path({str(store.layout.root)!r}),chapters=Path({str(fifo)!r}),"
         "candidates_per_asset=1)\nexcept typer.BadParameter: pass\nelse: raise AssertionError('admitted FIFO')"
     )
-    subprocess.run([sys.executable, "-c", script], timeout=2, check=True)
+    subprocess.run([sys.executable, "-c", script], timeout=HANG_GUARD_SECONDS, check=True)
     assert_no_artifacts(store)
 
 

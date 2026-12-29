@@ -12,6 +12,7 @@ import pytest
 from podcast_pipeline import agent_runners as runners
 from podcast_pipeline import cli_process
 from podcast_pipeline.agent_cli_config import AgentCliConfig
+from tests.session_support import HANG_GUARD_SECONDS
 
 
 def test_prompt_file_fifo_rejected_without_wait(tmp_path: Path) -> None:
@@ -22,7 +23,7 @@ def test_prompt_file_fifo_rejected_without_wait(tmp_path: Path) -> None:
         f"\ntry: _load_prompt_text(prompt_path=Path({str(fifo)!r}),prompt_text=None)"
         "\nexcept AgentRunnerError: pass\nelse: raise AssertionError('admitted FIFO')"
     )
-    subprocess.run([sys.executable, "-c", script], timeout=2, check=True)
+    subprocess.run([sys.executable, "-c", script], timeout=HANG_GUARD_SECONDS, check=True)
 
 
 def test_prompt_bytes_admitted_before_launch(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

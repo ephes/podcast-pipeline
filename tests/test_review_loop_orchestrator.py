@@ -38,6 +38,7 @@ from podcast_pipeline.review_loop_orchestrator import (
     run_review_loop_orchestrator_with_previous,
 )
 from podcast_pipeline.workspace_store import EpisodeWorkspaceStore
+from tests.session_support import HANG_GUARD_SECONDS
 
 
 def _init_workspace(tmp_path: Path) -> EpisodeWorkspaceStore:
@@ -472,7 +473,7 @@ run_review_loop_orchestrator(
     )
     try:
         assert owner.stdout is not None
-        assert select.select([owner.stdout], [], [], 10)[0]
+        assert select.select([owner.stdout], [], [], HANG_GUARD_SECONDS)[0]
         assert owner.stdout.readline().strip() == "ready"
         checkpoint = store.layout.protocol_state_json_path("description")
         before = checkpoint.read_bytes()
@@ -489,7 +490,7 @@ run_review_loop_orchestrator(
             workspace=tmp_path, asset_id="shownotes", max_iterations=2, creator=creator, reviewer=reviewer
         )
         assert other.decision is not None and other.decision.outcome == LoopOutcome.converged
-        owner.communicate("finish\n", timeout=10)
+        owner.communicate("finish\n", timeout=HANG_GUARD_SECONDS)
         assert owner.returncode == 0
         resumed = run_review_loop_orchestrator(
             workspace=tmp_path, asset_id="description", max_iterations=2, creator=creator, reviewer=reviewer
@@ -500,7 +501,7 @@ run_review_loop_orchestrator(
     finally:
         if owner.poll() is None:
             owner.kill()
-        owner.communicate(timeout=10)
+        owner.communicate(timeout=HANG_GUARD_SECONDS)
 
 
 @pytest.mark.parametrize("link", ["locks_dir", "asset_dir"])
@@ -625,7 +626,7 @@ except LoopProtocolError as exc:
 else:
     raise AssertionError("admitted nonregular protocol state")
 """
-    subprocess.run([sys.executable, "-c", script, str(tmp_path)], timeout=3, check=True)
+    subprocess.run([sys.executable, "-c", script, str(tmp_path)], timeout=HANG_GUARD_SECONDS, check=True)
 
 
 def test_malformed_protocol_fails_before_callbacks_or_writes(tmp_path: Path) -> None:

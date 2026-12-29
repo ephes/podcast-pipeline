@@ -9,6 +9,7 @@ import pytest
 from podcast_pipeline.auphonic_payload import build_auphonic_payload
 from podcast_pipeline.entrypoints import produce
 from podcast_pipeline.workspace_store import EpisodeWorkspaceStore
+from tests.session_support import HANG_GUARD_SECONDS
 from tests.test_dashboard_guards import _FakeAuphonicClient, _FakeProduction
 
 
@@ -46,7 +47,7 @@ def test_produce_reads_request_after_ownership(
     @contextmanager
     def pause_before_ownership(store: EpisodeWorkspaceStore) -> Iterator[None]:
         at_lock.set()
-        assert release.wait(5)
+        assert release.wait(HANG_GUARD_SECONDS)
         with original_lock(store):
             yield
 
@@ -70,13 +71,13 @@ def test_produce_reads_request_after_ownership(
     thread = threading.Thread(target=run)
     thread.start()
     try:
-        assert at_lock.wait(5)
+        assert at_lock.wait(HANG_GUARD_SECONDS)
         with store.update_episode_yaml() as data:
             data["auphonic"]["metadata"]["title"] = "After ownership"
         release.set()
     finally:
         release.set()
-        thread.join(5)
+        thread.join(HANG_GUARD_SECONDS)
     assert not thread.is_alive() and not failures
     assert len(payloads) == 1
     assert payloads[0]["metadata"]["title"] == "After ownership"

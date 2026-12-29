@@ -3,7 +3,6 @@ from __future__ import annotations
 import json
 import shlex
 import subprocess
-import time
 from pathlib import Path
 from typing import Any
 
@@ -13,6 +12,7 @@ from podcast_pipeline import agent_runners
 from podcast_pipeline.agent_cli_config import AgentCliConfig
 from podcast_pipeline.cli_process import AgentRunnerError
 from podcast_pipeline.drafter_runner import DrafterCliRunner
+from tests.session_support import assert_process_ends, time_out_once
 
 
 def _make_runner(
@@ -140,12 +140,12 @@ def test_default_timeout_is_passed_to_subprocess(monkeypatch: pytest.MonkeyPatch
     assert seen == [900.0, 42.0, 7.0]
 
 
-def test_timeout_kills_processes_spawned_by_the_cli(tmp_path: Path) -> None:
+def test_timeout_kills_processes_spawned_by_the_cli(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """A helper the CLI started must not outlive the timeout and keep writing to the workspace."""
-    marker = tmp_path / "late-write.txt"
-    script = f"(sleep 1; echo late > {shlex.quote(str(marker))}) & sleep 30"
+    pid_file = tmp_path / "helper"
+    script = f"sleep 600 & echo $! > {shlex.quote(str(pid_file))}; sleep 600"
+    time_out_once(monkeypatch, lambda: pid_file.exists() and pid_file.read_text().endswith("\n"))
     runner = _make_runner(command="sh", args=("-c", script), timeout=0.3)
     with pytest.raises(AgentRunnerError, match="timed out"):
         runner.run("test prompt")
-    time.sleep(1.5)
-    assert not marker.exists()
+    assert_process_ends(int(pid_file.read_text()))
