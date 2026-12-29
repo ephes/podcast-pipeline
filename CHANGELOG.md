@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- `podcast ingest --recorder-zip session.zip` takes the ZIP of the podcast recorder directly. It unpacks the tracks into
+  the workspace, enters them in `episode.yaml` with the names of the people, and reports gaps in the recording, several
+  takes of one person and people without audio. A new export of the same session replaces the tracks and keeps your
+  changes. See `docs/how-to/recorder-ingest.md`.
+
 - Texts from an earlier transcript no longer count as current. After a new transcription, `podcast status` and the
   dashboard still called the old summary and candidates ready, and "Generate More" wrote about the previous recording.
   Now the status marks them and asks for a new draft, and "Generate More" stops until then. Reviews and "Refine" leave

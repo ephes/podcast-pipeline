@@ -30,6 +30,8 @@ class EpisodeSources(DomainModel):
 
     reaper_media_dir: str | None = None
     tracks_glob: str | None = None
+    recorder_session_id: str | None = None
+    recorder_dir: str | None = None
 
 
 class EpisodeAgentConfig(DomainModel):
@@ -51,6 +53,8 @@ class EpisodeAgents(DomainModel):
 
 class EpisodeTrack(Track):
     model_config = ConfigDict(extra="allow", validate_assignment=True)
+
+    recorder_take_id: str | None = None
 
 
 class EpisodeYaml(SchemaVersioned):

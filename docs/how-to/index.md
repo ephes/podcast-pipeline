@@ -19,5 +19,6 @@ few-shot-datasets
 text-pipeline
 folge-schneiden
 reaper-ingest
+recorder-ingest
 review-loop
 ```

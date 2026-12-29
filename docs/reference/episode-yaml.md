@@ -117,6 +117,10 @@ Custom transcriber commands keep their own argument conventions.
 
 - `reaper_media_dir` (string or null): absolute path to the Reaper media directory.
 - `tracks_glob` (string or null): glob for selecting track files.
+- `recorder_session_id` (string or null): the recorder session that `podcast ingest --recorder-zip` took the tracks from.
+- `recorder_dir` (string or null): directory of that recording, relative to the workspace. It holds the WAVs, the
+  recorder's unchanged `manifest.json` and `recording.md` with the gaps. See
+  [Ingest a recorder ZIP](../how-to/recorder-ingest.md).
 - Extra keys are allowed and preserved.
 
 ## tracks
@@ -124,9 +128,11 @@ Custom transcriber commands keep their own argument conventions.
 Each track is an object with:
 
 - `track_id` (string, pattern `[a-z][a-z0-9_]*`)
-- `path` (string): path to the audio file, relative to `sources.reaper_media_dir`
+- `path` (string): path to the audio file, relative to `sources.reaper_media_dir`, or to the workspace if that is not set
 - `label` (string or null): display label
 - `role` (string or null): optional role tag
+- `recorder_take_id` (string or null): the recorder's ID of this track. A new export of the same session finds the track
+  by it and keeps the other fields; do not change it.
 - `provenance` (list): provenance entries (see `reference/review-protocol-schemas.md`)
 - Extra keys are allowed and preserved.
 
@@ -157,8 +163,9 @@ master mix is at most an input for transcription (`inputs.transcription_audio`),
   - `offset` (number, optional): seconds by which Auphonic delays this track; finite and nonnegative.
 
   Without `auphonic.tracks`, the stems are the episode's top-level `tracks` (paths relative to
-  `sources.reaper_media_dir`, ids from `track_id`). Tracks with role `mix`, `master`, `final` or `mixdown` are master
-  mixes and are skipped. Point ingest at the exported stems, not at untrimmed raw recordings.
+  `sources.reaper_media_dir` or the workspace, ids from `track_id`). Tracks with role `mix`, `master`, `final` or `mixdown` are master
+  mixes and are skipped. Point ingest at the exported stems, not at untrimmed raw recordings;
+  the tracks of a recorder ZIP are already synced.
 - `output_basename` (string, optional): base name of Auphonic's output files (`<output_basename>.mp3`, `.m4a`, ...).
   Defaults to `episode_id`; without it, Auphonic would name a multitrack production's outputs after the first track
   (for example `jochen.mp3`). Must be a plain file name without directories.

@@ -40,6 +40,10 @@ Notes:
 
 ## 2. Export and transcribe audio
 
+If you recorded with the podcast recorder, start with its ZIP: `podcast ingest --recorder-zip` unpacks the tracks into
+the workspace and lists gaps in the recording. See [Ingest a recorder ZIP](../how-to/recorder-ingest.md), also for
+what follows without an edit in Reaper.
+
 Export two things from Ultraschall/Reaper once the edit is done:
 
 - **Per-speaker stems for Auphonic** (required): one FLAC per speaker, synced, all the same length and trimmed and
@@ -356,7 +360,8 @@ auphonic:
 ```
 
 Without `auphonic.tracks`, the ingested `tracks` are the stems (tracks with a mix/master/final/mixdown role are
-skipped), so [ingesting the stems folder](../how-to/reaper-ingest.md) works too. The preset is still needed.
+skipped), so [ingesting the stems folder](../how-to/reaper-ingest.md) or
+[a recorder ZIP](../how-to/recorder-ingest.md) works too. The preset is still needed.
 
 Set the API key from your Auphonic account settings:
 
@@ -521,6 +526,7 @@ What is deleted, and when:
 - When the current production itself was deleted in Auphonic, the cleanup deletes nothing, records it as `missing` and
   asks for `podcast produce --restart`; after the new production finished, the old one is recorded as deleted.
 - `auphonic-cleanup --delete` holds the same `auphonic/.produce.lock` as `produce`, so it never runs next to one.
+  `podcast ingest --recorder-zip` holds it as well.
 
 Output downloads have a 4 GiB default limit per file and another 4 GiB limit for the whole staged set.
 Set `PODCAST_PIPELINE_DOWNLOAD_TOTAL_MAX_BYTES` to change the set limit. Interrupted or oversized

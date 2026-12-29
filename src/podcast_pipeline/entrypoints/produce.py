@@ -300,7 +300,9 @@ class ProduceInProgressError(AuphonicApiError):
 
 
 def produce_lock(store: EpisodeWorkspaceStore) -> AbstractContextManager[None]:
-    busy = ProduceInProgressError(f"Another Auphonic production is already running for {store.layout.root}")
+    busy = ProduceInProgressError(
+        f"Another Auphonic production or a recorder ingest is already running for {store.layout.root}"
+    )
     return exclusive_lock(store.layout.auphonic_dir / ".produce.lock", busy=busy)
 
 

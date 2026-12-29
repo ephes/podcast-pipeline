@@ -81,7 +81,8 @@ The preview runs at http://127.0.0.1:8000 and static output lands in `docs/_buil
 
 Auphonic gets the individual speaker tracks and mixes them itself: export one stem per speaker from
 Reaper/Ultraschall (FLAC, synced, same length, trimmed as in the project) and list them in `episode.yaml`
-(`auphonic.tracks`, or ingest them as `tracks`). A master mix is at most an input for transcription
+(`auphonic.tracks`, or ingest them as `tracks`). `podcast ingest --recorder-zip` takes the ZIP of the podcast recorder
+directly, see `docs/how-to/recorder-ingest.md`. A master mix is at most an input for transcription
 (`inputs.transcription_audio`), never for Auphonic. The configured preset must be an Auphonic multitrack preset.
 
 `podcast produce --workspace <ep>` creates an Auphonic multitrack production, uploads the stems (one form field per

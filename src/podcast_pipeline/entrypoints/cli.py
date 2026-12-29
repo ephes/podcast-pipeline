@@ -74,28 +74,58 @@ def ingest(
         ),
     ],
     reaper_media_dir: Annotated[
-        Path,
+        Path | None,
         typer.Option(
             exists=True,
             file_okay=False,
             help="Reaper media directory containing source tracks.",
         ),
-    ],
+    ] = None,
     tracks_glob: Annotated[
-        str,
-        typer.Option(help="Glob for selecting track files (default: *.flac)."),
-    ] = "*.flac",
+        str | None,
+        typer.Option(help="Glob for selecting track files in the Reaper media directory (default: *.flac)."),
+    ] = None,
+    recorder_zip: Annotated[
+        Path | None,
+        typer.Option(
+            exists=True,
+            dir_okay=False,
+            help="ZIP exported by the podcast recorder; its tracks are unpacked into the workspace.",
+        ),
+    ] = None,
+    replace_tracks: Annotated[
+        bool,
+        typer.Option(
+            "--replace-tracks",
+            help="With --recorder-zip: replace the tracks of another recording or source.",
+        ),
+    ] = False,
     dry_run: Annotated[
-        bool, typer.Option("--dry-run", help="Preview track changes without writing episode.yaml.")
+        bool, typer.Option("--dry-run", help="Preview track changes without writing anything.")
     ] = False,
 ) -> None:
-    """Scan a Reaper media dir and update episode.yaml sources + tracks."""
+    """Take the tracks of a Reaper media dir or a recorder ZIP into episode.yaml."""
+    if (reaper_media_dir is None) == (recorder_zip is None):
+        raise typer.BadParameter("Pass either --reaper-media-dir or --recorder-zip.")
+    if recorder_zip is not None:
+        if tracks_glob is not None:
+            raise typer.BadParameter("--tracks-glob only applies to --reaper-media-dir.")
+        from podcast_pipeline.entrypoints.ingest_recorder import run_recorder_ingest
+
+        run_recorder_ingest(
+            workspace=workspace, recorder_zip=recorder_zip, replace_tracks=replace_tracks, dry_run=dry_run
+        )
+        return
+    if replace_tracks:
+        raise typer.BadParameter("--replace-tracks only applies to --recorder-zip.")
+    assert reaper_media_dir is not None
+
     from podcast_pipeline.entrypoints.ingest import run_ingest
 
     run_ingest(
         workspace=workspace,
         reaper_media_dir=reaper_media_dir,
-        tracks_glob=tracks_glob,
+        tracks_glob="*.flac" if tracks_glob is None else tracks_glob,
         dry_run=dry_run,
     )
 

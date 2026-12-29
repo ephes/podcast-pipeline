@@ -1,6 +1,7 @@
 # Ingest Reaper media into a workspace
 
 This guide shows how to scan a Reaper media directory and populate `episode.yaml` without copying audio.
+For the ZIP of the podcast recorder, see [Ingest a recorder ZIP](recorder-ingest.md).
 
 ## 1. Create a workspace
 
