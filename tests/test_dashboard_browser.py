@@ -538,3 +538,20 @@ def test_metadata_reload_cannot_hide_pending_save_failure(page: Page, save_timeo
         expect(page.locator("#metadata-status")).to_contain_text("Synthetic save failure")
     expect(reload).to_have_attribute("aria-disabled", "false")
     expect(reload).to_be_focused()
+
+
+def test_failed_regeneration_keeps_its_reason_visible(page: Page) -> None:
+    pick(page)
+    page.evaluate("""() => {
+      const answer = window.fetch;
+      window.fetch = (path, options) => path.endsWith('/regenerate') ?
+        Promise.resolve(response({job_id: 'synthetic'})) : answer(path, options);
+    }""")
+    page.locator('[data-action="regenerate"]').click()
+    page.wait_for_function("state.currentJobStreams.synthetic")
+    page.evaluate("""state.currentJobStreams.synthetic.onmessage({
+      data: JSON.stringify({type: 'done', status: 'failed', error: 'Drafter CLI failed'})
+    })""")
+    page.wait_for_timeout(100)  # A refresh would replace the panel by now.
+    expect(page.locator("#pick-regen-log")).to_contain_text("Drafter CLI failed")
+    expect(page.locator("#pick-regen")).to_be_visible()

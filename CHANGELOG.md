@@ -9,6 +9,8 @@
 - `podcast produce` and the dashboard keep waiting for a running Auphonic production when the connection fails or
   Auphonic answers with a server error for up to about two minutes. The first failed status request ended the run.
 
+- When "Generate More" fails in the dashboard, the reason stays visible. The page refreshed at once and removed it.
+
 - The dashboard's job table says when a review had already finished and made no agent calls. The note was missing.
 
 - Ending `podcast` with SIGTERM or by closing the terminal stops the running agent or transcriber, as Ctrl-C did, and

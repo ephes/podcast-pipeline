@@ -1686,8 +1686,9 @@ async function regenerateAsset(assetId) {
   try {
     const data = await apiJson("POST", `/api/assets/${encodeURIComponent(assetId)}/regenerate`, { candidates: 3 });
     if (data.job_id) {
-      streamJob(data.job_id, regenLog, regenProgress, async () => {
-        await loadAssets();
+      streamJob(data.job_id, regenLog, regenProgress, async (result) => {
+        // Refreshing replaces this log, so keep it on failure.
+        if (result.status === "completed") await loadAssets();
       });
     } else {
       setProgressRunning(regenProgress, false);
