@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Update dependencies.
+
 - A review no longer discards your own text. When it replaces a custom text, curated tags or a hand-edited selection
   that no candidate holds, it first saves that text as a candidate, and the log says so.
 
