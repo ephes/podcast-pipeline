@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import threading
+import time
 import urllib.error
 import urllib.request
 import webbrowser
@@ -1258,8 +1259,7 @@ def test_done_stops_server_after_acknowledgment_times_out(tmp_path: Path, monkey
         assert server.stop_requested.is_set()
 
 
-@pytest.mark.parametrize("failure", ["browser", "timer"])
-def test_startup_failure_closes_server(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: str) -> None:
+def test_startup_failure_closes_server(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     import socket
 
     from podcast_pipeline.entrypoints import pick_web
@@ -1278,10 +1278,7 @@ def test_startup_failure_closes_server(tmp_path: Path, monkeypatch: pytest.Monke
 
     monkeypatch.setattr(pick_web, "_PickHTTPServer", capture, raising=False)
     monkeypatch.setattr(pick_web, "ThreadingHTTPServer", capture)
-    if failure == "browser":
-        monkeypatch.setattr(webbrowser, "open", fail)
-    else:
-        monkeypatch.setattr(pick_web.threading.Timer, "start", fail)
+    monkeypatch.setattr(webbrowser, "open", fail)
     with pytest.raises(RuntimeError, match="synthetic startup failure"):
         pick_web.run_pick_web(workspace=tmp_path, asset_id=None)
     with socket.socket() as retry:
@@ -1350,6 +1347,37 @@ def test_closing_rejects_new_mutations(pick_server: _PickServerTuple) -> None:
     assert not ctx.store.layout.state_json.exists()
 
 
+def test_picker_closes_only_when_idle(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from podcast_pipeline.entrypoints import pick_web
+
+    _setup_workspace(tmp_path)
+    urls: list[str] = []
+    monkeypatch.setattr(webbrowser, "open", lambda launch_uri: urls.append(launch_target(launch_uri)))
+    monkeypatch.setattr(pick_web, "_IDLE_TIMEOUT_SECONDS", 1.0)
+
+    def slow_refine(**kwargs: Any) -> Candidate:
+        time.sleep(1.5)
+        return Candidate(asset_id="description", content="Refined")
+
+    monkeypatch.setattr(asset_refine_llm, "refine_asset_text", slow_refine)
+    runner = threading.Thread(target=pick_web.run_pick_web, kwargs={"workspace": tmp_path, "asset_id": None})
+    runner.start()
+    deadline = time.monotonic() + 5
+    while not urls:
+        assert time.monotonic() < deadline
+        time.sleep(0.01)
+    base, _, token = urls[0].partition("?token=")
+    for _ in range(5):  # What an open page does.
+        time.sleep(0.4)
+        request = urllib.request.Request(f"{base}api/alive", headers={SESSION_HEADER: token})
+        assert urllib.request.urlopen(request).status == 200
+    refine = {"asset_id": "description", "instruction": "x", "text": "y"}
+    assert _post_json(f"{base}api/refine", refine, session_token=token)[0] == 200
+    assert _post_json(f"{base}api/select-custom", {}, session_token=token)[0] == 400
+    runner.join(5)
+    assert not runner.is_alive()
+
+
 def test_server_timeout_drains_handler_before_cli_returns(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     from podcast_pipeline.entrypoints import pick_web
 
@@ -1407,7 +1435,7 @@ def test_server_timeout_drains_handler_before_cli_returns(tmp_path: Path, monkey
         )
         client.start()
         assert started.wait(5)
-        servers[0].stop_requested.set()  # Same path as the fallback timer.
+        servers[0].stop_requested.set()  # Closing drains the same way when idle.
         assert closing.wait(5)
         assert not finished.wait(0.1)
     finally:

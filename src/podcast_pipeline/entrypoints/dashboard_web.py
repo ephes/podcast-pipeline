@@ -45,7 +45,8 @@ from podcast_pipeline.local_web_guard import (
 from podcast_pipeline.pick_core import CandidateCatalogTooLarge
 from podcast_pipeline.workspace_store import WorkspaceStoreError
 
-_SHUTDOWN_TIMEOUT_SECONDS = 60 * 60  # 1 hour
+_IDLE_TIMEOUT_SECONDS = 60 * 60  # 1 hour without an open page or a running job
+_IDLE_CHECK_SECONDS = 5.0
 _DASHBOARD_HTML_PATH = Path(__file__).parent.parent / "static" / "dashboard.html"
 _DEFAULT_CANDIDATES = 3
 MAX_CANDIDATES = 10
@@ -68,10 +69,14 @@ class _LocalRequestGuardMiddleware:
 
     The opening ``GET /?token=...`` request sets the session cookie and forwards to ``/``.
     Every HTTP response, rejections included, gets the anti-framing and no-sniff headers.
+    ``on_accepted`` is called for every other request.
     """
 
-    def __init__(self, app: ASGIApp, *, expected_port: int | None, session_token: str) -> None:
+    def __init__(
+        self, app: ASGIApp, *, expected_port: int | None, session_token: str, on_accepted: Callable[[], None]
+    ) -> None:
         self.app = app
+        self.on_accepted = on_accepted
         self.expected_port = expected_port
         self.session_token = session_token
 
@@ -125,6 +130,7 @@ class _LocalRequestGuardMiddleware:
             response = JSONResponse({"error": rejection.message}, status_code=rejection.status)
             await response(scope, receive, send)
             return
+        self.on_accepted()
         try:
             await self.app(scope, receive, send)
         except Exception:
@@ -493,6 +499,7 @@ class _DashboardApi:
                     "stage": j.stage,
                     "status": j.status,
                     "error": j.error,
+                    "result": j.result,
                 }
                 for j in self.ctx.jobs.values()
             ]
@@ -669,7 +676,11 @@ def create_dashboard_app(
             CandidateCatalogTooLarge: _candidate_catalog_error,
             EpisodeMetadataError: _episode_metadata_error,
         },
-        middleware=[Middleware(_LocalRequestGuardMiddleware, expected_port=port, session_token=session_token)],
+        middleware=[
+            Middleware(
+                _LocalRequestGuardMiddleware, expected_port=port, session_token=session_token, on_accepted=ctx.touch
+            )
+        ],
     )
 
 
@@ -732,20 +743,26 @@ def run_dashboard(*, workspace: Path) -> None:
         )
         server = uvicorn.Server(config=config)
         holder["server"] = server
-        # Signals, the timer and the Done button all set this flag before uvicorn waits for open job streams.
+        # Signals, the idle check and the Done button all set this flag before uvicorn waits for open job streams.
         ctx.closing = lambda: server.should_exit
         ctx.force_closing = lambda: server.force_exit
 
-        shutdown_timer = threading.Timer(_SHUTDOWN_TIMEOUT_SECONDS, request_shutdown)
-        shutdown_timer.daemon = True
-        shutdown_timer.start()
+        closed = threading.Event()
+
+        def close_when_idle() -> None:
+            while not closed.wait(_IDLE_CHECK_SECONDS):
+                if ctx.idle_seconds() >= _IDLE_TIMEOUT_SECONDS:
+                    request_shutdown()
+                    return
+
+        _start_daemon_thread(close_when_idle)
 
         try:
             print(f"Dashboard: {url}", file=sys.stderr)
             with open_in_browser(url):
                 _run_uvicorn_server(server, sock)
         finally:
-            shutdown_timer.cancel()
+            closed.set()
             server.should_exit = True
             dashboard_jobs.wait_for_stopped_jobs(ctx)
 

@@ -40,7 +40,8 @@ from podcast_pipeline import local_web_guard
 from podcast_pipeline.entrypoints import cli, dashboard_web, produce
 local_web_guard._url_safe_controller = lambda: None
 webbrowser.open = lambda *args, **kwargs: True
-dashboard_web._SHUTDOWN_TIMEOUT_SECONDS = float(sys.argv.pop())
+dashboard_web._IDLE_TIMEOUT_SECONDS = float(sys.argv.pop())
+dashboard_web._IDLE_CHECK_SECONDS = 0.1
 produce.run_produce = lambda **kwargs: time.sleep(60)
 cli.main()
 """
@@ -119,9 +120,9 @@ def test_ignored_hangup_stays_ignored(tmp_path: Path) -> None:
 
 
 class _Dashboard:
-    def __init__(self, workspace: Path, *, bin_dir: Path, timer: str = "60") -> None:
+    def __init__(self, workspace: Path, *, bin_dir: Path, idle: str = "60") -> None:
         self.process = subprocess.Popen(
-            [sys.executable, "-c", _DASHBOARD, "dashboard", "--workspace", str(workspace), timer],
+            [sys.executable, "-c", _DASHBOARD, "dashboard", "--workspace", str(workspace), idle],
             stderr=subprocess.PIPE,
             text=True,
             env={**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}"},
@@ -153,21 +154,19 @@ def _dashboard(workspace: Path, **kwargs: Any) -> Iterator[_Dashboard]:
 
 
 @pytest.mark.parametrize("watched", [False, True])
-@pytest.mark.parametrize("end", ["SIGINT", "SIGTERM", "SIGHUP", "timer"])
+@pytest.mark.parametrize("end", ["SIGINT", "SIGTERM", "SIGHUP"])
 def test_closing_dashboard_stops_the_transcriber(tmp_path: Path, end: str, watched: bool) -> None:
     workspace, command = _workspace(tmp_path), _transcriber(tmp_path)
-    timer = "3" if end == "timer" else "60"
-    with _dashboard(workspace, bin_dir=command.parent, timer=timer) as dashboard:
+    with _dashboard(workspace, bin_dir=command.parent) as dashboard:
         job_id = dashboard.start("transcribe", '{"mode": "draft"}')
         _wait_for(tmp_path / "started")
         if watched:
             dashboard.watch(job_id)
         else:
             dashboard.connection.close()
-        if end != "timer":
-            dashboard.process.send_signal(getattr(signal, end))
+        dashboard.process.send_signal(getattr(signal, end))
         code = dashboard.process.wait(timeout=12)
-    assert code == {"SIGINT": 130, "SIGTERM": 143, "SIGHUP": 129, "timer": 0}[end]
+    assert code == {"SIGINT": 130, "SIGTERM": 143, "SIGHUP": 129}[end]
     _assert_stopped(tmp_path, workspace)
 
 
@@ -176,3 +175,21 @@ def test_closed_terminal_does_not_wait_for_a_watched_production(tmp_path: Path) 
         dashboard.watch(dashboard.start("produce", "{}"))
         dashboard.process.send_signal(signal.SIGHUP)
         assert dashboard.process.wait(timeout=10) == 129
+
+
+def test_dashboard_closes_only_when_idle(tmp_path: Path) -> None:
+    with _dashboard(_workspace(tmp_path), bin_dir=tmp_path, idle="1.5") as dashboard:
+        for _ in range(6):  # An open page asks for the jobs every few seconds.
+            time.sleep(0.5)
+            dashboard.connection.request("GET", "/api/jobs", headers=dashboard.headers)
+            assert dashboard.connection.getresponse().read() == b"[]"
+        dashboard.connection.close()
+        dashboard.start("produce", "{}")
+        dashboard.connection.close()
+        with pytest.raises(subprocess.TimeoutExpired):  # The running job keeps it open without a page.
+            dashboard.process.wait(timeout=3)
+
+
+def test_unused_dashboard_closes(tmp_path: Path) -> None:
+    with _dashboard(_workspace(tmp_path), bin_dir=tmp_path, idle="1") as dashboard:
+        assert dashboard.process.wait(timeout=10) == 0

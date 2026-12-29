@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import os
 import threading
+import time
 import uuid
 from collections import deque
 from collections.abc import Callable, Iterator
@@ -132,8 +133,20 @@ class DashboardContext:
         self.closing: Callable[[], bool] = lambda: False  # Jobs stop their agent or transcriber once it is true.
         self.force_closing: Callable[[], bool] = lambda: False  # Job streams end once it is true.
         self.jobs: dict[str, BackgroundJob] = {}
+        self.last_used = time.monotonic()
         self._candidates_by_asset: dict[str, list[Candidate]] | None = None
         self._workspace_state: EpisodeWorkspace | None = None
+
+    def touch(self) -> None:
+        """Note that somebody uses the dashboard."""
+        self.last_used = time.monotonic()
+
+    def idle_seconds(self) -> float:
+        """Time since the last accepted request or running job. An open page asks for the jobs every few seconds."""
+        with self.lock:
+            if any(job.status == "running" for job in self.jobs.values()):
+                self.touch()
+        return time.monotonic() - self.last_used
 
     def _ensure_candidates(self) -> dict[str, list[Candidate]]:
         if self._candidates_by_asset is None:

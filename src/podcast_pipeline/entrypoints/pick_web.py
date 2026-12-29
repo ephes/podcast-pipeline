@@ -5,6 +5,7 @@ import json
 import socket
 import sys
 import threading
+import time
 from dataclasses import dataclass
 from functools import partial
 from html import escape
@@ -97,7 +98,7 @@ class _PickHTTPServer(ThreadingHTTPServer):
             self.slots.release()
 
 
-_SHUTDOWN_TIMEOUT_SECONDS = 30 * 60  # 30 minutes
+_IDLE_TIMEOUT_SECONDS = 30 * 60  # 30 minutes without an open page or a running refinement
 
 
 def run_pick_web(*, workspace: Path, asset_id: str | None) -> None:
@@ -131,25 +132,17 @@ def run_pick_web(*, workspace: Path, asset_id: str | None) -> None:
     port = int(server.server_address[1])
     url = session_url(f"http://{host}:{port}/", session_token)
 
-    shutdown_timer: threading.Timer | None = None
     try:
-        # The accept loop polls a stop event: startup never calls blocking shutdown
-        # on a serve_forever loop that has not started.
-        shutdown_timer = threading.Timer(_SHUTDOWN_TIMEOUT_SECONDS, server.stop_requested.set)
-        shutdown_timer.daemon = True
-        shutdown_timer.start()
         print(f"Pick UI: {url}", file=sys.stderr)
         with open_in_browser(url):
+            # The accept loop polls a stop event: startup never calls blocking shutdown
+            # on a serve_forever loop that has not started.
             server.timeout = 0.1
-            while not server.stop_requested.is_set():
+            while not server.stop_requested.is_set() and ctx.idle_seconds() < _IDLE_TIMEOUT_SECONDS:
                 server.handle_request()
     finally:
         with ctx.lock:
             ctx.closing = True
-        if shutdown_timer is not None:
-            shutdown_timer.cancel()
-            if shutdown_timer.ident is not None:
-                shutdown_timer.join()
         # Non-daemon handlers finish their bounded agent call and publication.
         server.server_close()
 
@@ -226,6 +219,17 @@ class _ServerContext:
         self.last_selection: tuple[TextFormat, str] | None = None
         self.refining: set[str] = set()
         self.closing = False
+        self.last_used = time.monotonic()
+
+    def touch(self) -> None:
+        """Note that somebody uses the picker. An open page reports every minute."""
+        self.last_used = time.monotonic()
+
+    def idle_seconds(self) -> float:
+        """Time since the last accepted request or running refinement."""
+        if self.refining:
+            self.touch()
+        return time.monotonic() - self.last_used
 
     def get_selected_tags(self, asset_id: str) -> list[str]:
         current = read_current_selection(self.store.layout, asset_id)
@@ -475,6 +479,7 @@ class _PickWebHandler(BaseHTTPRequestHandler):
                 port=port,
             )
         if rejection is None:
+            self.ctx.touch()
             return False
         self.close_connection = True
         self._respond(rejection.status, "application/json", json.dumps({"error": rejection.message}).encode())
@@ -497,6 +502,8 @@ class _PickWebHandler(BaseHTTPRequestHandler):
             self._serve_html()
         elif self.path == "/api/assets":
             self._serve_assets_json()
+        elif self.path == "/api/alive":
+            self._respond_json(200, {"ok": True})
         else:
             self._respond(404, "text/plain", b"Not found")
 

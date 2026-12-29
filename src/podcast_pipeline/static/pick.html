@@ -597,6 +597,7 @@ async function handleDone() {
     await tagQueue;
     if (refining.size || pendingChoices.size) return;
     await post("/api/done", {});
+    clearInterval(aliveInterval);
     const s = "display:flex;align-items:center;justify-content:center;";
     document.body.innerHTML = `<div style='${s}height:100vh;font-size:1.5rem;color:#16a34a'>All done!</div>`;
   } catch (err) {
@@ -604,6 +605,9 @@ async function handleDone() {
     updateProgress();
   }
 }
+
+// The server closes after half an hour without an open page; unsaved text could not be saved then.
+const aliveInterval = setInterval(() => exchange("/api/alive").catch(() => {}), 60000);
 
 init();
 </script>

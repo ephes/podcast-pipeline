@@ -2,9 +2,15 @@
 
 ## Unreleased
 
+- `podcast dashboard` and `podcast pick --web` stay open while a page is open or a job is running. The dashboard
+  closes after one hour without either, the picker after thirty minutes. Before, they closed one hour and thirty
+  minutes after their start: a running job was stopped and unsaved text could no longer be saved.
+
+- The dashboard's job table says when a review had already finished and made no agent calls. The note was missing.
+
 - Ending `podcast` with SIGTERM or by closing the terminal stops the running agent or transcriber, as Ctrl-C did, and
   exits with status 143 or 129. A SIGHUP that the caller ignores (`nohup`) stays ignored. `podcast dashboard` stops
-  the commands of its running jobs when it closes, also after its one-hour limit. Before, the transcriber kept
+  the commands of its running jobs when it closes. Before, the transcriber kept
   running unnoticed and locked the episode for the next attempt.
 
 - When `transcribe` fails, `podcast transcribe` and the dashboard name the reason, for example a missing model or a

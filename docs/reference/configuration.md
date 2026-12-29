@@ -528,9 +528,10 @@ endings to `\n`. A missing file permits fallback to the next format; a symlink, 
 non-UTF-8 selection is refused with its file name (the CMS commands stop before any API call).
 The assets response derives selected text and tags from the same file read. Browser drafts remain local.
 The picker refuses Done with 409 while a refinement is pending and rejects mutations after accepting Done.
-The thirty-minute server timeout stops admission, then drains accepted handlers and their agent publication;
-agent execution retains its configured finite timeout (default fifteen minutes). It does not cancel paid work
-just because the browser closes or times out. Startup failures close the bound socket and cancel/join the timer.
+The picker closes after thirty minutes without an open page or a running refinement. An open page reports every
+minute. Closing stops admission, then drains accepted handlers and their agent publication; agent execution
+retains its configured finite timeout (default fifteen minutes). It does not cancel paid work just because the
+browser closes or times out. Startup failures close the bound socket.
 Refinement failures return `refinement_failed` and a local reference; stderr records the same reference and
 exception type, without prompt content, agent output, paths, credentials or raw exception text.
 

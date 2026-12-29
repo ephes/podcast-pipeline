@@ -640,6 +640,9 @@ Auphonic production):
   `X-Content-Type-Options: nosniff` and `Referrer-Policy: no-referrer`, so other sites cannot embed the UI in a
   frame and trick clicks on its buttons.
 
+An open page keeps the dashboard and the picker running, also while you only read or write in it. Without an open
+page, the dashboard closes after one hour. A running job keeps it open; the hour starts again when the job ends.
+
 The dashboard's **Close** button keeps the dashboard open and shows the active stage while a background job
 is running. Job progress remains visible. After the job completes or fails, click **Close** again.
 If the dashboard server has already stopped (for example after Ctrl-C), **Close** shows the closed page
@@ -666,9 +669,8 @@ to show any candidate the server published meanwhile. Check for it before starti
 Pending controls are released on failure, drafts remain available, and errors stay with their asset.
 Done waits for tag saves and is unavailable during refinements or pending choices. The server also refuses
 Done while refinement work is running. Once it accepts Done, it shuts down even if the acknowledgment
-cannot reach the browser. After thirty minutes the server stops accepting work and waits for accepted
-handlers to finish, including the configured agent timeout. Accepted handlers keep running if you close
-the browser.
+cannot reach the browser. Without an open page or a running refinement, the picker closes after thirty minutes.
+Accepted handlers keep running if you close the browser.
 
 Sidebar assets are native buttons: Tab/Shift-Tab reaches them and Enter/Space activates them. Selection and
 tag updates retain the equivalent control's focus, and background saves preserve the editor's text and caret.

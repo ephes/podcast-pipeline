@@ -165,7 +165,7 @@ def test_body_errors_are_not_swallowed(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def test_run_pick_web_serves_when_no_browser_opens(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     _pick_workspace(tmp_path)
-    monkeypatch.setattr(pick_web, "_SHUTDOWN_TIMEOUT_SECONDS", 10)
+    monkeypatch.setattr(pick_web, "_IDLE_TIMEOUT_SECONDS", 10)
     printed: dict[str, str] = {}
     clients: list[threading.Thread] = []
 
@@ -513,7 +513,7 @@ def test_run_pick_web_opens_tokenized_url(tmp_path: Path, monkeypatch: pytest.Mo
     _pick_workspace(tmp_path)
     results: dict[str, int] = {}
     clients: list[threading.Thread] = []
-    monkeypatch.setattr(pick_web, "_SHUTDOWN_TIMEOUT_SECONDS", 10)
+    monkeypatch.setattr(pick_web, "_IDLE_TIMEOUT_SECONDS", 10)
 
     def open_browser(launch_uri: str) -> None:
         assert "token" not in launch_uri

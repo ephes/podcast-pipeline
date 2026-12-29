@@ -201,7 +201,7 @@ def test_done_waits_for_publication_and_then_closes_admission(tmp_path: Path, mo
         assert shutdown.wait(5)
         assert client.post("/api/produce", json={}).status_code == 503
         assert client.get("/api/jobs").json() == [
-            {"job_id": job_id, "stage": "produce", "status": "completed", "error": None}
+            {"job_id": job_id, "stage": "produce", "status": "completed", "error": None, "result": None}
         ]
 
 
@@ -268,6 +268,10 @@ def test_dashboard_review_of_terminal_protocol_reports_no_agent_calls(tmp_path: 
     assert second.result is not None
     assert second.result["agent_calls"] is False
     assert "no agent calls were made" in second.result["note"]
+    app = dashboard_web.create_dashboard_app(ctx=ctx, port=8765, session_token=SESSION_TOKEN)
+    with TestClient(app, base_url="http://127.0.0.1:8765", headers=SESSION_HEADERS) as client:
+        jobs = client.get("/api/jobs").json()  # The page's job table shows the note.
+    assert [job["result"].get("note") for job in jobs] == [None, second.result["note"]]
 
 
 def test_dashboard_review_prompts_include_the_episode_context(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
