@@ -7,7 +7,12 @@ from typing import Any
 
 from pydantic import ValidationError
 
-from podcast_pipeline.agent_cli_config import AgentCliBundle, AgentCliConfig, resolve_agent_timeout
+from podcast_pipeline.agent_cli_config import (
+    AgentCliBundle,
+    AgentCliConfig,
+    missing_cli_message,
+    resolve_agent_timeout,
+)
 from podcast_pipeline.cli_process import CLI_INPUT_LIMIT, AgentRunnerError, encode_cli_input, run_cli_process
 from podcast_pipeline.control_json import load_control_json
 from podcast_pipeline.domain.models import Candidate, ProvenanceRef, ReviewIteration
@@ -51,7 +56,10 @@ def run_agent_cli(
         )
         raise AgentRunnerError(f"{label} CLI timed out after {timeout_seconds:g} s{cleanup}") from None
     except OSError:
-        raise AgentRunnerError(f"{label} CLI could not start; check command configuration before retrying") from None
+        message = missing_cli_message(config) or (
+            f"{label} CLI could not start; check command configuration before retrying"
+        )
+        raise AgentRunnerError(message) from None
     if result.returncode != 0:
         raise AgentRunnerError(
             f"{label} CLI failed with exit code {result.returncode}; check agent configuration before retrying"

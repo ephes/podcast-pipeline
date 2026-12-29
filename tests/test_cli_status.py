@@ -59,6 +59,48 @@ def test_status_guides_real_copy_workflow(tmp_path: Path) -> None:
     assert "stub" in runner.invoke(app, ["draft-candidates", "--help"]).output.lower()
 
 
+def _next_steps(workspace: Path) -> list[str]:
+    result = CliRunner().invoke(app, ["status", "--workspace", str(workspace)])
+    assert result.exit_code == 0, result.output
+    return result.stdout.split("Next steps:\n")[1].splitlines()
+
+
+def test_status_next_steps_follow_the_workflow(tmp_path: Path) -> None:
+    workspace = tmp_path / "episode"
+    runner = CliRunner()
+    assert runner.invoke(app, ["init", "--episode-id", "ep_1", "--workspace", str(workspace)]).exit_code == 0
+    steps = _next_steps(workspace)
+    assert [step.split(" --workspace")[0] for step in steps[:2]] == ["Run `podcast transcribe", "Run `podcast draft"]
+    assert steps[1].endswith("to generate copy candidates.")
+    assert not any("podcast review" in step for step in steps)
+
+    transcript = tmp_path / "transcript.txt"
+    transcript.write_text("Ada: Willkommen zur Folge.")
+    drafted = tmp_path / "drafted"
+    args = ["draft", "--dry-run", "--workspace", str(drafted), "--transcript", str(transcript), "--candidates", "1"]
+    assert runner.invoke(app, args).exit_code == 0
+    steps = _next_steps(drafted)
+    assert steps[0].startswith(f"Optionally run `podcast review --workspace {drafted} --asset-id <asset>`")
+    assert steps[1].startswith("Run `podcast pick")
+
+    # A single candidate per text is selected without asking; a review is no next step any more.
+    assert runner.invoke(app, ["pick", "--workspace", str(drafted)]).exit_code == 0
+    steps = _next_steps(drafted)
+    assert steps[0].startswith("After selecting copy, run `podcast produce")
+    assert not any("podcast review" in step for step in steps)
+
+
+def test_status_shows_missing_cli_hints_on_separate_lines(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    config = tmp_path / "config.yaml"
+    config.write_text("agents: {drafter: {command: no-such-drafter-cli}}")
+    monkeypatch.setenv("PODCAST_PIPELINE_CONFIG", str(config))
+    result = CliRunner().invoke(app, ["status", "--workspace", str(tmp_path)])
+    lines = result.output.splitlines()
+    start = lines.index("Missing drafter CLI: `no-such-drafter-cli`.")
+    assert lines[start + 2].startswith("Install: ")
+    assert "\\n" not in result.output
+
+
 def test_status_shows_recorded_production_and_cms_steps(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("PODCAST_PIPELINE_CONFIG", str(tmp_path / "no-global-config.yaml"))
     (tmp_path / "episode.yaml").write_text("episode_id: ep\ncms:\n  base_url: https://example.org\n")

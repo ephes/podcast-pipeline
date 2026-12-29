@@ -64,6 +64,16 @@ def test_validate_command_accepts_single_token_command() -> None:
     assert _validate_command("transcribe") == "transcribe"
 
 
+def test_cli_transcribe_says_how_to_get_a_missing_transcriber(tmp_path: Path) -> None:
+    (tmp_path / "episode.yaml").write_text("episode_id: ep_1\ninputs: {transcription_audio: mix.mp3}\n")
+    (tmp_path / "mix.mp3").write_bytes(b"audio")
+    args = ["transcribe", "--workspace", str(tmp_path), "--command", "no-such-transcriber"]
+    result = CliRunner().invoke(app, args, env={"COLUMNS": "400"})
+    assert result.exit_code == 2
+    assert "Transcribe command not found: no-such-transcriber." in result.output
+    assert "https://github.com/ephes/podcast-transcript" in result.output
+
+
 def test_render_args_rejects_unknown_placeholder() -> None:
     with pytest.raises(typer.BadParameter):
         _render_args(

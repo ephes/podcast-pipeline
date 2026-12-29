@@ -406,7 +406,10 @@ def _run_transcriber(
             strict_stdout=False,
         )
     except FileNotFoundError as exc:
-        raise typer.BadParameter(f"Transcribe command not found: {command}") from exc
+        raise typer.BadParameter(
+            f"Transcribe command not found: {command}. Install podcast-transcript "
+            "(https://github.com/ephes/podcast-transcript) or name another command with --command."
+        ) from exc
     except AgentRunnerError as exc:
         warning = _cleanup_warning(exc)
         raise typer.BadParameter(f"{exc}.{warning}" if warning else str(exc)) from exc

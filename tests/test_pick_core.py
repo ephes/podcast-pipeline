@@ -4,6 +4,7 @@ from pathlib import Path
 from uuid import uuid4
 
 import pytest
+import typer
 
 from podcast_pipeline.domain.models import Asset, Candidate, EpisodeWorkspace, TextFormat
 from podcast_pipeline.pick_core import (
@@ -100,6 +101,18 @@ def test_load_candidates_missing_dir(tmp_path: Path) -> None:
     layout = EpisodeWorkspaceLayout(root=tmp_path)
     with pytest.raises(ValueError, match="Missing candidates directory"):
         load_candidates(layout=layout, asset_id=None)
+
+
+def test_pick_without_candidates_names_the_next_step(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    from podcast_pipeline.entrypoints.pick import run_pick
+    from podcast_pipeline.entrypoints.pick_web import run_pick_web
+
+    EpisodeWorkspaceLayout(root=tmp_path).copy_candidates_dir.mkdir(parents=True)
+    with pytest.raises(typer.BadParameter, match="Run `podcast draft` first"):
+        run_pick(workspace=tmp_path, asset_id=None, candidate_id=None)
+    with pytest.raises(SystemExit):
+        run_pick_web(workspace=tmp_path, asset_id=None)
+    assert "Run `podcast draft` first" in capsys.readouterr().err
 
 
 def test_load_candidates_no_candidates_for_asset(tmp_path: Path) -> None:

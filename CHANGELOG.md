@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- `podcast status` lists the next steps in the order of the workflow. It put the review of all texts first, even without
+  a transcript. The review is now shown as optional, with its command, for texts that have candidates and no selection.
+  The hint about a missing agent CLI has line breaks again instead of `\n`.
+
+- `podcast draft` and the dashboard name a missing agent CLI and how to install it, like `podcast review`. They said
+  "CLI could not start". `podcast transcribe` without a transcriber and `podcast pick` without candidates name the next
+  step, too.
+
 - Update dependencies.
 
 - A review no longer discards your own text. When it replaces a custom text, curated tags or a hand-edited selection

@@ -146,6 +146,13 @@ def collect_agent_cli_issues(
     return tuple(issue.message for issue in issues)
 
 
+def missing_cli_message(config: AgentCliConfig) -> str | None:
+    """Explain how to install or replace the CLI of *config*, or return None when it is installed."""
+    if _resolve_executable(config.command) is not None:
+        return None
+    return _format_missing_cli_message(config)
+
+
 def _load_yaml_mapping(path: Path) -> dict[str, Any]:
     try:
         text = path.read_text(encoding="utf-8")
@@ -331,14 +338,9 @@ def _find_missing_cli_issues(
     for config in all_configs:
         if roles is not None and config.role not in roles:
             continue
-        if _resolve_executable(config.command) is None:
-            issues.append(
-                AgentCliIssue(
-                    role=config.role,
-                    command=config.command,
-                    message=_format_missing_cli_message(config),
-                ),
-            )
+        message = missing_cli_message(config)
+        if message is not None:
+            issues.append(AgentCliIssue(role=config.role, command=config.command, message=message))
     return tuple(issues)
 
 

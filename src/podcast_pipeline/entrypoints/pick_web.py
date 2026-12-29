@@ -111,7 +111,7 @@ def run_pick_web(*, workspace: Path, asset_id: str | None) -> None:
         print(f"Error: {exc}", file=sys.stderr)
         raise SystemExit(1) from exc
     if not candidates_by_asset:
-        print(f"No candidates found under {layout.copy_candidates_dir}", file=sys.stderr)
+        print(f"No candidates found under {layout.copy_candidates_dir}. Run `podcast draft` first.", file=sys.stderr)
         raise SystemExit(1)
 
     workspace_state = load_workspace(store)

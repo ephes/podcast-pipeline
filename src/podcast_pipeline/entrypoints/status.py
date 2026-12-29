@@ -150,7 +150,8 @@ class _AssetStatus:
 def run_status(*, workspace: Path) -> None:
     issues = collect_agent_cli_issues(workspace=workspace)
     for issue in issues:
-        typer.echo(terminal_text(issue), err=True)
+        for line in issue.splitlines():
+            typer.echo(terminal_text(line), err=True)
 
     layout = EpisodeWorkspaceLayout(root=workspace)
     try:
@@ -264,18 +265,19 @@ def _build_checklist(
         ),
     )
 
+    workspace_arg = shlex.quote(str(layout.root))
     review_lines, review_steps = _review_checks(
         required_assets=required_assets,
         protocol_states=protocol_states,
         statuses=statuses,
+        pending_selections=pending_selections,
+        workspace_arg=workspace_arg,
     )
     checklist.extend(review_lines)
-    next_steps.extend(review_steps)
 
     if state_error is not None:
         next_steps.append("Fix invalid state.json before updating selections.")
 
-    workspace_arg = shlex.quote(str(layout.root))
     if redirects:
         labels = ", ".join(sorted({f"`{_workspace_label(layout, path)}`" for path in redirects.values()}))
         next_steps.append(
@@ -283,12 +285,15 @@ def _build_checklist(
             f" then run `podcast status --workspace {workspace_arg}` again."
         )
     else:
-        if not transcript_ok:
-            next_steps.append(f"Run `podcast transcribe --workspace {workspace_arg}` to generate the transcript.")
-        if summary_status != "ok":
-            next_steps.append(f"Run `podcast draft --workspace {workspace_arg}` to regenerate the episode summary.")
-        elif missing_candidates:
-            next_steps.append(f"Run `podcast draft --workspace {workspace_arg}` to generate copy candidates.")
+        next_steps.extend(
+            _drafting_steps(
+                transcript_ok=transcript_ok,
+                summary_status=summary_status,
+                missing_candidates=missing_candidates,
+                workspace_arg=workspace_arg,
+            )
+        )
+    next_steps.extend(review_steps)
     if pending_selections:
         next_steps.append(f"Run `podcast pick --workspace {workspace_arg}` to select final copy.")
 
@@ -301,6 +306,19 @@ def _build_checklist(
     checklist.append(_format_check("cms/draft.json", cms_line))
     next_steps.append(cms_step)
     return _dedupe_lines(checklist), _dedupe_lines(next_steps)
+
+
+def _drafting_steps(
+    *, transcript_ok: bool, summary_status: str, missing_candidates: list[str], workspace_arg: str
+) -> list[str]:
+    steps: list[str] = []
+    if not transcript_ok:
+        steps.append(f"Run `podcast transcribe --workspace {workspace_arg}` to generate the transcript.")
+    if missing_candidates and summary_status in ("ok", "missing"):
+        steps.append(f"Run `podcast draft --workspace {workspace_arg}` to generate copy candidates.")
+    elif summary_status != "ok":
+        steps.append(f"Run `podcast draft --workspace {workspace_arg}` to regenerate the episode summary.")
+    return steps
 
 
 def _production_status(
@@ -658,12 +676,21 @@ def _review_checks(
     required_assets: tuple[str, ...],
     protocol_states: list[_ProtocolState],
     statuses: list[_AssetStatus],
+    pending_selections: list[str],
+    workspace_arg: str,
 ) -> tuple[list[str], list[str]]:
     state_by_asset = {state.asset_id: state for state in protocol_states}
     status_by_asset = {status.asset_id: status for status in statuses}
     buckets = _collect_review_buckets(required_assets=required_assets, state_by_asset=state_by_asset)
     lines = _review_summary_lines(buckets)
     steps = _review_next_steps(buckets, status_by_asset)
+    # The review of a text is optional and makes sense between draft and pick.
+    reviewable = [asset_id for asset_id in pending_selections if asset_id in buckets["missing"]]
+    if reviewable:
+        steps.append(
+            f"Optionally run `podcast review --workspace {workspace_arg} --asset-id <asset>` "
+            f"for one of: {', '.join(reviewable)}."
+        )
     return lines, steps
 
 
@@ -725,7 +752,6 @@ def _review_next_steps(
     buckets: dict[str, list[str]],
     status_by_asset: dict[str, _AssetStatus],
 ) -> list[str]:
-    missing = buckets["missing"]
     in_progress = buckets["in_progress"]
     needs_human = buckets["needs_human"]
 
@@ -739,8 +765,6 @@ def _review_next_steps(
                 f"Resolve blocking review issues for: {', '.join(sorted(blocked_assets))}.",
             )
         steps.append(f"Continue review loop for: {', '.join(sorted(in_progress))}.")
-    if missing:
-        steps.append(f"Run review loop for: {', '.join(sorted(missing))}.")
     return steps
 
 

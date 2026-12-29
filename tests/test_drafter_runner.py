@@ -85,6 +85,23 @@ def test_run_raises_on_nonzero_exit(monkeypatch: pytest.MonkeyPatch) -> None:
         runner.run("test prompt")
 
 
+def test_run_names_a_missing_cli_and_how_to_install_it() -> None:
+    config = AgentCliConfig(role="drafter", command="no-such-drafter-cli", install_hint="https://cli.example/install")
+    with pytest.raises(AgentRunnerError) as error:
+        DrafterCliRunner(config=config).run("prompt")
+    assert "Missing drafter CLI: `no-such-drafter-cli`." in str(error.value)
+    assert "https://cli.example/install" in str(error.value)
+
+
+def test_run_keeps_the_short_message_when_the_installed_cli_cannot_start(tmp_path: Path) -> None:
+    broken = tmp_path / "broken-cli"
+    broken.write_text("#!/no/such/interpreter\n")
+    broken.chmod(0o755)
+    config = AgentCliConfig(role="drafter", command=str(broken))
+    with pytest.raises(AgentRunnerError, match="Drafter CLI could not start"):
+        DrafterCliRunner(config=config).run("prompt")
+
+
 def test_run_raises_on_empty_output(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(agent_runners, "run_cli_process", _fake_run_ok(""))
     runner = _make_runner()

@@ -46,7 +46,9 @@ def run_pick(
     except ValueError as exc:
         raise typer.BadParameter(terminal_text(str(exc))) from exc
     if not candidates_by_asset:
-        raise typer.BadParameter(f"No candidates found under {terminal_text(str(layout.copy_candidates_dir))}")
+        raise typer.BadParameter(
+            f"No candidates found under {terminal_text(str(layout.copy_candidates_dir))}. Run `podcast draft` first."
+        )
 
     workspace_state = load_workspace(store)
     assets_by_id = {asset.asset_id: asset for asset in workspace_state.assets}
