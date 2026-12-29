@@ -7,9 +7,12 @@ import re
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
+from datetime import timedelta
 from pathlib import Path
 from typing import Any
 from uuid import UUID
+
+import typer
 
 from podcast_pipeline.control_json import MAX_JSON_BYTES, reject_json_constant, unique_json_members
 from podcast_pipeline.domain.models import (
@@ -17,6 +20,7 @@ from podcast_pipeline.domain.models import (
     Candidate,
     EpisodeWorkspace,
     IssueSeverity,
+    ProvenanceRef,
     ReviewIssue,
     ReviewIteration,
     ReviewVerdict,
@@ -28,6 +32,7 @@ from podcast_pipeline.pick_core import (
     clear_manual_selection_provenance,
     default_workspace,
     manual_selection_refs,
+    selected_content_agrees,
     update_workspace_assets,
 )
 from podcast_pipeline.protocol_schemas import parse_candidate_json
@@ -43,6 +48,8 @@ from podcast_pipeline.review_loop_engine import (
     run_review_loop_engine,
     terminal_decision,
 )
+from podcast_pipeline.tag_assets import TAG_ASSET_IDS
+from podcast_pipeline.tag_parsing import parse_tag_list
 from podcast_pipeline.workspace_store import (
     EpisodeWorkspaceLayout,
     EpisodeWorkspaceStore,
@@ -300,6 +307,12 @@ def _run_review_loop(
         marker_text = marker.dumps_checkpoint()
         # Publish dependencies first. The protocol state is the durable resume marker.
         _write_protocol_files(writes[:-1])
+        # Publication replaces exactly these texts or reports a conflict.
+        kept = (
+            state.decision is not None
+            and state.decision.outcome == LoopOutcome.converged
+            and _keep_replaced_text(store, selected_texts, state.iterations[-1].candidate, saved_candidates)
+        )
         try:
             _write_loop_artifacts(
                 store=store,
@@ -322,6 +335,10 @@ def _run_review_loop(
             atomic_write_text(conflict_marker.path, conflict_marker.dumps_checkpoint())
             raise
         atomic_write_text(marker.path, marker_text)
+        if kept:
+            typer.echo(
+                f"Your previous text for {asset_id} is kept as a candidate; choose it again under pick.", err=True
+            )
 
     protocol_state, _ = run_review_loop_engine(
         layout=layout,
@@ -519,6 +536,32 @@ def _write_loop_artifacts(
         selected_candidate_id=selected_candidate_id,
         selection_generation=selection_generation,
     )
+
+
+def _keep_replaced_text(
+    store: EpisodeWorkspaceStore, texts: dict[str, str], replacement: Candidate, candidates: Sequence[Candidate]
+) -> bool:
+    """Save the selected text as a candidate unless one holds it already. Return whether a copy was written."""
+    asset_id = replacement.asset_id
+    fmt = next((f for f in (TextFormat.markdown, TextFormat.plain, TextFormat.html) if f.value in texts), None)
+    if fmt is None:
+        return False
+    text = texts[fmt.value]
+    if not (parse_tag_list(text) if asset_id in TAG_ASSET_IDS else text.strip()):
+        return False
+    known = [replacement, *candidates]
+    if any(selected_content_agrees(asset_id, fmt, text, candidate.content) for candidate in known):
+        return False
+    copy = Candidate(
+        asset_id=asset_id,
+        format=fmt,
+        content=text.removesuffix("\n"),
+        # Older than the accepted text, which stays the seed of a later review.
+        created_at=replacement.created_at - timedelta(microseconds=1),
+        provenance=[ProvenanceRef(kind="replaced_by_review", ref=str(replacement.candidate_id))],
+    )
+    store.write_candidate(copy)
+    return True
 
 
 def _write_workspace_state(

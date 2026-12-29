@@ -259,6 +259,8 @@ Notes:
   entry (`ref` = asset id) marks the manual edit, and `copy/provenance/manual_selection/<asset_id>.json` records the
   format, the candidate the text started from (if any) and whether it was changed. Selecting a candidate again (in a UI,
   with `podcast pick`, or by a converged review loop) replaces the custom text and drops that marker.
+- Before a converged review replaces a custom text, curated tags or a hand-edited selection, it saves that text as a
+  candidate, unless a candidate holds it already. You can choose it again under Pick.
 - Locked assets (`slug`, titles, `subtitle_auphonic`) stay locked for the review loop: a reviewed candidate that
   differs from the custom text is flagged as `locked_selection`.
 - The endpoints are `POST /api/select-custom` (`{"asset_id", "text", "based_on_candidate_id"?, "selection_version"}`)

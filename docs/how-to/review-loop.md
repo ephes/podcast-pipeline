@@ -104,7 +104,8 @@ Notes:
   Do not delete paid review evidence.
 - `--asset-id` must match `^[a-z][a-z0-9_]*$`.
 - Agent CLI configuration is documented in `reference/configuration.md`.
-- On convergence, the command prints the selected asset path.
+- On convergence, the command prints the selected asset path. If the accepted text replaces your own text (custom
+  text, curated tags or a hand-edited selection) and no candidate holds it, review first saves it as a candidate.
 - Review iterations are written under `copy/reviews/<asset_id>/iteration_XX.<reviewer>.json` when the reviewer label is set.
 - The loop stops when the reviewer returns `ok` and the creator reports `done`, immediately
   when the reviewer requests `needs_human`, or at `max_iterations`. Human decisions stay locked on resume.

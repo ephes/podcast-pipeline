@@ -19,14 +19,17 @@ from podcast_pipeline.pick_core import (
     clear_manual_selection_provenance,
     custom_selection_format,
     has_manual_selection_provenance,
+    load_candidates,
     normalize_custom_selection_text,
     read_current_selection,
     save_custom_selection,
     suggest_slug,
     update_workspace_assets,
     validate_slug,
+    write_selected_tags,
 )
 from podcast_pipeline.review_loop_orchestrator import run_review_loop_orchestrator
+from podcast_pipeline.tag_parsing import parse_tag_list
 from podcast_pipeline.workspace_store import EpisodeWorkspaceStore
 
 
@@ -300,3 +303,78 @@ def test_review_loop_convergence_drops_manual_selection_marker(tmp_path: Path) -
     asset = next(asset for asset in state.assets if asset.asset_id == "description")
     assert asset.selected_candidate_id is not None
     assert not has_manual_selection_provenance(state, "description")
+
+
+def _converge(store: EpisodeWorkspaceStore, asset_id: str, content: str) -> None:
+    creator = FakeCreatorRunner(layout=store.layout, replies=[{"done": True, "candidate": {"content": content}}])
+    reviewer = FakeReviewerRunner(layout=store.layout, reviewer="reviewer_a", replies=[{"verdict": "ok"}])
+    run_review_loop_orchestrator(
+        workspace=store.layout.root, asset_id=asset_id, max_iterations=1, creator=creator, reviewer=reviewer
+    )
+
+
+def _saved_candidates(store: EpisodeWorkspaceStore, asset_id: str) -> list[Candidate]:
+    return load_candidates(layout=store.layout, asset_id=asset_id)[asset_id]
+
+
+@pytest.mark.parametrize(
+    ("asset_id", "text", "fmt"),
+    [
+        ("description", "# Custom\n\nMein Text", TextFormat.markdown),
+        ("summary_short", "Mein Text", TextFormat.plain),
+    ],
+)
+def test_review_keeps_the_custom_text_it_replaces(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], asset_id: str, text: str, fmt: TextFormat
+) -> None:
+    store = _store(tmp_path)
+    seed = Candidate(asset_id=asset_id, content="seed")
+    store.write_candidate(seed)
+    save_custom_selection(
+        store=store,
+        workspace=EpisodeWorkspace(episode_id="ep_001", root_dir="."),
+        asset_id=asset_id,
+        candidates=[seed],
+        text=text,
+    )
+
+    _converge(store, asset_id, "# Reviewed")
+
+    assert store.read_selected_text(asset_id, TextFormat.markdown) == "# Reviewed\n"
+    copies = [c for c in _saved_candidates(store, asset_id) if c.content not in ("seed", "# Reviewed")]
+    assert [(c.content, c.format) for c in copies] == [(text, fmt)]
+    assert f"Your previous text for {asset_id} is kept" in capsys.readouterr().err
+    # A later review still starts from the accepted text.
+    reviewed = next(c for c in _saved_candidates(store, asset_id) if c.content == "# Reviewed")
+    assert copies[0].created_at < reviewed.created_at
+
+
+@pytest.mark.parametrize("tags", [["Python", "Eigener Tag"], []])
+def test_review_keeps_curated_tags_it_replaces(tmp_path: Path, tags: list[str]) -> None:
+    store = _store(tmp_path)
+    workspace = EpisodeWorkspace(episode_id="ep_001", root_dir=".")
+    _, error = write_selected_tags(store=store, workspace_state=workspace, asset_id="cms_tags", tags=tags, max_tags=12)
+    assert error is None
+
+    _converge(store, "cms_tags", "- Django")
+
+    saved = [parse_tag_list(c.content) for c in _saved_candidates(store, "cms_tags")]
+    assert sorted(saved) == sorted([["Django"], *([tags] if tags else [])])
+
+
+@pytest.mark.parametrize("custom", ["seed", "# Reviewed"])
+def test_review_does_not_copy_a_text_that_a_candidate_holds(tmp_path: Path, custom: str) -> None:
+    store = _store(tmp_path)
+    seed = Candidate(asset_id="description", content="seed")
+    store.write_candidate(seed)
+    save_custom_selection(
+        store=store,
+        workspace=EpisodeWorkspace(episode_id="ep_001", root_dir="."),
+        asset_id="description",
+        candidates=[seed],
+        text=custom,
+    )
+
+    _converge(store, "description", "# Reviewed")
+
+    assert sorted(c.content for c in _saved_candidates(store, "description")) == ["# Reviewed", "seed"]
