@@ -56,7 +56,13 @@ def test_auphonic_description_keeps_a_leading_hashtag_line(tmp_path: Path, text:
     assert _auphonic_metadata(tmp_path, "description", text, TextFormat.markdown)["description"] == expected
 
 
-def test_auphonic_summary_keeps_a_leading_hashtag_line(tmp_path: Path) -> None:
-    metadata = _auphonic_metadata(tmp_path, "summary_short", "#Python\nMehr dazu.\n", TextFormat.plain)
-    assert metadata["summary"] == "#Python"
-    assert _plain_text("#Python\nMehr dazu.\n") == "#Python Mehr dazu."
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("#Python\nMehr dazu.\n", "#Python Mehr dazu."),
+        ("# Kurz\n\nErster Absatz.\n\nZweiter Absatz.\n", "Erster Absatz. Zweiter Absatz."),
+    ],
+)
+def test_auphonic_and_cms_get_the_whole_summary(tmp_path: Path, text: str, expected: str) -> None:
+    assert _auphonic_metadata(tmp_path, "summary_short", text, TextFormat.plain)["summary"] == expected
+    assert _plain_text(text) == expected

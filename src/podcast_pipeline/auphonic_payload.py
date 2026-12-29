@@ -191,7 +191,7 @@ def _resolve_metadata(
         _first_content_line(selected.get("title_detail")) or _first_content_line(selected.get("title_seo")),
     )
     _set_default(metadata, "subtitle", _first_content_line(selected.get("subtitle_auphonic")))
-    _set_default(metadata, "summary", _first_content_line(selected.get("summary_short")))
+    _set_default(metadata, "summary", " ".join(value_lines(selected.get("summary_short"))))
     _set_default(metadata, "description", _strip_heading(selected.get("description")))
 
     selected_tags = parse_tag_list(selected.get("audio_tags")) or parse_tag_list(selected.get("cms_tags"))

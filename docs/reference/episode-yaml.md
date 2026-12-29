@@ -184,6 +184,7 @@ master mix is at most an input for transcription (`inputs.transcription_audio`),
 
 If metadata fields are missing, the payload builder falls back to selected copy in `copy/selected/` (for example
 `title_detail`, `subtitle_auphonic`, `summary_short`, `description`, `audio_tags`, and `itunes_keywords`).
+Title and subtitle use the first line of the selected text, `summary` all its lines joined into one.
 
 `podcast transcribe` uses `inputs.transcription_audio` when set. Otherwise it counts distinct audio files in
 `tracks`. Relative and absolute paths, symlinks and hardlinks to the same file count once. A file is preferred if

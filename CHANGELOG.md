@@ -8,6 +8,9 @@
 - The dashboard no longer deletes editorial notes that it could not load. The field was empty, and saving it removed
   the stored notes. Now it names the error and offers to load the notes again.
 
+- Auphonic gets the whole `summary_short`, joined into one line like the search description in the CMS. It got only
+  the first line.
+
 - The dashboard stays usable while many texts are generated at once. With six jobs running, every click waited
   until one of them had ended.
 
