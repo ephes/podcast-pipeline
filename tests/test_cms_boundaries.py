@@ -120,6 +120,15 @@ def test_untrusted_errors_hide_private_payloads(kind: str) -> None:
     assert len(calls) == 1
 
 
+def test_a_busy_upload_is_named_without_the_answer_of_the_site() -> None:
+    secret = "SIGNED_PRIVATE_SENTINEL"
+    answer = httpx.Response(429, json={"code": "rate_limited", "detail": secret})
+    client = DjangoCastClient(BASE, TOKEN, transport=httpx.MockTransport(lambda request: answer))
+    with pytest.raises(CmsApiError, match="HTTP 429: the site is still taking .* without --new-audio") as exc:
+        client.create_episode({})
+    assert secret not in str(exc.value)
+
+
 @pytest.mark.parametrize("key", ["episode_id", "output_basename"])
 @pytest.mark.parametrize("value", ["../outside", "/tmp/outside", "..\\outside"])
 def test_implicit_basename_stays_inside_outputs(

@@ -543,6 +543,11 @@ def _error(response: httpx.Response, method: str, path: str) -> CmsApiError:
         )
     if code == "generation_active":
         return CmsGenerationActiveError(f"{prefix}: the site is generating a transcript for this episode")
+    if code == "rate_limited":
+        return CmsApiError(
+            f"{prefix}: the site is still taking another upload of this user, so this request changed nothing. "
+            "Run the command again after that upload, without --new-audio if this run already uploaded an Audio."
+        )
     message = f"{prefix}: {code}" if isinstance(code, str) and code in _ERROR_CODES else prefix
     errors = body.get("errors")
     if isinstance(errors, Mapping):

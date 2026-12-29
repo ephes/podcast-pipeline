@@ -8,6 +8,10 @@
   or `transcript` replaces that part, `--keep` leaves it and sends the rest. Drafts from before this version count as
   possibly edited, unless the site has exactly the workspace copy.
 
+- When the site is still taking another upload of the same user (HTTP 429), `podcast cms-draft` now says so and that
+  the request changed nothing. Run the command again when that upload is done. Leave out `--new-audio` if the first run
+  already uploaded an Audio: the second run then adds the missing formats to it.
+
 - A second `podcast cms-draft` without changes writes nothing, so no new page revision appears. A draft that was
   deleted on the site is reported and no longer created again. Scheduled episodes are refused like published ones.
 
