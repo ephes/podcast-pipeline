@@ -662,11 +662,16 @@ Nothing was sent, because the site has something this workspace did not send:
   text: episode 141, differs from the workspace in title: https://podcast.example.org/cms/pages/141/edit/
 ```
 
-Copy what you want to keep into the workspace. Then decide for each named part:
+Copy what you want to keep into the workspace. Then decide for each named part. To replace it with the workspace copy:
 
 ```bash
-podcast cms-draft --workspace ./workspaces/ep_001 --overwrite text     # replace it with the workspace copy
-podcast cms-draft --workspace ./workspaces/ep_001 --keep text          # leave it, send the rest
+podcast cms-draft --workspace ./workspaces/ep_001 --overwrite text
+```
+
+To leave it as it is and send the rest:
+
+```bash
+podcast cms-draft --workspace ./workspaces/ep_001 --keep text
 ```
 
 | Part | What it covers |
