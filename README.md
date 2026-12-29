@@ -202,7 +202,8 @@ The dashboard keeps unsaved editorial notes and custom text per asset while you 
 refresh candidates or refine text. A save acknowledges only the submitted revision; newer edits
 remain unsaved. Notes and custom-text save buttons are disabled while that asset has a save pending;
 newer edits stay marked as unsaved and can be saved after it finishes.
-Drafts live in this browser page only: save before closing or reloading it. Slow reads for an earlier
+Drafts live in this browser page only. **Close**, reloading and leaving the page ask first if notes, custom text
+or episode metadata are unsaved. Slow reads for an earlier
 asset cannot replace the current editor.
 
 `just test` includes headless Chromium tests of the shipped dashboard with synthetic API responses;

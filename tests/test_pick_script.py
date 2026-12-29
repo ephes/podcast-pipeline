@@ -45,8 +45,8 @@ def run_script(code: str, html: str | None = None) -> None:
         + "\nconst watchdog = realTimeout(() => {console.error('Unsettled operation'); process.exit(1)}, 1000);"
         + "\n(async () => {"
         + code
-        + "})().then(() => clearTimeout(watchdog)).catch(e => {"
-        + "clearTimeout(watchdog);console.error(e);process.exitCode=1});",
+        # The page's keep-alive interval would keep Node running.
+        + "})().then(() => process.exit(0)).catch(e => {console.error(e); process.exit(1)});",
         text=True,
         capture_output=True,
         timeout=5,
@@ -177,6 +177,35 @@ def test_matching_custom_ack_clears_its_dirty_state() -> None:
       await handleSaveCustom('description');
       assert.equal(drafts.description.dirty, false);
       assert.equal(drafts.description.text, 'A');
+    """)
+
+
+def test_unreachable_picker_is_named_instead_of_the_browser_error() -> None:
+    run_script(r"""
+      fetch = async () => { throw new TypeError('Failed to fetch'); };
+      await handleSaveCustom('description');
+      assert.match(drafts.description.error, /No answer from the picker/);
+      assert.doesNotMatch(drafts.description.error, /Failed to fetch/);
+    """)
+
+
+def test_done_asks_before_discarding_unsaved_text() -> None:
+    run_script(r"""
+      const asked = [], posted = [];
+      global.confirm = text => { asked.push(text); return false; };
+      fetch = async path => { posted.push(path); return response({}); };
+      Object.assign(currentDraft(assets[0]), {text: 'Unsaved', dirty: true});
+      await handleDone();
+      assert.equal(asked.length, 1);
+      assert.match(asked[0], /description/);
+      assert.deepEqual(posted, []);
+      let warned = false;
+      onbeforeunload({preventDefault: () => { warned = true; }});
+      assert.equal(warned, true);
+      Object.assign(currentDraft(assets[0]), {dirty: false});
+      warned = false;
+      onbeforeunload({preventDefault: () => { warned = true; }});
+      assert.equal(warned, false);
     """)
 
 

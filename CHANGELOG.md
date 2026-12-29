@@ -2,6 +2,34 @@
 
 ## Unreleased
 
+- The dashboard stays usable while many texts are generated at once. With six jobs running, every click waited
+  until one of them had ended.
+
+- Reloading the dashboard shows running jobs with their progress again. Before, their buttons looked idle, and a click
+  only reported a conflict.
+
+- The dashboard's review log says whether a text was accepted. A review that needs your decision ended with a plain
+  "Job completed".
+
+- The dashboard's production log says whether a new Auphonic production was started or the stored one is followed, and
+  where the outputs are. `podcast produce` prints the first of these lines on stderr, like other progress.
+
+- "Generate More" and "Refine" start only once per text, and the reason of a failure stays when you look at another
+  text in between. A double click hid the progress of the running job.
+
+- The dashboard and `podcast pick --web` ask before unsaved text is lost by "Close", "Done", a reload or leaving the page.
+
+- An empty episode ID in the dashboard is reported. It said "saved" and kept the old one.
+
+- The Review tab keeps the chosen text when you switch tabs, and points out an iteration limit outside 1-10. It used
+  another number without saying so.
+
+- When the dashboard or the picker no longer runs, the page says so instead of "Failed to fetch" or "Load failed". An
+  empty Pick tab tells you to run the draft first.
+
+- Both web pages fit on a phone without scrolling sideways. Labels for screen readers were missing, the page language
+  was wrong, and some buttons had too little contrast.
+
 - `podcast dashboard` and `podcast pick --web` stay open while a page is open or a job is running. The dashboard
   closes after one hour without either, the picker after thirty minutes. Before, they closed one hour and thirty
   minutes after their start: a running job was stopped and unsaved text could no longer be saved.

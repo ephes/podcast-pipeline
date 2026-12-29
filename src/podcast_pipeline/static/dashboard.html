@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="de">
+<html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -8,8 +8,8 @@
   :root {
     --bg: #f5f5f5; --card-bg: #fff; --border: #ddd; --accent: #2563eb;
     --accent-hover: #1d4ed8; --selected-bg: #e0f2fe; --selected-border: #2563eb;
-    --text: #1a1a1a; --text-muted: #666; --success: #16a34a;
-    --warning: #ca8a04; --error: #dc2626; --info: #0ea5e9;
+    --text: #1a1a1a; --text-muted: #666; --success: #15803d;
+    --warning: #a16207; --error: #c81e1e; --info: #0369a1;
   }
   * { box-sizing: border-box; margin: 0; padding: 0; }
   body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
@@ -98,6 +98,7 @@
   .select-btn { background: var(--accent); color: #fff; border: none; padding: 0.35rem 1rem;
                 border-radius: 4px; cursor: pointer; font-size: 0.8rem; }
   .select-btn:hover { background: var(--accent-hover); }
+  .select-btn[aria-disabled="true"] { opacity: 0.6; cursor: progress; }
   .candidate-card.selected .select-btn { background: var(--success); }
   .delete-btn {
     background: transparent;
@@ -127,6 +128,7 @@
   .candidate-content { font-size: 0.9rem; line-height: 1.6; max-height: 60vh; overflow-y: auto; }
   .candidate-content h1, .candidate-content h2, .candidate-content h3 { margin: 0.5em 0 0.25em; }
   .candidate-content p { margin: 0.4em 0; }
+  .candidate-content pre { overflow-x: auto; }
   .candidate-content ul, .candidate-content ol { padding-left: 1.5em; margin: 0.4em 0; }
 
   /* Notes section */
@@ -213,7 +215,7 @@
 
   /* Badge */
   .badge { display: inline-block; padding: 0.15rem 0.5rem; border-radius: 10px;
-           font-size: 0.7rem; font-weight: 600; }
+           font-size: 0.7rem; font-weight: 600; white-space: nowrap; }
   .badge-success { background: #dcfce7; color: #166534; }
   .badge-warning { background: #fef9c3; color: #854d0e; }
   .badge-error { background: #fecaca; color: #991b1b; }
@@ -240,7 +242,14 @@
     .pick-sidebar { width: 100%; min-width: 100%; border-right: none; border-bottom: 1px solid var(--border);
                     border-radius: 8px 8px 0 0; max-height: 280px; }
     .pick-main { border-radius: 0 0 8px 8px; }
-    .candidates-grid { grid-template-columns: 1fr; }
+    .candidates-grid { grid-template-columns: minmax(0, 1fr); }
+  }
+  @media (max-width: 480px) {
+    .tab { padding-left: 0.5rem; padding-right: 0.5rem; }
+    .card-header, .refine-row { flex-wrap: wrap; gap: 0.5rem; }
+    .refine-row input { min-width: 0; }
+    .candidate-content, td { overflow-wrap: anywhere; }
+    th, td { padding: 0.5rem 0.25rem; }
   }
 </style>
 </head>
@@ -282,7 +291,7 @@
       </div>
     </div>
     <div class="card" id="active-jobs-card" style="display:none">
-      <h3>Active Jobs</h3>
+      <h3>Jobs</h3>
       <table>
         <thead><tr><th>Job</th><th>Stage</th><th>Status</th><th>Details</th></tr></thead>
         <tbody id="active-jobs-body"></tbody>
@@ -303,7 +312,7 @@
     <div class="card" id="draft-log-card" style="display:none">
       <h3>Draft Progress</h3>
       <div class="job-progress" id="draft-progress"><div class="label">Running...</div><div class="bar"></div></div>
-      <div class="log-panel" id="draft-log"></div>
+      <div class="log-panel" id="draft-log" role="log"></div>
     </div>
   </div>
 
@@ -318,7 +327,7 @@
           </select>
         </div>
         <div class="field-sm">
-          <input type="number" id="review-max-iter" value="3" min="1" max="10" title="Max iterations">
+          <input type="number" id="review-max-iter" value="3" min="1" max="10" required title="Max iterations" aria-label="Max iterations">
         </div>
         <button class="btn" id="run-review-btn">Run Review</button>
       </div>
@@ -326,13 +335,13 @@
     <div class="card" id="review-log-card" style="display:none">
       <h3>Review Progress</h3>
       <div class="job-progress" id="review-progress"><div class="label">Running...</div><div class="bar"></div></div>
-      <div class="log-panel" id="review-log"></div>
+      <div class="log-panel" id="review-log" role="log"></div>
     </div>
   </div>
 
   <div class="tab-panel" role="region" id="panel-pick" aria-labelledby="nav-pick" hidden>
     <div class="pick-container" id="pick-container">
-      <nav class="pick-sidebar" id="pick-sidebar"></nav>
+      <nav class="pick-sidebar" id="pick-sidebar" aria-label="Assets"></nav>
       <main class="pick-main" id="pick-main">
         <p style="color:var(--text-muted)">Select an asset from the sidebar.</p>
       </main>
@@ -354,7 +363,7 @@
     <div class="card" id="produce-log-card" style="display:none">
       <h3>Production Progress</h3>
       <div class="job-progress" id="produce-progress"><div class="label">Running...</div><div class="bar"></div></div>
-      <div class="log-panel" id="produce-log"></div>
+      <div class="log-panel" id="produce-log" role="log"></div>
     </div>
   </div>
 </div>
@@ -369,6 +378,10 @@ const state = {
   jobPollInterval: null,
 };
 const API_TIMEOUT_MS = 30000;
+// Browsers open at most six connections to one server for all tabs together, and every job stream holds one.
+// So each page streams one job and polls the others.
+const MAX_JOB_STREAMS = 1;
+const JOB_POLL_MS = 2000;
 let metadataLoaded = false;
 let metadataLoading = false;
 let metadataSaving = false;
@@ -384,6 +397,9 @@ const noteAcknowledgements = {};
 let pickRenderGeneration = 0;
 let removedPickFocus = null;
 let assetsLoadGeneration = 0;
+// Generate More and Refine per asset: the log panel survives re-rendering until the job succeeds.
+const pickJobSections = {};
+const pickJobsRunning = new Set();
 
 const elements = {
   tabs: document.getElementById("tabs"),
@@ -464,7 +480,14 @@ async function apiJson(method, path, body) {
       options.body = JSON.stringify(body);
     }
 
-    const resp = await fetch(path, options);
+    let resp;
+    try {
+      resp = await fetch(path, options);
+    } catch (error) {
+      // Browsers only say "Failed to fetch" or "Load failed". handleDone relies on the TypeError.
+      if (!(error instanceof TypeError)) throw error;
+      throw new TypeError("No answer from the dashboard. Check that podcast dashboard is still running.");
+    }
     if (!resp.ok) {
       throw new Error(await parseErrorResponse(resp));
     }
@@ -644,9 +667,16 @@ async function loadEpisode() {
 async function saveMetadata() {
   if (!metadataLoaded || metadataLoading || metadataSaving) return;
   const episodeId = elements.metaEpisodeId.value.trim();
-  const hostsRaw = elements.metaHosts.value.trim();
+  const submittedHosts = elements.metaHosts.value;
+  const hostsRaw = submittedHosts.trim();
   const hosts = hostsRaw ? hostsRaw.split(",").map((h) => h.trim()).filter(Boolean) : [];
   const status = document.getElementById("metadata-status");
+  if (!episodeId) {
+    // The server keeps the stored ID when it gets an empty one.
+    status.textContent = "Not saved: enter an episode ID.";
+    elements.metaEpisodeId.focus();
+    return;
+  }
   metadataSaving = true;
   document.getElementById("retry-metadata-btn").setAttribute("aria-disabled", "true");
   elements.saveMetadataBtn.disabled = true;
@@ -654,6 +684,8 @@ async function saveMetadata() {
   try {
     await apiJson("POST", "/api/episode", { episode_id: episodeId, hosts });
     status.textContent = "Submitted metadata saved.";
+    if (elements.metaEpisodeId.value.trim() === episodeId) metadataTouched.delete("episode_id");
+    if (elements.metaHosts.value === submittedHosts) metadataTouched.delete("hosts");
     await loadStatus();
   } catch (error) {
     status.textContent = `Save failed: ${error instanceof Error ? error.message : String(error)}`;
@@ -672,8 +704,9 @@ function jobBadge(status) {
 }
 
 async function loadJobs() {
+  let jobs = [];
   try {
-    const jobs = await apiJson("GET", "/api/jobs");
+    jobs = await apiJson("GET", "/api/jobs");
     const running = jobs.filter((job) => job.status === "running");
 
     if (running.length > 0) {
@@ -686,7 +719,7 @@ async function loadJobs() {
     if (jobs.length === 0) {
       elements.activeJobsCard.style.display = "none";
       elements.activeJobsBody.innerHTML = "";
-      return;
+      return jobs;
     }
 
     elements.activeJobsCard.style.display = "";
@@ -700,10 +733,12 @@ async function loadJobs() {
     elements.activeJobsCard.style.display = "";
     elements.activeJobsBody.innerHTML = `<tr><td colspan="4" style="color:var(--error)">${esc(error instanceof Error ? error.message : String(error))}</td></tr>`;
   }
+  return jobs;
 }
 
 function streamJob(jobId, logEl, progressEl, onDone) {
-  const eventSource = new EventSource(`/api/jobs/${jobId}/stream`);
+  const polled = Object.keys(state.currentJobStreams).length >= MAX_JOB_STREAMS;
+  const eventSource = polled ? { close() {} } : new EventSource(`/api/jobs/${jobId}/stream`);
   state.currentJobStreams[jobId] = eventSource;
   setProgressRunning(progressEl, true);
   let settled = false;
@@ -723,6 +758,29 @@ function streamJob(jobId, logEl, progressEl, onDone) {
     loadJobs();
     loadStatus();
     if (onDone) onDone({ type: "done", status, error: errorMessage || null });
+  }
+
+  if (polled) {
+    let shown = 0;
+    const poll = async () => {
+      if (state.currentJobStreams[jobId] !== eventSource) return;
+      try {
+        const snapshot = await apiJson("GET", `/api/jobs/${encodeURIComponent(jobId)}`);
+        (snapshot.progress || []).slice(shown).forEach((message) => appendLog(logEl, message));
+        shown = (snapshot.progress || []).length;
+        reconnectNoted = false;
+        if (snapshot.status === "completed" || snapshot.status === "failed") {
+          finishJob(snapshot.status, snapshot.error || "");
+          return;
+        }
+      } catch (_) {
+        if (!reconnectNoted) appendLog(logEl, "Progress interrupted, retrying...", "error");
+        reconnectNoted = true;
+      }
+      window.setTimeout(poll, JOB_POLL_MS);
+    };
+    poll();
+    return;
   }
 
   eventSource.onmessage = (event) => {
@@ -769,78 +827,75 @@ function streamJob(jobId, logEl, progressEl, onDone) {
   };
 }
 
-async function runDraft() {
-  const draftButtons = [elements.runDraftBtn, elements.runSummarizeBtn, elements.runCandidatesBtn];
-  if (elements.runDraftBtn.disabled) return;
-  setButtonsDisabled(draftButtons, true);
-  openLogCard(elements.draftLogCard, elements.draftLog, "Starting draft pipeline...", elements.draftProgress);
+const jobViews = {
+  draft: {
+    buttons: [elements.runDraftBtn, elements.runSummarizeBtn, elements.runCandidatesBtn],
+    card: elements.draftLogCard, log: elements.draftLog, progress: elements.draftProgress,
+  },
+  review: {
+    buttons: [elements.runReviewBtn],
+    card: elements.reviewLogCard, log: elements.reviewLog, progress: elements.reviewProgress,
+  },
+  produce: {
+    buttons: [elements.runProduceBtn],
+    card: elements.produceLogCard, log: elements.produceLog, progress: elements.produceProgress,
+  },
+};
+
+function followJob(view, jobId) {
+  streamJob(jobId, view.log, view.progress, () => setButtonsDisabled(view.buttons, false));
+}
+
+async function startJob(view, message, path, body) {
+  setButtonsDisabled(view.buttons, true);
+  openLogCard(view.card, view.log, message, view.progress);
   try {
-    const data = await apiJson("POST", "/api/draft", { candidates: 3 });
-    if (data.job_id) {
-      streamJob(data.job_id, elements.draftLog, elements.draftProgress, () => {
-        setButtonsDisabled(draftButtons, false);
-      });
-    } else {
-      setProgressRunning(elements.draftProgress, false);
-      appendLog(elements.draftLog, "No job id returned.", "error");
-      setButtonsDisabled(draftButtons, false);
-    }
+    const data = await apiJson("POST", path, body);
+    if (!data.job_id) throw new Error("No job id returned.");
+    followJob(view, data.job_id);
   } catch (error) {
-    setProgressRunning(elements.draftProgress, false);
-    appendLog(elements.draftLog, error instanceof Error ? error.message : String(error), "error");
-    setButtonsDisabled(draftButtons, false);
+    setProgressRunning(view.progress, false);
+    appendLog(view.log, error instanceof Error ? error.message : String(error), "error");
+    setButtonsDisabled(view.buttons, false);
   }
+}
+
+// After a reload, show the jobs that still run. The server sends their earlier progress again.
+function followRunningJobs(jobs) {
+  jobs.filter((job) => job.status === "running" && !state.currentJobStreams[job.job_id]).forEach((job) => {
+    const [kind, assetId] = job.stage.split(":");
+    const message = `Following the running ${job.stage} job...`;
+    if (kind === "regenerate" || kind === "refine") {
+      if (!pickJobsRunning.has(assetId)) followPickJob(assetId, openPickJobSection(assetId, message), job.job_id);
+      return;
+    }
+    const view = jobViews[["summarize", "candidates"].includes(kind) ? "draft" : kind];
+    if (!view || view.buttons[0].disabled) return;
+    setButtonsDisabled(view.buttons, true);
+    openLogCard(view.card, view.log, message, view.progress);
+    followJob(view, job.job_id);
+  });
+}
+
+async function runDraft() {
+  if (elements.runDraftBtn.disabled) return;
+  await startJob(jobViews.draft, "Starting draft pipeline...", "/api/draft", { candidates: 3 });
 }
 
 async function runSummarize() {
-  const draftButtons = [elements.runDraftBtn, elements.runSummarizeBtn, elements.runCandidatesBtn];
   if (elements.runSummarizeBtn.disabled) return;
-  setButtonsDisabled(draftButtons, true);
-  openLogCard(elements.draftLogCard, elements.draftLog, "Starting summarization...", elements.draftProgress);
-  try {
-    const data = await apiJson("POST", "/api/draft/summarize", {});
-    if (data.job_id) {
-      streamJob(data.job_id, elements.draftLog, elements.draftProgress, () => {
-        setButtonsDisabled(draftButtons, false);
-      });
-    } else {
-      setProgressRunning(elements.draftProgress, false);
-      appendLog(elements.draftLog, "No job id returned.", "error");
-      setButtonsDisabled(draftButtons, false);
-    }
-  } catch (error) {
-    setProgressRunning(elements.draftProgress, false);
-    appendLog(elements.draftLog, error instanceof Error ? error.message : String(error), "error");
-    setButtonsDisabled(draftButtons, false);
-  }
+  await startJob(jobViews.draft, "Starting summarization...", "/api/draft/summarize", {});
 }
 
 async function runCandidates() {
-  const draftButtons = [elements.runDraftBtn, elements.runSummarizeBtn, elements.runCandidatesBtn];
   if (elements.runCandidatesBtn.disabled) return;
-  setButtonsDisabled(draftButtons, true);
-  openLogCard(elements.draftLogCard, elements.draftLog, "Starting candidate generation...", elements.draftProgress);
-  try {
-    const data = await apiJson("POST", "/api/draft/candidates", { candidates: 3 });
-    if (data.job_id) {
-      streamJob(data.job_id, elements.draftLog, elements.draftProgress, () => {
-        setButtonsDisabled(draftButtons, false);
-      });
-    } else {
-      setProgressRunning(elements.draftProgress, false);
-      appendLog(elements.draftLog, "No job id returned.", "error");
-      setButtonsDisabled(draftButtons, false);
-    }
-  } catch (error) {
-    setProgressRunning(elements.draftProgress, false);
-    appendLog(elements.draftLog, error instanceof Error ? error.message : String(error), "error");
-    setButtonsDisabled(draftButtons, false);
-  }
+  await startJob(jobViews.draft, "Starting candidate generation...", "/api/draft/candidates", { candidates: 3 });
 }
 
 async function loadReviewAssets() {
   try {
     const assets = await apiJson("GET", "/api/assets");
+    const chosen = elements.reviewAssetSelect.value;
     elements.reviewAssetSelect.innerHTML = "";
     const placeholder = document.createElement("option");
     placeholder.value = "";
@@ -853,6 +908,7 @@ async function loadReviewAssets() {
       option.textContent = asset.asset_id;
       elements.reviewAssetSelect.appendChild(option);
     });
+    if (assets.some((asset) => asset.asset_id === chosen)) elements.reviewAssetSelect.value = chosen;
   } catch (_) {
     elements.reviewAssetSelect.innerHTML = "<option value=''>Failed to load assets</option>";
   }
@@ -860,33 +916,16 @@ async function loadReviewAssets() {
 
 async function runReview() {
   if (elements.runReviewBtn.disabled) return;
-  elements.runReviewBtn.disabled = true;
   const assetId = elements.reviewAssetSelect.value;
-  const maxIterations = Number.parseInt(elements.reviewMaxIter.value, 10) || 3;
-
   if (!assetId) {
     alert("Select an asset first.");
-    elements.runReviewBtn.disabled = false;
     return;
   }
-
-  openLogCard(elements.reviewLogCard, elements.reviewLog, `Starting review for ${assetId}...`, elements.reviewProgress);
-  try {
-    const data = await apiJson("POST", "/api/review", { asset_id: assetId, max_iterations: maxIterations });
-    if (data.job_id) {
-      streamJob(data.job_id, elements.reviewLog, elements.reviewProgress, () => {
-        elements.runReviewBtn.disabled = false;
-      });
-    } else {
-      setProgressRunning(elements.reviewProgress, false);
-      appendLog(elements.reviewLog, "No job id returned.", "error");
-      elements.runReviewBtn.disabled = false;
-    }
-  } catch (error) {
-    setProgressRunning(elements.reviewProgress, false);
-    appendLog(elements.reviewLog, error instanceof Error ? error.message : String(error), "error");
-    elements.runReviewBtn.disabled = false;
-  }
+  // The server would silently use another number than one outside 1-10.
+  if (!elements.reviewMaxIter.reportValidity()) return;
+  const maxIterations = Number.parseInt(elements.reviewMaxIter.value, 10);
+  await startJob(jobViews.review, `Starting review for ${assetId}...`, "/api/review",
+    { asset_id: assetId, max_iterations: maxIterations });
 }
 
 // Capture at replacement time, after reads finish, so intervening typing and focus win.
@@ -933,6 +972,7 @@ function renderPickSidebar() {
     item.type = "button";
     item.className = `pick-sidebar-item${state.activePickAsset === asset.asset_id ? " active" : ""}`;
     item.dataset.assetId = asset.asset_id;
+    item.setAttribute("aria-pressed", String(state.activePickAsset === asset.asset_id));
 
     const label = document.createElement("span");
     label.textContent = asset.asset_id;
@@ -988,6 +1028,7 @@ function createPickNotesSection(assetId, notes) {
   textarea.id = "pick-notes";
   textarea.dataset.assetId = assetId;
   textarea.placeholder = "Add notes...";
+  textarea.setAttribute("aria-label", "Editorial Notes");
   textarea.value = notes || "";
   section.appendChild(textarea);
 
@@ -1032,6 +1073,7 @@ function createPickCandidatesGrid(asset) {
     button.dataset.assetId = asset.asset_id;
     button.dataset.candidateId = candidate.candidate_id;
     button.textContent = selected ? "Selected" : "Select";
+    button.setAttribute("aria-label", `${button.textContent} candidate ${index + 1}`);
 
     const deleteButton = document.createElement("button");
     deleteButton.type = "button";
@@ -1040,6 +1082,7 @@ function createPickCandidatesGrid(asset) {
     deleteButton.dataset.assetId = asset.asset_id;
     deleteButton.dataset.candidateId = candidate.candidate_id;
     deleteButton.textContent = "Delete";
+    deleteButton.setAttribute("aria-label", `Delete candidate ${index + 1}`);
 
     const actions = document.createElement("div");
     actions.className = "card-actions";
@@ -1052,6 +1095,7 @@ function createPickCandidatesGrid(asset) {
       editButton.dataset.candidateId = candidate.candidate_id;
       editButton.title = "Copy this candidate into the custom text editor";
       editButton.textContent = "Edit";
+      editButton.setAttribute("aria-label", `Edit candidate ${index + 1}`);
       actions.appendChild(editButton);
     }
     // Tag assets are curated tag by tag from the pool, not by selecting a whole candidate.
@@ -1063,6 +1107,7 @@ function createPickCandidatesGrid(asset) {
 
     const content = document.createElement("div");
     content.className = "candidate-content";
+    content.lang = "de"; // The prompts ask for German copy; the page itself is English.
     content.innerHTML = candidate.content_html;
     card.appendChild(content);
 
@@ -1119,6 +1164,7 @@ function createPickTagsSection(asset) {
   input.dataset.assetId = asset.asset_id;
   input.className = "field-grow";
   input.placeholder = tagEditorPlaceholder(asset.asset_id);
+  input.setAttribute("aria-label", input.placeholder);
   addRow.appendChild(input);
 
   const addBtn = document.createElement("button");
@@ -1238,6 +1284,8 @@ function createPickCustomSection(asset) {
   textarea.id = "pick-custom-text";
   textarea.dataset.assetId = asset.asset_id;
   textarea.spellcheck = true;
+  textarea.lang = "de";
+  textarea.setAttribute("aria-label", "Custom text");
   if (!SINGLE_LINE_ASSET_IDS.has(asset.asset_id)) textarea.className = "multiline";
   textarea.value = draft.text;
   section.appendChild(textarea);
@@ -1251,6 +1299,7 @@ function createPickCustomSection(asset) {
   const error = document.createElement("div");
   error.className = "custom-error";
   error.id = "pick-custom-error";
+  error.textContent = draft.refineError || "";
   section.appendChild(error);
   return section;
 }
@@ -1266,6 +1315,7 @@ function createRefineRow(asset, draft) {
   source.id = "pick-refine-source";
   source.dataset.assetId = asset.asset_id;
   source.title = "Text to refine";
+  source.setAttribute("aria-label", source.title);
   source.appendChild(new Option("Custom text (editor)", "editor", false, chosen === "editor"));
   asset.candidates.forEach((candidate, index) => {
     const selected = candidate.candidate_id === chosen;
@@ -1278,6 +1328,7 @@ function createRefineRow(asset, draft) {
   instruction.id = "pick-refine-instruction";
   instruction.dataset.assetId = asset.asset_id;
   instruction.placeholder = "Instruction for the drafter, e.g. kürzer, ohne Emojis, Slug nur python-315";
+  instruction.setAttribute("aria-label", "Refine instruction");
   instruction.value = draft.instruction || "";
   row.appendChild(instruction);
 
@@ -1297,10 +1348,7 @@ async function refineAsset(assetId) {
   const source = document.getElementById("pick-refine-source");
   const instruction = document.getElementById("pick-refine-instruction");
   const errorEl = document.getElementById("pick-custom-error");
-  const regenContainer = document.getElementById("pick-regen");
-  const regenLog = document.getElementById("pick-regen-log");
-  const regenProgress = document.getElementById("pick-regen-progress");
-  if (!asset || !textarea || !source || !instruction || !regenContainer || !regenLog || !regenProgress) return;
+  if (!asset || !textarea || !source || !instruction || pickJobsRunning.has(assetId)) return;
 
   const draft = customDraft(asset);
   draft.text = textarea.value;
@@ -1309,22 +1357,22 @@ async function refineAsset(assetId) {
   const body = { instruction: draft.instruction };
   if (draft.refineSource === "editor") body.text = draft.text;
   else body.candidate_id = draft.refineSource;
+  draft.refineError = "";
   if (errorEl) errorEl.textContent = "";
 
+  pickJobsRunning.add(assetId);
+  refreshPickSaveState();
   let data;
   try {
     data = await apiJson("POST", `/api/assets/${encodeURIComponent(assetId)}/refine`, body);
   } catch (error) {
-    if (errorEl) errorEl.textContent = error instanceof Error ? error.message : String(error);
+    pickJobsRunning.delete(assetId);
+    refreshPickSaveState();
+    draft.refineError = error instanceof Error ? error.message : String(error);
+    if (errorEl) errorEl.textContent = draft.refineError;
     return;
   }
-  regenContainer.style.display = "";
-  regenLog.innerHTML = "";
-  appendLog(regenLog, `Refining ${assetId}: ${draft.instruction}`);
-  streamJob(data.job_id, regenLog, regenProgress, async (result) => {
-    // Keep the log visible on failure; on success show the new candidate.
-    if (result.status === "completed") await loadAssets();
-  });
+  followPickJob(assetId, openPickJobSection(assetId, `Refining ${assetId}: ${draft.instruction}`), data.job_id);
 }
 
 function startCustomFromCandidate(assetId, candidateId) {
@@ -1347,6 +1395,10 @@ function refreshPickSaveState() {
     const button = elements.pickMain.querySelector(`[data-action="${action}"]`);
     if (button) button.disabled = pending.has(assetId);
   }
+  for (const action of ["regenerate", "refine"]) {
+    const button = elements.pickMain.querySelector(`[data-action="${action}"]`);
+    if (button) button.setAttribute("aria-disabled", String(pickJobsRunning.has(assetId)));
+  }
   const status = document.getElementById("pick-custom-status");
   if (status) status.textContent = customSaves.has(assetId) ?
     "Saving submitted text; newer edits remain unsaved." :
@@ -1364,6 +1416,7 @@ async function saveCustomSelection(assetId) {
   if (draft.basedOn && !asset.candidates.some((item) => item.candidate_id === draft.basedOn)) {
     draft.basedOn = null; // the candidate it started from was deleted meanwhile
   }
+  draft.refineError = "";
   if (errorEl) errorEl.textContent = "";
   const submitted = { ...draft };
   customSaves.add(assetId);
@@ -1387,6 +1440,7 @@ async function saveCustomSelection(assetId) {
 }
 
 function createPickRegenSection(assetId) {
+  if (pickJobSections[assetId]) return pickJobSections[assetId];
   const container = document.createElement("div");
   container.id = "pick-regen";
   container.dataset.assetId = assetId;
@@ -1401,10 +1455,33 @@ function createPickRegenSection(assetId) {
   const log = document.createElement("div");
   log.className = "log-panel";
   log.id = "pick-regen-log";
+  log.setAttribute("role", "log");
 
   container.appendChild(progress);
   container.appendChild(log);
   return container;
+}
+
+function openPickJobSection(assetId, message) {
+  const visible = elements.pickMain.querySelector("#pick-regen");
+  const section = pickJobSections[assetId] ||
+    (visible?.dataset.assetId === assetId ? visible : createPickRegenSection(assetId));
+  pickJobSections[assetId] = section;
+  pickJobsRunning.add(assetId);
+  openLogCard(section, section.querySelector(".log-panel"), message, section.querySelector(".job-progress"));
+  refreshPickSaveState();
+  return section;
+}
+
+function followPickJob(assetId, section, jobId) {
+  streamJob(jobId, section.querySelector(".log-panel"), section.querySelector(".job-progress"), async (result) => {
+    pickJobsRunning.delete(assetId);
+    refreshPickSaveState();
+    // Keep the log on failure; on success show the new candidates instead.
+    if (result.status !== "completed") return;
+    delete pickJobSections[assetId];
+    await loadAssets();
+  });
 }
 
 function selectPickAsset(assetId) {
@@ -1426,7 +1503,8 @@ async function renderPickMain() {
     main.removeAttribute("aria-busy");
     const empty = document.createElement("p");
     empty.style.color = "var(--text-muted)";
-    empty.textContent = "Select an asset from the sidebar.";
+    empty.textContent = state.assets.length === 0 ? "No candidates yet. Run the draft first." :
+      "Select an asset from the sidebar.";
     empty.id = "pick-asset-heading";
     empty.tabIndex = -1;
     main.appendChild(empty);
@@ -1673,30 +1751,17 @@ async function addTagsFromInput(assetId) {
 }
 
 async function regenerateAsset(assetId) {
-  const regenContainer = document.getElementById("pick-regen");
-  const regenLog = document.getElementById("pick-regen-log");
-  const regenProgress = document.getElementById("pick-regen-progress");
-  if (!regenContainer || !regenLog || !regenProgress) return;
-
-  regenContainer.style.display = "";
-  regenLog.innerHTML = "";
-  appendLog(regenLog, "Regenerating candidates...");
-  setProgressRunning(regenProgress, true);
-
+  if (pickJobsRunning.has(assetId)) return;
+  const section = openPickJobSection(assetId, "Regenerating candidates...");
   try {
     const data = await apiJson("POST", `/api/assets/${encodeURIComponent(assetId)}/regenerate`, { candidates: 3 });
-    if (data.job_id) {
-      streamJob(data.job_id, regenLog, regenProgress, async (result) => {
-        // Refreshing replaces this log, so keep it on failure.
-        if (result.status === "completed") await loadAssets();
-      });
-    } else {
-      setProgressRunning(regenProgress, false);
-      appendLog(regenLog, "No job id returned.", "error");
-    }
+    if (!data.job_id) throw new Error("No job id returned.");
+    followPickJob(assetId, section, data.job_id);
   } catch (error) {
-    setProgressRunning(regenProgress, false);
-    appendLog(regenLog, error instanceof Error ? error.message : String(error), "error");
+    pickJobsRunning.delete(assetId);
+    refreshPickSaveState();
+    setProgressRunning(section.querySelector(".job-progress"), false);
+    appendLog(section.querySelector(".log-panel"), error instanceof Error ? error.message : String(error), "error");
   }
 }
 
@@ -1714,33 +1779,26 @@ async function producePreview() {
 
 async function runProduce() {
   if (elements.runProduceBtn.disabled) return;
-  elements.runProduceBtn.disabled = true;
-  if (!confirm("Start Auphonic production? This will upload and process audio.")) {
-    elements.runProduceBtn.disabled = false;
-    return;
-  }
+  if (!confirm("Start Auphonic production? This will upload and process audio.")) return;
+  await startJob(jobViews.produce, "Starting production...", "/api/produce", {});
+}
 
-  openLogCard(elements.produceLogCard, elements.produceLog, "Starting production...", elements.produceProgress);
+function unsavedEdits() {
+  return [
+    ...(metadataTouched.size ? ["episode metadata"] : []),
+    ...Object.keys(noteDrafts).map((assetId) => `${assetId} (notes)`),
+    ...Object.keys(customDrafts).filter((assetId) =>
+      customDrafts[assetId].textDirty && customDrafts[assetId].text.trim()).map((assetId) => `${assetId} (custom text)`),
+  ];
+}
 
-  try {
-    const data = await apiJson("POST", "/api/produce", {});
-    if (data.job_id) {
-      streamJob(data.job_id, elements.produceLog, elements.produceProgress, () => {
-        elements.runProduceBtn.disabled = false;
-      });
-    } else {
-      setProgressRunning(elements.produceProgress, false);
-      appendLog(elements.produceLog, "No job id returned.", "error");
-      elements.runProduceBtn.disabled = false;
-    }
-  } catch (error) {
-    setProgressRunning(elements.produceProgress, false);
-    appendLog(elements.produceLog, error instanceof Error ? error.message : String(error), "error");
-    elements.runProduceBtn.disabled = false;
-  }
+function warnAboutUnsavedEdits(event) {
+  if (unsavedEdits().length > 0) event.preventDefault();
 }
 
 async function handleDone() {
+  const unsaved = unsavedEdits();
+  if (unsaved.length > 0 && !confirm(`Close without saving? These edits will be lost:\n\n${unsaved.join("\n")}`)) return;
   elements.closeBtn.disabled = true;
   // Let queued tag saves finish before the server shuts down.
   await tagUpdateQueue;
@@ -1766,11 +1824,13 @@ async function handleDone() {
     stream.close();
   });
   state.currentJobStreams = {};
+  window.onbeforeunload = null;
 
   document.body.innerHTML = '<div style="display:flex;align-items:center;justify-content:center;height:100vh;font-size:1.5rem;color:var(--success)">Dashboard closed.</div>';
 }
 
 function wireEvents() {
+  window.onbeforeunload = warnAboutUnsavedEdits;
   elements.tabs.addEventListener("click", (event) => {
     const tab = event.target.closest(".tab[data-tab]");
     if (!tab) return;
@@ -1919,7 +1979,9 @@ function wireEvents() {
 
 async function init() {
   wireEvents();
-  await Promise.allSettled([loadStatus(), loadEpisode(), loadJobs(), loadReviewAssets()]);
+  await Promise.allSettled([
+    loadStatus(), loadEpisode(), loadJobs().then(followRunningJobs), loadReviewAssets(),
+  ]);
   if (elements.closeBtn.isConnected) {
     state.jobPollInterval = window.setInterval(loadJobs, 5000);
   }

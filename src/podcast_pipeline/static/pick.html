@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="de">
+<html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -8,7 +8,7 @@
   :root {
     --bg: #f5f5f5; --card-bg: #fff; --border: #ddd; --accent: #2563eb;
     --accent-hover: #1d4ed8; --selected-bg: #e0f2fe; --selected-border: #2563eb;
-    --text: #1a1a1a; --text-muted: #666; --success: #16a34a;
+    --text: #1a1a1a; --text-muted: #666; --success: #15803d;
   }
   * { box-sizing: border-box; margin: 0; padding: 0; }
   body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
@@ -48,6 +48,7 @@
   .candidate-content { font-size: 0.9rem; line-height: 1.6; max-height: 60vh; overflow-y: auto; }
   .candidate-content h1, .candidate-content h2, .candidate-content h3 { margin: 0.5em 0 0.25em; }
   .candidate-content p { margin: 0.4em 0; }
+  .candidate-content pre { overflow-x: auto; }
   .candidate-content ul, .candidate-content ol { padding-left: 1.5em; margin: 0.4em 0; }
   .tag-hint { color: var(--text-muted); font-size: 0.85rem; margin-bottom: 0.75rem; }
   .tag-toolbar { display: flex; gap: 0.5rem; align-items: center; margin-bottom: 0.75rem; }
@@ -78,6 +79,19 @@
                                          border: 1px solid var(--border); border-radius: 4px; }
   .refine-row input { flex: 1; }
   .select-btn:disabled, .select-btn[aria-disabled="true"] { opacity: 0.5; cursor: wait; }
+  @media (max-width: 980px) {
+    header { padding: 1rem; gap: 0.5rem; }
+    .container { flex-direction: column; height: auto; }
+    .sidebar { width: 100%; max-height: 280px; border-right: none; border-bottom: 1px solid var(--border); }
+    .main { padding: 1rem; }
+    .candidates-grid { grid-template-columns: minmax(0, 1fr); }
+  }
+  @media (max-width: 480px) {
+    header h1 { font-size: 1rem; }
+    .card-header, .refine-row, .tag-toolbar { flex-wrap: wrap; gap: 0.5rem; }
+    .refine-row input { min-width: 0; }
+    .candidate-content { overflow-wrap: anywhere; }
+  }
 </style>
 </head>
 <body>
@@ -87,7 +101,7 @@
   <button class="done-btn" id="done-btn" disabled onclick="handleDone()">Done</button>
 </header>
 <div class="container">
-  <nav class="sidebar" id="sidebar"></nav>
+  <nav class="sidebar" id="sidebar" aria-label="Assets"></nav>
   <main class="main" id="main">
     <p style="color:var(--text-muted)">Select an asset from the sidebar.</p>
   </main>
@@ -115,7 +129,11 @@ async function exchange(path, options = {}, deadlineMs = 30000) {
   try {
     return await Promise.race([
       (async () => {
-        const resp = await fetch(path, {...options, signal: controller.signal});
+        const resp = await fetch(path, {...options, signal: controller.signal}).catch(err => {
+          // Browsers only say "Failed to fetch" or "Load failed".
+          if (!(err instanceof TypeError)) throw err;
+          throw new Error("No answer from the picker. Check that podcast pick --web is still running.");
+        });
         const data = await resp.json();
         if (!resp.ok) throw Object.assign(new Error(data.error || "Request failed"), {code: data.code});
         return data;
@@ -278,7 +296,7 @@ function renderTagMain(main, asset) {
   html += `<p class="tag-hint">Suggestions from ${asset.candidates.length} candidate(s), most proposed first.
     Click to toggle; at most ${asset.max_tags} entries.</p>`;
   html += `<div class="tag-toolbar">
-    <input id="tag-input" placeholder="Add tag (comma-separated)">
+    <input id="tag-input" placeholder="Add tag (comma-separated)" aria-label="Add tag (comma-separated)">
     <button class="tag-btn" id="tag-add">Add</button>
     <button class="tag-btn" id="tag-top">Use top ${Math.min(asset.max_tags, asset.tag_pool.length)}</button>
     <button class="tag-btn" id="tag-clear">Clear</button>
@@ -356,16 +374,17 @@ function _renderMain() {
         <span class="card-label">Candidate ${i + 1} (${esc(c.format)})${
           c.instruction ? ` · refined: ${esc(c.instruction)}` : ""}</span>
         <span class="card-actions">
-          <button class="edit-btn" data-candidate="${cid}"
+          <button class="edit-btn" data-candidate="${cid}" aria-label="Edit candidate ${i + 1}"
             title="Copy this candidate into the custom text editor">Edit</button>
           <button class="select-btn"
             data-asset="${aid}" data-candidate="${cid}" data-digest="${esc(c.candidate_digest)}"
+            aria-label="${isSel ? "Selected" : "Select"} candidate ${i + 1}"
             aria-disabled="${pendingChoices.has(asset.asset_id)}">
             ${isSel ? "Selected" : "Select"}
           </button>
         </span>
       </div>
-      <div class="candidate-content">${c.content_html}</div>
+      <div class="candidate-content" lang="de">${c.content_html}</div>
     </div>`;
   }
   html += "</div>";
@@ -522,14 +541,15 @@ function renderCustomCard(asset) {
       </span>
     </div>
     <p class="custom-hint">${hint}</p>
-    <textarea id="custom-text" class="${multiline.trim()}" spellcheck="true">${esc(draft.text)}</textarea>
+    <textarea id="custom-text" class="${multiline.trim()}" spellcheck="true"
+      lang="de" aria-label="Custom text">${esc(draft.text)}</textarea>
     <div class="refine-row">
-      <select id="refine-source" title="Text to refine">${refineSourceOptions(asset, draft)}</select>
+      <select id="refine-source" title="Text to refine" aria-label="Text to refine">${refineSourceOptions(asset, draft)}</select>
       <input id="refine-instruction" type="text" value="${esc(draft.instruction || "").replace(/"/g, "&quot;")}"
-        placeholder="Instruction for the drafter, e.g. kürzer, ohne Emojis, Slug nur python-315">
+        aria-label="Refine instruction" placeholder="Instruction for the drafter, e.g. kürzer, ohne Emojis, Slug nur python-315">
       <button class="select-btn" id="refine-btn"${busy ? " disabled" : ""}>Refine</button>
     </div>
-    <p class="custom-hint" id="refine-status">${esc(status)}</p>
+    <p class="custom-hint" id="refine-status" role="status">${esc(status)}</p>
     <div class="custom-error" id="custom-error">${esc(error)}</div>
   </div>`;
 }
@@ -592,14 +612,25 @@ function updateProgress() {
   if (refining.size) document.getElementById("progress").textContent += " · refinement pending";
 }
 
+function unsavedTexts() {
+  return Object.keys(drafts).filter(id => drafts[id].dirty && drafts[id].text.trim());
+}
+
+function warnAboutUnsavedTexts(event) {
+  if (unsavedTexts().length) event.preventDefault();
+}
+
 async function handleDone() {
+  const unsaved = unsavedTexts();
+  if (unsaved.length && !confirm(`Finish without saving? This custom text will be lost:\n\n${unsaved.join("\n")}`)) return;
   try {
     await tagQueue;
     if (refining.size || pendingChoices.size) return;
     await post("/api/done", {});
     clearInterval(aliveInterval);
+    globalThis.onbeforeunload = null;
     const s = "display:flex;align-items:center;justify-content:center;";
-    document.body.innerHTML = `<div style='${s}height:100vh;font-size:1.5rem;color:#16a34a'>All done!</div>`;
+    document.body.innerHTML = `<div style='${s}height:100vh;font-size:1.5rem;color:#15803d'>All done!</div>`;
   } catch (err) {
     alert(String(err));
     updateProgress();
@@ -608,6 +639,7 @@ async function handleDone() {
 
 // The server closes after half an hour without an open page; unsaved text could not be saved then.
 const aliveInterval = setInterval(() => exchange("/api/alive").catch(() => {}), 60000);
+globalThis.onbeforeunload = warnAboutUnsavedTexts;
 
 init();
 </script>

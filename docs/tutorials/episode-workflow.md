@@ -647,6 +647,7 @@ page, the dashboard closes after one hour. A running job keeps it open; the hour
 
 The dashboard's **Close** button keeps the dashboard open and shows the active stage while a background job
 is running. Job progress remains visible. After the job completes or fails, click **Close** again.
+Reloading the page shows the progress of running jobs again, including their earlier output.
 If the dashboard server has already stopped (for example after Ctrl-C), **Close** shows the closed page
 instead of an error.
 `POST /api/done` returns 409 with the active job ID in `job_id` while a job is running. Once it accepts
@@ -669,7 +670,7 @@ retrying. If the picker cannot render the Markdown preview, the refinement still
 candidate with a plain-text preview. After a failed or timed-out refinement the picker reloads the assets
 to show any candidate the server published meanwhile. Check for it before starting more paid work.
 Pending controls are released on failure, drafts remain available, and errors stay with their asset.
-Done waits for tag saves and is unavailable during refinements or pending choices. The server also refuses
+**Done** and leaving the page ask first if custom text is unsaved. Done waits for tag saves and is unavailable during refinements or pending choices. The server also refuses
 Done while refinement work is running. Once it accepts Done, it shuts down even if the acknowledgment
 cannot reach the browser. Without an open page or a running refinement, the picker closes after thirty minutes.
 Accepted handlers keep running if you close the browser.
@@ -903,7 +904,8 @@ The dashboard keeps unsaved editorial notes and custom text per asset while you 
 refresh candidates or refine text. A save acknowledges only the submitted revision; newer edits
 remain unsaved. Notes and custom-text save buttons are disabled while that asset has a save pending;
 newer edits stay marked as unsaved and can be saved after it finishes.
-Drafts live in this browser page only: save before closing or reloading it. Slow reads for an earlier
+Drafts live in this browser page only. **Close**, reloading and leaving the page ask first if notes, custom text
+or episode metadata are unsaved. Slow reads for an earlier
 asset cannot replace the current editor.
 
 ### Dashboard keyboard interaction
