@@ -276,6 +276,7 @@ def run_review_job(ctx: DashboardContext, job: BackgroundJob, asset_id: str, max
         from podcast_pipeline.agent_runners import build_local_cli_runners
         from podcast_pipeline.episode_inputs import load_episode_context_from_workspace
         from podcast_pipeline.prompting import PromptRenderer, default_prompt_registry
+        from podcast_pipeline.review_loop_engine import LoopOutcome
         from podcast_pipeline.review_loop_orchestrator import run_review_loop_orchestrator_with_previous
 
         with _captured_progress(ctx, job):
@@ -298,8 +299,8 @@ def run_review_job(ctx: DashboardContext, job: BackgroundJob, asset_id: str, max
             ctx.reload_candidates()
             ctx.reload_workspace_state()
             outcome = protocol_state.decision.outcome if protocol_state.decision else "in_progress"
-            ctx.finish_job(job, "completed")
             job.result = {"outcome": outcome}
+            message = "Review accepted the text and selected it."
             if (
                 previous is not None
                 and previous.decision is not None
@@ -307,10 +308,19 @@ def run_review_job(ctx: DashboardContext, job: BackgroundJob, asset_id: str, max
             ):
                 # A persisted terminal decision is resumed, never re-reviewed.
                 job.result["agent_calls"] = False
-                job.result["note"] = (
+                message = job.result["note"] = (
                     f"Review already finished ({outcome}); no agent calls were made. "
                     f"Archive copy/protocol/{asset_id}/ to start a fresh review."
                 )
+            elif outcome != LoopOutcome.converged:
+                message = job.result["note"] = (
+                    "Review ended without an accepted text; the selection did not change. "
+                    "Choose or edit a text under Pick."
+                )
+            entry = ProgressEntry.from_text(message)
+            if entry is not None:
+                job.append_progress(entry)
+            ctx.finish_job(job, "completed")
 
 
 def run_produce_job(ctx: DashboardContext, job: BackgroundJob) -> None:
@@ -319,6 +329,7 @@ def run_produce_job(ctx: DashboardContext, job: BackgroundJob) -> None:
 
         with _captured_progress(ctx, job):
             run_produce(workspace=ctx.workspace, dry_run=False)
+            typer.echo(f"Auphonic outputs: {ctx.layout.auphonic_outputs_dir}", err=True)
 
         with ctx.lock:
             ctx.finish_job(job, "completed")

@@ -114,6 +114,7 @@ def _produce(
         production_uuid = _start_new(client, store, workspace_state, payload, superseded_reason=superseded_reason)
         not_started_grace = 120.0
     else:
+        typer.echo(f"Following the stored Auphonic production {production_uuid}; no new one is started.", err=True)
         _check_resumable(_fetch_stored(client, store, workspace_state, production_uuid), payload)
 
     try:
@@ -163,7 +164,7 @@ def _start_new(
         # the history as superseded, so it can be cleaned up later.
         store.set_auphonic_production_uuid(created_uuid, default=workspace_state, superseded_reason=superseded_reason)
 
-    typer.echo(_describe_inputs(payload))
+    typer.echo(_describe_inputs(payload), err=True)
     return client.start_production(payload, on_created=remember).uuid
 
 

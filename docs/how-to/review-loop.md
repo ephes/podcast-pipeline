@@ -8,6 +8,7 @@ By default, `podcast review` uses the local Codex/Claude CLIs configured in `epi
 `~/.config/podcast-pipeline/config.yaml` and writes protocol state under `copy/protocol/<asset_id>/`.
 
 The dashboard review runs the same loop with the same episode context (summary, chapters, transcript excerpt and hosts).
+Its log says whether a text was accepted and selected, or whether you have to choose one under **Pick**.
 
 The episode summary is optional. Review uses it when the persisted JSON is a regular UTF-8 workspace
 file of at most 1 MiB without symlink components and contains valid summary data. Key points, when

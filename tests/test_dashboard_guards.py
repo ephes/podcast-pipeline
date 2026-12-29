@@ -23,7 +23,7 @@ from starlette.testclient import TestClient
 from podcast_pipeline.auphonic_api import AuphonicApiError, OutputDigest
 from podcast_pipeline.dashboard_context import DashboardContext
 from podcast_pipeline.domain.models import Asset, AssetKind, Candidate, EpisodeWorkspace, TextFormat
-from podcast_pipeline.entrypoints import dashboard_web, produce
+from podcast_pipeline.entrypoints import dashboard_jobs, dashboard_web, produce
 from podcast_pipeline.entrypoints.pick_web import _PickWebHandler, _ServerContext
 from podcast_pipeline.local_web_guard import check_request
 from podcast_pipeline.transcript_chunker import ChunkerConfig, write_transcript_chunks
@@ -373,6 +373,24 @@ def test_run_produce_starts_once_then_resumes(tmp_path: Path, fake_auphonic: typ
     produce.run_produce(workspace=workspace, dry_run=False)
     assert fake_auphonic.started == ["prod-1"]
     assert fake_auphonic.waited == ["prod-1", "prod-1"]
+
+
+def test_dashboard_production_log_says_what_ran_and_where_the_outputs_are(
+    tmp_path: Path, fake_auphonic: type[_FakeAuphonicClient]
+) -> None:
+    ctx = DashboardContext(workspace=_workspace(tmp_path))
+    logs = []
+    with dashboard_jobs.serve_stderr():
+        for _ in range(2):
+            job = ctx.create_job("produce")
+            dashboard_jobs.job_worker(dashboard_jobs.run_produce_job)(ctx, job)
+            assert job.status == "completed", job.error
+            logs.append("\n".join(entry.text for entry in job.progress))
+    outputs = f"Auphonic outputs: {ctx.layout.auphonic_outputs_dir}"
+    assert "Starting a" in logs[0] and outputs in logs[0]
+    assert "Following the stored Auphonic production prod-1; no new one is started." in logs[1]
+    assert "Starting a" not in logs[1] and outputs in logs[1]
+    assert fake_auphonic.started == ["prod-1"]
 
 
 def test_run_produce_rejects_concurrent_run_for_same_workspace(

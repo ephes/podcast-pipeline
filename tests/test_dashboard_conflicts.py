@@ -261,6 +261,7 @@ def test_dashboard_review_of_terminal_protocol_reports_no_agent_calls(tmp_path: 
     first = ctx.create_job("review")
     dashboard_jobs.run_review_job(ctx, first, "description", 1)
     assert first.status == "completed" and "note" not in (first.result or {})
+    assert first.progress[-1].text == "Review accepted the text and selected it."
 
     second = ctx.create_job("review")
     dashboard_jobs.run_review_job(ctx, second, "description", 1)
@@ -268,10 +269,35 @@ def test_dashboard_review_of_terminal_protocol_reports_no_agent_calls(tmp_path: 
     assert second.result is not None
     assert second.result["agent_calls"] is False
     assert "no agent calls were made" in second.result["note"]
+    assert second.progress[-1].text == second.result["note"]
     app = dashboard_web.create_dashboard_app(ctx=ctx, port=8765, session_token=SESSION_TOKEN)
     with TestClient(app, base_url="http://127.0.0.1:8765", headers=SESSION_HEADERS) as client:
         jobs = client.get("/api/jobs").json()  # The page's job table shows the note.
     assert [job["result"].get("note") for job in jobs] == [None, second.result["note"]]
+
+
+def test_dashboard_review_says_when_no_text_was_accepted(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from podcast_pipeline import agent_cli_config, agent_runners
+    from podcast_pipeline.fake_agent_runners import FakeCreatorRunner, FakeReviewerRunner
+
+    EpisodeWorkspaceStore(tmp_path).write_episode_yaml({"episode_id": "synthetic"})
+    monkeypatch.setattr(agent_cli_config, "load_agent_cli_bundle", lambda **kwargs: None)
+    monkeypatch.setattr(
+        agent_runners,
+        "build_local_cli_runners",
+        lambda *, layout, **kwargs: (
+            FakeCreatorRunner(layout=layout, replies=[{"done": False, "candidate": {"content": "Draft"}}]),
+            FakeReviewerRunner(layout=layout, reviewer="synthetic", replies=[{"verdict": "needs_human"}]),
+        ),
+    )
+    ctx = DashboardContext(workspace=tmp_path)
+    job = ctx.create_job("review")
+    dashboard_jobs.run_review_job(ctx, job, "description", 1)
+
+    assert job.status == "completed", job.error
+    assert job.result is not None and job.result["outcome"] == "needs_human"
+    assert "without an accepted text" in job.result["note"]
+    assert job.progress[-1].text == job.result["note"]
 
 
 def test_dashboard_review_prompts_include_the_episode_context(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
