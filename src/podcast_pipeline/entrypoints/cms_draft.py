@@ -62,6 +62,8 @@ class _DraftRun:
     keep: frozenset[CmsPart] = frozenset()
     audio_revision: str | None = None
     """The Audio's ``metadata_revision`` as last reported; None on sites without one."""
+    files_revision: str | None = None
+    """The Audio's ``files_revision`` as last reported; None on sites without one."""
     transcript_problem: tuple[str, str] | None = None
     """Why the finished transcript cannot be sent for this Audio, and what to do."""
     transcript_base: str | None = None
@@ -113,9 +115,34 @@ class _DraftRun:
             raise CmsApiError(f"Could not read {path}: {exc}") from exc
 
     def audio_changed(self, audio: dict[str, Any], **changes: Any) -> None:
-        """Remember the Audio's revision after an own write."""
-        self.audio_revision = _metadata_revision(audio)
+        """Remember the Audio's revisions after an own write.
+
+        The write was bound to the files reported before it. They count as ours afterwards only if they did before.
+        """
+        if self.files_revision is not None and self.state.audio_files_revision == self.files_revision:
+            changes["audio_files_revision"] = _revision(audio, "files_revision")
+        self.read_revisions(audio)
         self.save(checkpoint=f"Update of Audio {audio['id']}", audio_revision=self.audio_revision, **changes)
+
+    def read_revisions(self, audio: dict[str, Any] | None) -> None:
+        self.audio_revision = _revision(audio, "metadata_revision")
+        self.files_revision = _revision(audio, "files_revision")
+
+    def other_recording(self, audio_id: int | None) -> str | None:
+        """How the Audio of the draft is known not to be the recording this workspace uploaded."""
+        ours, state = self.state.audio_files_revision, self.state
+        if audio_id is None or self.files_revision is None or state.audio_id is None:
+            return None
+        if state.audio_id != audio_id:
+            return f"the draft uses Audio {audio_id}, not Audio {state.audio_id} of this workspace"
+        if ours is not None and ours != self.files_revision:
+            return f"Audio {audio_id} no longer has just the files this workspace uploaded"
+        return None
+
+    @property
+    def unknown_recording(self) -> bool:
+        """Whether the site reports files that nothing ties to an upload of this workspace."""
+        return self.files_revision is not None and self.state.audio_files_revision is None
 
     def audio_editor(self, audio_id: int) -> str:
         url = self.state.audio_edit_url if self.state.audio_id == audio_id else None
@@ -284,7 +311,7 @@ def _create_or_update(run: _DraftRun, *, new_audio: bool, transcript: bool) -> N
     # Everything that may stop the run because of an edit on the site is read before the first write.
     audio_id = None if new_audio else _reusable_audio_id(run.state, existing)
     audio = client.find_audio(audio_id) if audio_id is not None else None
-    run.audio_revision = _metadata_revision(audio)
+    run.read_revisions(audio)
     run.transcript_problem = _transcript_problem(run, audio_id)
     _refuse_unknown_edits(run, existing, audio_id, audio, regenerate=transcript)
 
@@ -363,6 +390,15 @@ def _refuse_unknown_edits(
     regenerate: bool,
 ) -> None:
     """Stop before the first write when the site has something this workspace neither sent nor has."""
+    other = run.other_recording(audio_id)
+    if audio_id is not None and other is not None and CmsPart.audio not in run.keep:
+        raise CmsApiError(
+            f"Nothing was sent, because {other}: {run.audio_editor(audio_id)}\n"
+            "Somebody may have changed the recording there, or an earlier run added a format and ended before the "
+            "answer of the site arrived. The chapter marks and the transcript of this workspace may "
+            "not fit that recording. `--new-audio` uploads the recording of this workspace with both as a new Audio. "
+            "`--keep audio` leaves the Audio as it is and sends the rest without the transcript."
+        )
     edits: dict[CmsPart, str] = {}
     if existing is not None:
         attached = audio_id is not None and _podcast_audio_id(existing) == audio_id
@@ -383,6 +419,10 @@ def _refuse_unknown_edits(
         edits[CmsPart.audio] = (
             f"title, subtitle, chapter marks or speaker separation of Audio {audio_id}: {run.audio_editor(audio_id)}"
         )
+        if run.unknown_recording:
+            edits[CmsPart.audio] += (
+                "\n    Nothing shows which recording this Audio has. Replace its chapter marks only if it is yours."
+            )
     edits = {part: text for part, text in edits.items() if part not in run.overwrite | run.keep}
     if not edits:
         return
@@ -412,11 +452,12 @@ def _edited_text(run: _DraftRun, existing: dict[str, Any], audio_id: int | None)
 
 
 def _edited_audio(run: _DraftRun, audio_id: int, audio: dict[str, Any]) -> bool:
-    revision, state = _metadata_revision(audio), run.state
+    revision, state = _revision(audio, "metadata_revision"), run.state
     known = state.audio_id == audio_id
-    if revision is None or (known and state.audio_revision == revision):
+    if revision is None or (known and state.audio_revision == revision and not run.unknown_recording):
         return False
-    ours = {audio_fingerprint(run.plan.audio.form_fields()), state.audio_sent if known else None}
+    sent = state.audio_sent if known and not run.unknown_recording else None
+    ours = {audio_fingerprint(run.plan.audio.form_fields()), sent}
     same_mode = bool(audio.get("transcript_diarization_mode") == run.config.transcript_diarization)
     return audio_fingerprint(audio) not in ours or not same_mode
 
@@ -437,12 +478,17 @@ def _edited_transcript(run: _DraftRun, episode_id: int, audio_id: int, *, regene
     if CmsPart.transcript in run.overwrite:
         run.transcript_base = remote
         return False
-    if finished is None or not remote or (known and run.state.transcript_sha256 == finished.sha256):
+    if (
+        finished is None
+        or not remote
+        or (known and run.state.transcript_sha256 == finished.sha256)
+        or run.state.audio_files_revision is None
+    ):
         return True
     # Maybe an own write whose answer was lost: the site confirms an identical file and refuses anything else.
     _revalidate_plan(run)
     try:
-        stored, _ = run.client.put_transcript(episode_id, finished, audio_id=audio_id, base_revision=known)
+        stored, _ = _put_transcript(run, episode_id, audio_id=audio_id, base_revision=known)
     except CmsRevisionConflictError:
         return True
     except CmsGenerationActiveError:
@@ -544,8 +590,8 @@ def _reusable_audio_id(state: CmsDraftState, existing: dict[str, Any] | None) ->
     return unattached or _podcast_audio_id(existing) or state.audio_id
 
 
-def _metadata_revision(audio: dict[str, Any] | None) -> str | None:
-    revision = audio.get("metadata_revision") if audio is not None else None
+def _revision(audio: dict[str, Any] | None, name: str) -> str | None:
+    revision = audio.get(name) if audio is not None else None
     return revision if isinstance(revision, str) and revision else None
 
 
@@ -591,7 +637,7 @@ def _audio_for_draft(
             "again, so an unused Audio can remain: delete it in the Audio list in Wagtail."
         ) from exc
     audio_id = int(audio["id"])
-    run.audio_revision = _metadata_revision(audio)
+    run.read_revisions(audio)
     # Remember the Audio and its pending work before the episode request: if that fails, a re-run attaches this
     # Audio instead of uploading again, and still adds its formats and starts (or lists) its transcript.
     run.save(
@@ -605,6 +651,7 @@ def _audio_for_draft(
             "audio_generation": run.plan.audio_generation,
             "audio_sha256": sha256,
             "audio_revision": run.audio_revision,
+            "audio_files_revision": run.files_revision,
             "audio_sent": audio_fingerprint(run.plan.audio.form_fields()),
         },
     )
@@ -613,7 +660,14 @@ def _audio_for_draft(
 
 
 _NO_AUDIO: dict[str, Any] = dict.fromkeys(
-    ("audio_generation", "audio_sha256", "audio_revision", "audio_sent", "transcript_revision")
+    (
+        "audio_generation",
+        "audio_sha256",
+        "audio_revision",
+        "audio_files_revision",
+        "audio_sent",
+        "transcript_revision",
+    )
 )
 """What ``cms/draft.json`` knows about one Audio, forgotten when the draft gets another one."""
 
@@ -645,7 +699,9 @@ def _update_audio_metadata(run: _DraftRun, audio_id: int, audio: dict[str, Any] 
         return audio
     _revalidate_plan(run)
     changed = {name: fields[name] for name in ("title", "subtitle", "chaptermarks")}
-    audio = run.client.update_audio(audio_id, changed, base_revision=run.audio_revision)
+    audio = run.client.update_audio(
+        audio_id, changed, base_revision=run.audio_revision, base_files_revision=run.files_revision
+    )
     run.audio_changed(audio, audio_sent=wanted)
     typer.echo(f"Updated title, subtitle and chapter marks of Audio {audio_id}.")
     return audio
@@ -681,6 +737,13 @@ def _add_missing_formats(run: _DraftRun, audio_id: int, audio: dict[str, Any] | 
             f"then follow that run's steps instead of the remaining steps for Audio {audio_id}."
         )
         return
+    if extra and audio is not None and run.unknown_recording:
+        if any(not audio.get(item.field) for item in extra):
+            run.steps.append(
+                f"No further formats were added to Audio {audio_id}, because nothing shows that it has the recording "
+                "of this workspace. If you need them, run `podcast cms-draft --new-audio`."
+            )
+        return
     if not extra:
         return
     if audio is None:
@@ -698,7 +761,11 @@ def _add_missing_formats(run: _DraftRun, audio_id: int, audio: dict[str, Any] | 
         for audio_file in missing:
             _revalidate_plan(run)
             typer.echo(f"Adding {audio_file_label(audio_file)} to Audio {audio_id} ...")
-            run.audio_changed(run.client.add_audio_file(audio_id, audio_file, base_revision=run.audio_revision))
+            run.audio_changed(
+                run.client.add_audio_file(
+                    audio_id, audio_file, base_revision=run.audio_revision, base_files_revision=run.files_revision
+                )
+            )
         return
     files = "; ".join(f"{audio_file.field.upper()}: {audio_file.path}" for audio_file in missing)
     run.steps.append(
@@ -730,7 +797,10 @@ def _ensure_diarization(run: _DraftRun, audio_id: int, audio: dict[str, Any] | N
             )
             return False
         updated = run.client.update_audio(
-            audio_id, {"transcript_diarization_mode": wanted}, base_revision=run.audio_revision
+            audio_id,
+            {"transcript_diarization_mode": wanted},
+            base_revision=run.audio_revision,
+            base_files_revision=run.files_revision,
         )
         run.audio_changed(updated)
         stored = updated.get("transcript_diarization_mode")
@@ -849,6 +919,9 @@ def _transcript_problem(run: _DraftRun, audio_id: int | None) -> tuple[str, str]
         same_file = state.audio_sha256 == run.audio_file_sha256
     else:
         same_file = state.audio_generation is not None and state.audio_generation == run.plan.audio_generation
+    if run.unknown_recording:
+        same_file = False  # Uploaded before the site reported its files: they may have been replaced since.
+    other = run.other_recording(audio_id)
     problem = finished.mismatch or length_problem(finished, audio_file)
     if (
         not finished.same_download
@@ -856,8 +929,8 @@ def _transcript_problem(run: _DraftRun, audio_id: int | None) -> tuple[str, str]
         and state.transcript_audio_sha256 != run.audio_file_sha256
     ):
         problem = f"it was already sent for another audio file and has not changed since, unlike {audio_file.name}"
-    if audio_id is not None and not (state.audio_id == audio_id and same_file):
-        origin = f"nothing shows that Audio {audio_id} was uploaded from {audio_file.name}"
+    if audio_id is not None and (other is not None or not (state.audio_id == audio_id and same_file)):
+        origin = other or f"nothing shows that Audio {audio_id} was uploaded from {audio_file.name}"
         upload = f"`podcast cms-draft --new-audio` to upload {audio_file.name}"
         if problem is not None:
             remedy = (
@@ -873,6 +946,17 @@ def _transcript_problem(run: _DraftRun, audio_id: int | None) -> tuple[str, str]
     return problem, (
         f"Name a transcript made from {audio_file.name} in cms.transcript_file and re-run, or have the site generate "
         "one with --transcript."
+    )
+
+
+def _put_transcript(
+    run: _DraftRun, episode_id: int, *, audio_id: int, base_revision: str
+) -> tuple[SiteTranscript, bool]:
+    """Send the finished transcript for the files this workspace uploaded, never for the ones read just now."""
+    finished, files = run.plan.transcript, run.state.audio_files_revision
+    assert finished is not None and files is not None
+    return run.client.put_transcript(
+        episode_id, finished, audio_id=audio_id, base_files_revision=files, base_revision=base_revision
     )
 
 
@@ -912,6 +996,11 @@ def _finish_transcript(run: _DraftRun, episode: dict[str, Any], audio_id: int, *
         )
         _start_transcript(run, episode, audio_id, forced=forced, ready=ready)
         return
+    if run.transcript_problem is None and run.state.audio_files_revision is None:
+        run.transcript_problem = (
+            f"the site did not report which files Audio {audio_id} got (files_revision)",
+            f"Upload {finished.path.name} by hand for Audio {audio_id} in Wagtail if it fits that recording.",
+        )
     if run.transcript_problem is not None:
         problem, remedy = run.transcript_problem
         typer.echo(f"The finished transcript {finished.path.name} was not sent: {problem}.")
@@ -932,7 +1021,7 @@ def _finish_transcript(run: _DraftRun, episode: dict[str, Any], audio_id: int, *
     base = run.transcript_base if run.transcript_base is not None else run.state.transcript_revision or ""
     _revalidate_plan(run)
     try:
-        stored, changed = run.client.put_transcript(episode_id, finished, audio_id=audio_id, base_revision=base)
+        stored, changed = _put_transcript(run, episode_id, audio_id=audio_id, base_revision=base)
     except CmsGenerationActiveError:
         run.steps.append(
             f"Re-run `podcast cms-draft` later: the site is generating a transcript for Audio {audio_id} and takes "

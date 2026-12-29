@@ -76,7 +76,15 @@ Decided on 2026-12-29, together with three additions to django-cast's editor API
   the presence of `metadata_revision`.
 - A transcript is sent only if its times are known to fit: it came with the audio file in one Auphonic download, or the
   user named it in `cms.transcript_file`. The hash of the uploaded file (`audio_sha256`) ties it to the Audio on the
-  site. That Auphonic writes times of the finished, cut file was not checked against a real production; the length
+  site, and the `files_revision` that the site reported after the last own upload (`audio_files_revision`) shows whether
+  the site still has just these files. It goes along with chapter marks, formats and the transcript as
+  `base_files_revision`, so the site refuses them with `409 audio_changed` if a file is exchanged during the run. The
+  value is never read anew just to send something: that would put the words of one recording at another. For the same
+  reason `--overwrite` does not help here, and a lost answer to an added format needs `--new-audio`.
+  Another Audio in the draft is treated the same way. For an Audio whose files the workspace never learned (a draft
+  taken over without `cms/draft.json`), different chapter marks need `--overwrite audio`, and it gets neither formats
+  nor a transcript.
+  That Auphonic writes times of the finished, cut file was not checked against a real production; the length
   comparison with `ffprobe` catches only a transcript that is longer than the audio.
 
 ### CMS recovery checkpoints

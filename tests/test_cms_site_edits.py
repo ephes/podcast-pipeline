@@ -86,7 +86,20 @@ class ModernCast(FakeCast):
         audio = self.audios[audio_id]
         fields = {name: audio["fields"].get(name, "") for name in ("title", "subtitle", "chaptermarks")}
         state = json.dumps([fields, audio["mode"]], sort_keys=True).encode()
-        return {**super()._audio_json(audio_id), **fields, "metadata_revision": hashlib.sha256(state).hexdigest()}
+        return {
+            **super()._audio_json(audio_id),
+            **fields,
+            "metadata_revision": hashlib.sha256(state).hexdigest(),
+            "files_revision": self.files_of(audio_id),
+        }
+
+    def files_of(self, audio_id: int) -> str:
+        audio = self.audios[audio_id]
+        return hashlib.sha256(repr([audio["file"], audio.get("added")]).encode()).hexdigest()
+
+    def replace_file(self, audio_id: int) -> None:
+        """Somebody chooses another sound file for the Audio in Wagtail."""
+        self.audios[audio_id]["file"] = (b"mp3", b"other-cut.mp3")
 
     def _patch_audio(self, audio_id: int, request: httpx.Request) -> httpx.Response:
         body = request.read()
@@ -98,6 +111,8 @@ class ModernCast(FakeCast):
         base = fields.pop("base_metadata_revision", None)
         if base is not None and base != self._audio_json(audio_id)["metadata_revision"]:
             return httpx.Response(409, json={"code": "revision_conflict"})
+        if fields.pop("base_files_revision") != self.files_of(audio_id):  # The pipeline always sends it.
+            return httpx.Response(409, json={"code": "audio_changed"})
         if any(item["podcast_audio"] == {"id": audio_id} and item["live"] for item in self.episodes.values()):
             return httpx.Response(409, json={"code": "published_post"})
         self.audios[audio_id]["fields"].update({k: v for k, v in fields.items() if k != "transcript_diarization_mode"})
@@ -115,7 +130,12 @@ class ModernCast(FakeCast):
         body = request.read()
         base = re.search(rb'name="base_revision"\r\n\r\n(.*?)\r\n--', body, re.S)
         sent = re.search(rb'name="transcript"; filename="[^"]+"\r\n.*?\r\n\r\n(.*?)\r\n--', body, re.S)
-        assert base is not None and sent is not None
+        source = [
+            re.search(rb'name="%s"\r\n\r\n(.*?)\r\n--' % name, body) for name in (b"audio", b"base_files_revision")
+        ]
+        assert base is not None and sent is not None and source[0] and source[1]
+        if (source[0][1].decode(), source[1][1].decode()) != (str(audio_id), self.files_of(audio_id)):
+            return httpx.Response(409, json={"code": "audio_changed"})
         content, current = sent[1], self.transcripts.get(audio_id)
         if self.generation_active:
             return httpx.Response(409, json={"code": "generation_active"})
@@ -216,6 +236,7 @@ def test_first_run_is_complete_and_the_second_writes_nothing(
     state, before = _state(workspace), site.episodes[141]["latest_revision_id"]
     assert state["episode_revision"] == before
     assert state["audio_revision"] == site._audio_json(83)["metadata_revision"]
+    assert state["audio_files_revision"] == site.files_of(83)
     assert state["transcript_revision"] == site.revision_of(83)
     assert state["transcript_sha256"] == hashlib.sha256(VTT.encode()).hexdigest()
 
@@ -343,9 +364,16 @@ def test_unedited_draft_without_memory_is_adopted(workspace: Path, site: ModernC
 
 
 @pytest.mark.parametrize(
-    "lost", [("POST", "/api/editor/episodes/"), ("PATCH", EPISODE), ("PATCH", AUDIO), ("PUT", TRANSCRIPT)]
+    ("lost", "first_run"),
+    [
+        (("POST", "/api/editor/episodes/"), True),
+        (("PATCH", EPISODE), True),
+        (("PATCH", EPISODE), False),
+        (("PATCH", AUDIO), False),
+        (("PUT", TRANSCRIPT), True),
+        (("PUT", TRANSCRIPT), False),
+    ],
 )
-@pytest.mark.parametrize("first_run", [True, False])
 def test_lost_answer_neither_duplicates_nor_blocks(
     workspace: Path, site: ModernCast, lost: tuple[str, str], first_run: bool
 ) -> None:
@@ -355,9 +383,8 @@ def test_lost_answer_neither_duplicates_nor_blocks(
         _write_selected(workspace, "title_seo.txt", "Neu\n")
         (workspace / "final.vtt").write_text(VTT.replace("Hallo", "Moin"), encoding="utf-8")
     site.lose_answer_to = lost
-    if first_run or lost[0] != "POST":
-        with pytest.raises(typer.BadParameter, match="transport error"):
-            _run(workspace)
+    with pytest.raises(typer.BadParameter, match="transport error"):
+        _run(workspace)
     revision = site.episodes[141]["latest_revision_id"] if site.episodes else None
 
     _run(workspace)
@@ -370,6 +397,156 @@ def test_lost_answer_neither_duplicates_nor_blocks(
     site.requests.clear()
     _run(workspace)
     assert site.writes() == []
+
+
+def test_lost_answer_to_a_format_asks_for_a_new_upload(workspace: Path, site: ModernCast) -> None:
+    site.lose_answer_to = ("PATCH", AUDIO)  # Only the answer says which files the Audio has now.
+    with pytest.raises(typer.BadParameter, match="transport error"):
+        _run(workspace)
+    with pytest.raises(typer.BadParameter, match="an earlier run added a format"):
+        _run(workspace)
+    _run(workspace, new_audio=True)
+    assert site.transcripts == {84: VTT.encode()}
+    site.requests.clear()
+    _run(workspace)
+    assert site.writes() == []
+
+
+@pytest.mark.parametrize("change", ["file", "format"])
+def test_replaced_recording_gets_neither_chapters_nor_transcript(
+    workspace: Path, site: ModernCast, capsys: pytest.CaptureFixture[str], change: str
+) -> None:
+    _run(workspace)
+    if change == "file":
+        site.replace_file(83)
+    else:
+        site.audios[83]["added"] = [(b"oga", b"by-hand.ogg")]
+    state, chapters = _state(workspace), site.audios[83]["fields"]["chaptermarks"]
+    _chapters(workspace, "Neu")
+    _write_selected(workspace, "title_seo.txt", "Neu\n")
+    (workspace / "final.vtt").write_text(VTT.replace("Hallo", "Moin"), encoding="utf-8")
+    site.requests.clear()
+
+    for overwrite in ([], [AUDIO_PART, TRANSCRIPT_PART]):  # Overwriting edits is no statement about the recording.
+        with pytest.raises(typer.BadParameter, match=r"(?s)Nothing was sent.*Audio 83 no longer has.*--new-audio"):
+            _run(workspace, overwrite=overwrite)
+    assert site.writes() == []
+    assert _state(workspace) == state
+
+    capsys.readouterr()
+    _run(workspace, keep=[AUDIO_PART])
+    assert site.writes() == [("PATCH", EPISODE)]
+    assert site.audios[83]["fields"]["chaptermarks"] == chapters
+    assert "final.vtt was not sent: Audio 83 no longer has just the files" in capsys.readouterr().out
+    assert _state(workspace)["audio_files_revision"] == state["audio_files_revision"]
+
+    _run(workspace, new_audio=True)
+    assert site.transcripts == {83: VTT.encode(), 84: (workspace / "final.vtt").read_bytes()}
+    assert _state(workspace)["audio_files_revision"] == site.files_of(84)
+
+
+def test_other_audio_in_the_draft_gets_neither_chapters_nor_formats(
+    workspace: Path, site: ModernCast, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _run(workspace)
+    site.audios[99] = {
+        "file": (b"mp3", b"interview.mp3"),
+        "fields": {"chaptermarks": "00:00:00 Cut"},
+        "mode": "enabled",
+    }
+    site.edit(podcast_audio={"id": 99})
+    other = json.dumps(site._audio_json(99))
+    for overwrite in ([], [TEXT, AUDIO_PART, TRANSCRIPT_PART]):
+        with pytest.raises(typer.BadParameter, match=r"the draft uses Audio 99, not Audio 83 of this workspace"):
+            _run(workspace, overwrite=overwrite)
+    _run(workspace, keep=[AUDIO_PART], overwrite=[TEXT])  # The text plays the Audio.
+    assert "was not sent: the draft uses Audio 99" in capsys.readouterr().out
+
+    # The workspace knows Audio 99 now, but not its recording: chapters need a decision, formats a new upload.
+    with pytest.raises(typer.BadParameter, match=r"(?s)of Audio 99.*Nothing shows which recording this Audio has"):
+        _run(workspace)
+    assert json.dumps(site._audio_json(99)) == other
+    site.options_allow["/api/editor/media/audios/99/"] = "GET, PATCH, OPTIONS"
+    _run(workspace, overwrite=[AUDIO_PART])
+    assert "No further formats were added to Audio 99" in capsys.readouterr().out
+    assert "added" not in site.audios[99]
+    assert 99 not in site.transcripts
+    _chapters(workspace, "Neu")
+    with pytest.raises(typer.BadParameter, match="Nothing shows which recording"):
+        _run(workspace)
+    _run(workspace, new_audio=True)
+    assert site.transcripts == dict.fromkeys((83, 84), VTT.encode())
+
+
+def test_older_production_is_named_for_an_audio_of_unknown_files(
+    workspace: Path, site: ModernCast, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _set_episode_yaml(workspace, cms=None)
+    outputs = sorted((workspace / "auphonic/outputs").glob("pp_73.*"))
+    receipt = {path.relative_to(workspace).as_posix(): path.stat().st_size for path in outputs}
+    _production_history(workspace, _finished_record(workspace, receipt))
+    _run(workspace)
+    _forget(workspace, "audio_files_revision")
+    _production_history(
+        workspace, {**_finished_record(workspace, receipt), "outputs_downloaded_at": "2026-12-11T12:00:00Z"}
+    )
+    capsys.readouterr()
+    _run(workspace)  # The Audio has all formats, but still plays the older MP3.
+    assert "was not uploaded from the current Auphonic download" in capsys.readouterr().out
+
+
+def test_audio_that_the_site_does_not_list_gets_no_transcript_without_its_files(
+    workspace: Path, site: ModernCast, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _run(workspace)
+    _forget(workspace, "audio_files_revision")
+    site.hidden_audios.add(83)
+    (workspace / "final.vtt").write_text(VTT.replace("Hallo", "Moin"), encoding="utf-8")
+    capsys.readouterr()
+    _run(workspace)
+    out = capsys.readouterr().out
+    assert "the site did not report which files Audio 83 got" in out
+    assert "Preview: " in out
+    assert site.transcripts == {83: VTT.encode()}
+
+
+@pytest.mark.parametrize("before", [("PATCH", AUDIO), ("PUT", TRANSCRIPT)])
+def test_recording_replaced_during_the_run_gets_nothing(
+    workspace: Path, site: ModernCast, monkeypatch: pytest.MonkeyPatch, before: tuple[str, str]
+) -> None:
+    _run(workspace)
+    _chapters(workspace, "Neu")
+    (workspace / "final.vtt").write_text(VTT.replace("Hallo", "Moin"), encoding="utf-8")
+    remote, handle = dict(site.transcripts), site.handle
+
+    def replace_first(request: httpx.Request) -> httpx.Response:
+        if (request.method, request.url.path) == before:
+            site.replace_file(83)
+        return handle(request)
+
+    monkeypatch.setattr(site, "handle", replace_first)
+    with pytest.raises(typer.BadParameter, match="its sound file was changed during this run"):
+        _run(workspace)
+    assert site.transcripts == remote
+    monkeypatch.setattr(site, "handle", handle)
+    with pytest.raises(typer.BadParameter, match="Audio 83 no longer has just the files"):
+        _run(workspace)
+
+
+def test_transcript_needs_the_files_known_from_the_upload(
+    workspace: Path, site: ModernCast, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _run(workspace)
+    _forget(workspace, "audio_files_revision")  # Uploaded before the site reported it, maybe replaced since.
+    _chapters(workspace, "Neu")
+    (workspace / "final.vtt").write_text(VTT.replace("Hallo", "Moin"), encoding="utf-8")
+    capsys.readouterr()
+    with pytest.raises(typer.BadParameter, match="Nothing shows which recording this Audio has"):
+        _run(workspace)
+    _run(workspace, overwrite=[AUDIO_PART])
+    assert site.transcripts == {83: VTT.encode()}
+    assert "nothing shows that Audio 83 was uploaded from pp_73.mp3" in capsys.readouterr().out
+    assert _state(workspace)["audio_files_revision"] is None
 
 
 def test_edit_after_a_lost_answer_is_kept(workspace: Path, site: ModernCast) -> None:

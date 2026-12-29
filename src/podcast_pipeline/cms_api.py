@@ -50,6 +50,7 @@ _ERROR_CODES = frozenset(
         "published_post",
         "scheduled_post",
         "revision_conflict",
+        "audio_changed",
         "generation_active",
         "invalid",
         "required",
@@ -89,6 +90,8 @@ _ERROR_FIELDS = frozenset(
         "transcript",
         "base_revision",
         "base_metadata_revision",
+        "audio",
+        "base_files_revision",
         "non_field_errors",
     }
 )
@@ -100,6 +103,10 @@ class CmsApiError(RuntimeError):
 
 class CmsRevisionConflictError(CmsApiError):
     """The draft, its Audio or its transcript changed (for example in Wagtail) since its revision was read."""
+
+
+class CmsAudioChangedError(CmsApiError):
+    """The draft has another Audio or its Audio other files than those the request was made for."""
 
 
 class CmsGenerationActiveError(CmsApiError):
@@ -271,11 +278,15 @@ class DjangoCastClient:
         return self.supports("PATCH", AUDIO_DETAIL_PATH.format(id=audio_id))
 
     def add_audio_file(
-        self, audio_id: int, audio_file: AudioFile, *, base_revision: str | None = None
+        self,
+        audio_id: int,
+        audio_file: AudioFile,
+        *,
+        base_revision: str | None = None,
+        base_files_revision: str | None = None,
     ) -> dict[str, Any]:
-        return self._upload(
-            "PATCH", AUDIO_DETAIL_PATH.format(id=audio_id), audio_file, data=_metadata_condition(base_revision)
-        )
+        condition = _audio_condition(base_revision, base_files_revision)
+        return self._upload("PATCH", AUDIO_DETAIL_PATH.format(id=audio_id), audio_file, data=condition)
 
     def supports_upload_diarization_mode(self, mode: str, *, collection: int | None) -> bool:
         """Whether an audio upload accepts ``transcript_diarization_mode=mode``, probed without a file.
@@ -311,11 +322,16 @@ class DjangoCastClient:
         )
 
     def update_audio(
-        self, audio_id: int, fields: Mapping[str, str], *, base_revision: str | None = None
+        self,
+        audio_id: int,
+        fields: Mapping[str, str],
+        *,
+        base_revision: str | None = None,
+        base_files_revision: str | None = None,
     ) -> dict[str, Any]:
-        """PATCH an Audio's metadata; ``base_revision`` (only for sites that report one) refuses newer edits."""
+        """PATCH an Audio's metadata; the revisions (only for sites that report them) refuse newer edits and files."""
         path = AUDIO_DETAIL_PATH.format(id=audio_id)
-        return self._dict("PATCH", path, data={**fields, **_metadata_condition(base_revision)})
+        return self._dict("PATCH", path, data={**fields, **_audio_condition(base_revision, base_files_revision)})
 
     def transcript_methods(self, episode_id: int) -> frozenset[str]:
         """``POST`` generates a transcript on the site, ``PUT`` takes a finished one."""
@@ -327,17 +343,23 @@ class DjangoCastClient:
         return _site_transcript(self._json("GET", path), "GET", path, episode_id=episode_id, audio_id=audio_id)
 
     def put_transcript(
-        self, episode_id: int, transcript: FinishedTranscript, *, audio_id: int, base_revision: str
+        self,
+        episode_id: int,
+        transcript: FinishedTranscript,
+        *,
+        audio_id: int,
+        base_files_revision: str,
+        base_revision: str,
     ) -> tuple[SiteTranscript, bool]:
         """Send a finished transcript; return what the site has now and whether that changed anything.
 
-        The site refuses the file when it has another transcript than ``base_revision`` (empty: none).
+        The site refuses the file when it has another transcript than ``base_revision`` (empty: none), or when the
+        draft has another recording than ``audio_id`` with the files of ``base_files_revision``.
         """
         path = EPISODE_TRANSCRIPT_PATH.format(id=episode_id)
         files = {"transcript": (transcript.path.name, transcript.content, transcript.content_type)}
-        data = self._json(
-            "PUT", path, data={"base_revision": base_revision}, files=files, timeout=self._upload_timeout
-        )
+        fields = {"audio": str(audio_id), "base_files_revision": base_files_revision, "base_revision": base_revision}
+        data = self._json("PUT", path, data=fields, files=files, timeout=self._upload_timeout)
         stored = _site_transcript(data, "PUT", path, episode_id=episode_id, audio_id=audio_id)
         if not stored.revision or type(data.get("changed")) is not bool:
             raise CmsOutcomeUnknownError(
@@ -489,8 +511,9 @@ def _identity(
     return result
 
 
-def _metadata_condition(base_revision: str | None) -> dict[str, str]:
-    return {} if base_revision is None else {"base_metadata_revision": base_revision}
+def _audio_condition(base_revision: str | None, base_files_revision: str | None) -> dict[str, str]:
+    condition = {"base_metadata_revision": base_revision, "base_files_revision": base_files_revision}
+    return {name: value for name, value in condition.items() if value is not None}
 
 
 def _site_transcript(data: Any, method: str, path: str, *, episode_id: int, audio_id: int) -> SiteTranscript:
@@ -527,6 +550,27 @@ def _redirect_origin(location: str) -> str:
         return "<invalid destination>"
 
 
+def _explained_error(code: object, prefix: str) -> CmsApiError | None:
+    if code == "revision_conflict":
+        return CmsRevisionConflictError(
+            f"{prefix}: the draft changed since it was read, so this request changed nothing. "
+            "Check the edit in Wagtail; a re-run names the changed part."
+        )
+    if code == "audio_changed":
+        return CmsAudioChangedError(
+            f"{prefix}: the draft got another Audio or its sound file was changed during this run, so this request "
+            "changed nothing. Check the Audio in Wagtail; a re-run names the ways on."
+        )
+    if code == "generation_active":
+        return CmsGenerationActiveError(f"{prefix}: the site is generating a transcript for this episode")
+    if code == "rate_limited":
+        return CmsApiError(
+            f"{prefix}: the site is still taking another upload of this user, so this request changed nothing. "
+            "Run the command again after that upload, without --new-audio if this run already uploaded an Audio."
+        )
+    return None
+
+
 def _error(response: httpx.Response, method: str, path: str) -> CmsApiError:
     try:
         body = load_control_json(response.content)
@@ -536,18 +580,8 @@ def _error(response: httpx.Response, method: str, path: str) -> CmsApiError:
     if not isinstance(body, dict):
         return CmsOutcomeUnknownError(prefix) if response.status_code >= 500 else CmsApiError(prefix)
     code = body.get("code")
-    if code == "revision_conflict":
-        return CmsRevisionConflictError(
-            f"{prefix}: the draft changed since it was read, so this request changed nothing. "
-            "Check the edit in Wagtail; a re-run names the changed part."
-        )
-    if code == "generation_active":
-        return CmsGenerationActiveError(f"{prefix}: the site is generating a transcript for this episode")
-    if code == "rate_limited":
-        return CmsApiError(
-            f"{prefix}: the site is still taking another upload of this user, so this request changed nothing. "
-            "Run the command again after that upload, without --new-audio if this run already uploaded an Audio."
-        )
+    if (known := _explained_error(code, prefix)) is not None:
+        return known
     message = f"{prefix}: {code}" if isinstance(code, str) and code in _ERROR_CODES else prefix
     errors = body.get("errors")
     if isinstance(errors, Mapping):

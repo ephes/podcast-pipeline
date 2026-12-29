@@ -291,7 +291,7 @@ further formats are added only to an Audio whose value matches the current downl
 `cms-draft --new-audio` step is listed; explicit `cms.audio_file` and workspaces without production history skip
 this check) after each step; ids stored for another `base_url`
 are ignored. It also remembers what the site had after the last own write: `episode_revision` (integer or null),
-`audio_revision` and `transcript_revision` (string or null), and SHA-256 hashes of what was sent: `episode_sent`,
+`audio_revision`, `audio_files_revision` (which sound files the Audio had) and `transcript_revision` (string or null), and SHA-256 hashes of what was sent: `episode_sent`,
 `audio_sent` (title, subtitle, chapter marks), `audio_sha256` (the uploaded file), `transcript_sha256` and
 `transcript_audio_sha256` (the audio file the transcript was sent for). See "Edits on the site" in
 `tutorials/episode-workflow.md`. For an intentional reset, follow the backup-first instructions under "CMS recovery checkpoints" below; preserve any unattached Audio ID before abandoning reuse. See

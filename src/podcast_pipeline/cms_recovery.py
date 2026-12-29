@@ -19,6 +19,7 @@ _TEXT_FIELDS = (
     "audio_sha256",
     "episode_sent",
     "audio_revision",
+    "audio_files_revision",
     "audio_sent",
     "transcript_revision",
     "transcript_sha256",
@@ -49,6 +50,8 @@ class CmsDraftState:
     """Hash of the episode fields sent last, so an unchanged workspace writes no new revision."""
     audio_revision: str | None = None
     """The Audio's ``metadata_revision`` after the last own write (sites that report one)."""
+    audio_files_revision: str | None = None
+    """The Audio's ``files_revision`` with exactly the files this workspace uploaded (sites that report one)."""
     audio_sent: str | None = None
     """Hash of the title, subtitle and chapter marks sent last."""
     transcript_revision: str | None = None

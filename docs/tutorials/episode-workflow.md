@@ -686,6 +686,10 @@ Both options can be repeated for several parts. `--keep` is not remembered: the 
 - If the site has exactly what the workspace would send, there is nothing to replace and the run continues. That also
   covers a run that ended before the answer of the site arrived. Text whose markup Wagtail rearranged (for example code
   or paragraphs inside list items) cannot be compared; check it and use `--overwrite text`.
+- If the draft uses another Audio, or the Audio no longer has just the sound files that the workspace uploaded, nothing is sent, because the chapter marks
+  and the transcript may not fit the recording. The same happens after a lost answer to an added format.
+  `--new-audio` uploads the recording of the workspace with both. `--keep audio` leaves the Audio as it is and sends the
+  rest without the transcript. `--overwrite` does not help here. Needs a site that reports a `files_revision`.
 - If the answer to an audio upload is lost, the next run uploads the file again. An unused Audio can remain in Wagtail.
 - `--new-audio` gives the draft another Audio with the chapter marks of the workspace. Edits to the old Audio and its
   transcript stay on the old Audio.

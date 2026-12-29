@@ -704,6 +704,7 @@ def test_creates_draft_uploads_one_file_and_lists_manual_steps_in_order(
         "audio_generation": None,
         "audio_sha256": hashlib.sha256(b"ID3 fake mp3").hexdigest(),
         "audio_revision": None,
+        "audio_files_revision": None,
         "audio_sent": state["audio_sent"],
         "episode_revision": fake.episodes[141]["latest_revision_id"],
         "episode_sent": state["episode_sent"],

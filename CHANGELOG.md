@@ -20,6 +20,11 @@
   Auphonic download the audio comes from, or the file in `cms.transcript_file`. A transcript that does not fit the
   uploaded audio is not sent. Both need a django-cast version that is not released yet. Older sites work as before.
 
+- Chapter marks and transcripts reach only the recording they were made from. `cms/draft.json` remembers which files the
+  Audio had after the upload (`audio_files_revision`). If somebody replaced, added or removed a sound file on the site
+  since, or chose another Audio for the draft, `podcast cms-draft` sends nothing. `--new-audio` then uploads your recording as a new Audio, `--keep audio`
+  sends the rest without the transcript.
+
 - `podcast ingest --recorder-zip session.zip` takes the ZIP of the podcast recorder directly. It unpacks the tracks into
   the workspace, enters them in `episode.yaml` with the names of the people, and reports gaps in the recording, several
   takes of one person and people without audio. A new export of the same session replaces the tracks and keeps your
