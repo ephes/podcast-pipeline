@@ -38,6 +38,7 @@ A real episode needs these tools and accounts, each only for its own step:
 | Step | Needs |
 | --- | --- |
 | `podcast transcribe` | [podcast-transcript](https://github.com/ephes/podcast-transcript), or your own transcript file for `podcast draft --transcript` |
+| `podcast transcript-check` (optional, German) | Claude Code, ffmpeg and a [Voxhelm](https://github.com/ephes/voxhelm) service with Cohere |
 | `podcast draft` | [Claude Code](https://github.com/anthropics/claude-code#install), logged in |
 | `podcast review` (optional) | Claude Code and [Codex](https://github.com/openai/codex#install), both logged in |
 | `podcast produce` | an [Auphonic](https://auphonic.com/) account with a multitrack preset |

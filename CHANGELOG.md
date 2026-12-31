@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- New: `podcast transcript-check` corrects misheard names and terms in a German WebVTT transcript ("auf Byton" to "auf
+  Python"). The drafter model proposes corrections from the text and the show notes, and Voxhelm checks each one at the
+  sound. Only what fits is used; the result is a new file and a list of all proposals. Needs a Voxhelm with
+  `POST /v1/audio/text-scores`.
+
 - `podcast cms-draft` no longer replaces what somebody edited on the site. Before, a second run wrote the workspace copy
   over texts changed in Wagtail. Now the workspace remembers what it sent. If the draft, the Audio details or the
   transcript changed since, nothing is sent and the command names the part with its link. `--overwrite text`, `audio`

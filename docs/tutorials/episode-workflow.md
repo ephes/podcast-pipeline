@@ -694,6 +694,34 @@ Both options can be repeated for several parts. `--keep` is not remembered: the 
 - `--new-audio` gives the draft another Audio with the chapter marks of the workspace. Edits to the old Audio and its
   transcript stay on the old Audio.
 
+### Check names in a transcript
+
+Speech recognition mishears names and terms: "auf Byton" for "auf Python", "Aphonic" for "Auphonic". For a German
+transcript in WebVTT with one line of text per cue (django-cast and Voxhelm write it so):
+
+```bash
+VOXHELM_API_BASE=https://voxhelm.example.org \
+VOXHELM_API_KEY=your_voxhelm_token_here \
+podcast transcript-check ep_001.vtt --audio ep_001.mp3 --notes shownotes.md
+```
+
+1. The `drafter` agent reads the transcript with the show notes and proposes corrections. A 90 minute episode takes
+   about a minute.
+2. Voxhelm compares every proposal with the sound. Only what fits about as well as the transcribed word is used; words
+   that the show notes write with a capital letter may fit a little less well. This needs a Voxhelm with
+   `POST /v1/audio/text-scores`.
+3. The result is `ep_001.checked.vtt`. Times, speakers and everything else stay as they are.
+   `ep_001.checked.proposals.json` lists the proposals with their scores, also the unused ones.
+
+Corrections made by hand in `ep_001.vtt` before stay, because the check starts from the text as it is. Read the list of
+changes: a few are still wrong. If you correct them in `ep_001.checked.vtt`, a second run does not replace that file
+unless you add `--force`. Then name the file in `cms.transcript_file` to send it to the site. For a transcript from
+the folder of the Auphonic outputs, write the result elsewhere (`--output final/ep_001.vtt`): `cms-draft` sends nothing
+from that folder that is not part of the download.
+
+On eight German episodes with about 109,000 words, wrong names and terms fell from 343 to 97 (two language models
+judged the places, nobody listened to all of them).
+
 ### Finished transcript
 
 A finished transcript must have times that fit the uploaded audio file, not the raw tracks or a mix from before the

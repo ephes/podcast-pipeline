@@ -177,6 +177,33 @@ def transcribe(
     run_transcribe(workspace=workspace, mode=resolved_mode, config=config)
 
 
+@app.command()
+def transcript_check(
+    transcript: Annotated[Path, typer.Argument(exists=True, dir_okay=False, help="German transcript as WebVTT.")],
+    *,
+    audio: Annotated[
+        Path, typer.Option(exists=True, dir_okay=False, help="The audio file the transcript was made from.")
+    ],
+    notes: Annotated[
+        Path | None,
+        typer.Option(exists=True, dir_okay=False, help="Show notes as text, Markdown or HTML: names and terms."),
+    ] = None,
+    output: Annotated[
+        Path | None, typer.Option(help="Corrected transcript (default: next to the transcript, *.checked.vtt).")
+    ] = None,
+    workspace: Annotated[
+        Path, typer.Option(exists=True, file_okay=False, help="Workspace whose agent settings apply.")
+    ] = Path("."),
+    force: Annotated[bool, typer.Option("--force", help="Replace the files of an earlier run.")] = False,
+) -> None:
+    """Correct misheard names and terms where the sound allows it (uses VOXHELM_API_BASE and VOXHELM_API_KEY)."""
+    from podcast_pipeline.entrypoints.transcript_check import run_transcript_check
+
+    run_transcript_check(
+        transcript=transcript, audio=audio, notes=notes, output=output, workspace=workspace, force=force
+    )
+
+
 def _exception_chain_messages(exc: BaseException) -> list[str]:
     """Collect messages and notes along an exception's cause chain, without duplicates.
 
